@@ -95,6 +95,7 @@ import { getMentorProfile } from './profiles'
 import { getModeInstruction, TUTOR_PROHIBITIONS } from '@/lib/tutorProtocol'
 import { buildContextPack, formatContextPack, formatLanguageTurnNote, type ContextPack, type VoiceInputFacts } from '@/lib/context-pack'
 import { imageCapability } from '../tools/image-generator'
+import { observeSpeechAcoustics } from '../tools/speech-perception'
 import { SET_EXPLANATORY_LANGUAGE_TOOL, parseExplanatoryLanguage, parseLanguageEvidence, parseLanguageBasis, decideLanguageDeclaration, resolveExplanatoryLanguage } from '@/lib/explanatory-language'
 import { UPDATE_STUDENT_MEMORY_TOOL, parseMemoryOps, formatMemoryBlock, selectHistoryWindow, planHistoryBudget, formatContextNote, type TutorMemoryOp } from '@/lib/tutor-memory'
 import { formatQuizEvidence } from '@/lib/quiz-evidence'
@@ -122,6 +123,12 @@ import type {
 // Transient provider pressure (429 / 5xx / connection resets) is retried by the SDK with
 // exponential backoff and Retry-After before the student ever sees a failure.
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, maxRetries: 5 })
+// Only an observation instrument. It cannot author the Tutor's reply or reclassify student intent.
+const INSPECT_SPEECH_AUDIO_TOOL = { type: 'function' as const, function: {
+  name: 'inspect_speech_audio',
+  description: 'Listen to the actual short CALL audio before giving acoustic pronunciation feedback. Select current for the speech just transcribed or previous for the preceding spoken turn. Use when pronunciation, stress or intonation needs listening; a transcription alone is NOT pronunciation evidence. Make no claims of hearing until you receive the tool result. Call this tool by itself, without writing your answer yet.',
+  parameters: { type: 'object', properties: { source: { type: 'string', enum: ['current', 'previous'] } }, required: ['source'], additionalProperties: false },
+}}
 const COMPOUND_MAX_OUTPUT_TOKENS = 8192
 
 const FALLBACKS: Record<string, string> = {
@@ -453,6 +460,10 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
  const voiceFacts:VoiceInputFacts|null=params.request?.voice?{uncertain:params.request.voice.uncertain??[],interruptedTutor:params.request.voice.interruptedTutor??null}:null
  const built=buildMentorPrompt({message:n.message,state:n.state,systemDirective:n.systemDirective,plan:n.plan,action:n.action,priorContext:n.priorContext,history:n.history,opening:n.opening,spaceContext:n.spaceContext,voice:voiceFacts})
  const {user,languageNote}=built
+ const acousticSamples = params.request?.voice?.speechSamples
+ const speechAvailability = acousticSamples
+   ? '\n[CALL ACOUSTIC INPUT] Read-only audio available for ' + [acousticSamples.current ? 'current utterance' : '',acousticSamples.previous ? 'previous utterance' : ''].filter(Boolean).join(' and ') + '. To correct pronunciation, invoke inspect_speech_audio BEFORE making acoustic claims. The tool is a sensor, you alone decide the teaching. Ordinary conversation needs no acoustic analysis.'
+   : params.request?.voice ? '\n[CALL ACOUSTIC INPUT] Only an ASR transcript is available, not the actual sound. Do not claim you evaluated pronunciation.' : ''
  const signals:ArtifactSignal[]=[]
  const deliveries:TextDelivery[]=[]
  const pack=resolveTurnContextPack(n.message,n.state,n.plan,voiceFacts)
@@ -464,9 +475,10 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
  const budget=resolveOutputBudget(n.plan,pack)
  // The opening greeting settles no language: that tool exists only once the student has written.
  const COMPLETE_TUTOR_TURN_TOOL=completeTutorTurnTool({image:imageCapability().available})
- const tools=n.opening?[COMPLETE_TUTOR_TURN_TOOL,DELIVER_FROM_TEXT_TOOL]:[COMPLETE_TUTOR_TURN_TOOL,DELIVER_FROM_TEXT_TOOL,SET_EXPLANATORY_LANGUAGE_TOOL,UPDATE_STUDENT_MEMORY_TOOL,RECORD_LEARNING_FACT_TOOL]
+ const tools=n.opening?[COMPLETE_TUTOR_TURN_TOOL,DELIVER_FROM_TEXT_TOOL]:[COMPLETE_TUTOR_TURN_TOOL,DELIVER_FROM_TEXT_TOOL,SET_EXPLANATORY_LANGUAGE_TOOL,UPDATE_STUDENT_MEMORY_TOOL,RECORD_LEARNING_FACT_TOOL,
+   ...(acousticSamples ? [INSPECT_SPEECH_AUDIO_TOOL] : [])]
  const fit=fitHistory(n.history,built,tools)
- const baseMessages:any[]=[{role:'system',content:built.system+fit.note},...fit.history,{role:'user',content:user},{role:'system',content:languageNote}]
+ const baseMessages:any[]=[{role:'system',content:built.system+speechAvailability+fit.note},...fit.history,{role:'user',content:user},{role:'system',content:languageNote}]
  let response:AsyncIterable<any>|undefined
  // Wrong or missing configuration: refused before the provider is called (nothing was served, so no servedModel).
  if(configError)return rejectedTurn('model_config_invalid',configError)
@@ -522,6 +534,8 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
    let memoryCalled=false
    let factsCalled=false
    let memoryCount=0
+   const acousticResults = new Map<string,string>()
+   let acousticRequested = false
    for(const call of calls.values()){
      let raw:unknown
      try{raw=JSON.parse(call.args||'{}')}catch{fail('invalid_tool_json');continue}
@@ -561,6 +575,12 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
      }else if(call.name==='update_student_memory'){
        const ops=parseMemoryOps(raw)
        if(ops){publishMemory(ops);memoryCount+=ops.length;memoryCalled=true}else fail('invalid_memory_ops')
+     }else if(call.name==='inspect_speech_audio'){
+       // The Tutor elects to hear a sample; no lexical keyword router and no extra conversational author.
+       const source = raw && typeof raw === 'object' && (raw as {source?:unknown}).source === 'previous' ? 'previous' : 'current'
+       const result = acousticRequested ? { status: 'unavailable', source } : await observeSpeechAcoustics(acousticSamples,source)
+       acousticRequested = true
+       if(call.id) acousticResults.set(call.id,JSON.stringify(result))
      }else if(call.name==='record_learning_fact'){
        // 7.5: the Tutor declares; provenance is checked by the stream engine against the student's own words.
        const facts=parseLearningFacts(raw)
@@ -572,10 +592,13 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
    // The Tutor declared a delivery but wrote (almost) nothing: let the same
    // Tutor write the material now, in this same turn. No second author.
    // A language declaration alone only needs a continuation when the Tutor wrote no text.
-   const declaredOnly=!deliveries.length&&!closed&&(Boolean(declared)||Boolean(languageKept)||memoryCalled||factsCalled)
-   if(!closed&&((deliveries.length&&spoken.trim().length<400)||(declaredOnly&&!spoken.trim()))){
+   // A requested acoustic observation MUST reach the same Tutor in a continuation before it can assess sound.
+   // Even if the first response also closed the turn, that provisional closure is not a pronunciation verdict.
+   if (acousticRequested) closed=null
+   const declaredOnly=!deliveries.length&&!closed&&(Boolean(declared)||Boolean(languageKept)||memoryCalled||factsCalled||acousticRequested)
+   if(!closed&&((deliveries.length&&spoken.trim().length<400)||(declaredOnly&&(!spoken.trim()||acousticRequested)))){
      const asst:any={role:'assistant',content:spoken||null,tool_calls:[...calls.values()].filter(c=>c.id).map(c=>({id:c.id,type:'function',function:{name:c.name,arguments:c.args||'{}'}}))}
-     const results=[...calls.values()].filter(c=>c.id).map(c=>({role:'tool',tool_call_id:c.id,content:deliveries.length?'Delivery registered. Now write the complete material as your reply text, starting with its title. The platform will render exactly your text.':`${declared?`Language recorded: ${declared}. `:''}${languageKept?`Language NOT changed: it stays ${languageKept}, because the student did not ask in their own words to change it. `:''}${memoryCalled?'Memory notes recorded. ':''}${factsCalled?'Facts received. ':''}Now write your reply to the student as normal text.${(declared??languageKept)?` Your explanations, corrections and the reasons for each correction are in ${declared??languageKept}, even if the student's message is Spanish practice; Spanish stays only for the examples and exercises you teach.`:''}`}))
+     const results=[...calls.values()].filter(c=>c.id).map(c=>({role:'tool',tool_call_id:c.id,content:acousticResults.has(c.id)?'Acoustic observation from actual audio (read-only, may be inconclusive): '+acousticResults.get(c.id)+'. Only claim specific audible errors if status is ok and the observation supports them. Otherwise say the sound is inconclusive; never infer pronunciation from transcription. Now respond naturally to the student.':deliveries.length?'Delivery registered. Now write the complete material as your reply text, starting with its title. The platform will render exactly your text.':`${declared?`Language recorded: ${declared}. `:''}${languageKept?`Language NOT changed: it stays ${languageKept}, because the student did not ask in their own words to change it. `:''}${memoryCalled?'Memory notes recorded. ':''}${factsCalled?'Facts received. ':''}Now write your reply to the student as normal text.${(declared??languageKept)?` Your explanations, corrections and the reasons for each correction are in ${declared??languageKept}, even if the student's message is Spanish practice; Spanish stays only for the examples and exercises you teach.`:''}`}))
      try{
        const more:AsyncIterable<any>=await openai.chat.completions.create({
          ...buildModelParams(model,budget,0.7,0.88),
