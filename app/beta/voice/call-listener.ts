@@ -7,7 +7,7 @@ import type { SocketLike } from './call-speaker'
 
 // speechEndAt = end of the last frame with voice (the physical end of speech, within one 100 ms frame); commitAt = the VAD closed the
 // turn; transcriptAt = the final transcript arrived. All performance.now() values, used by the call report (R4-M).
-export interface CallUtterance { audioWavBase64: string | null; text: string; voicedMs: number; durationMs: number; asrMs: number; endedAt: number; interruption: { heard: string } | null; speechEndAt: number; commitAt: number; transcriptAt: number }
+export interface CallUtterance { audioWavBase64?: string | null; text: string; voicedMs: number; durationMs: number; asrMs: number; endedAt: number; interruption: { heard: string } | null; speechEndAt: number; commitAt: number; transcriptAt: number }
 export type ListenStatus = 'off' | 'requesting' | 'denied' | 'unavailable' | 'listening' | 'hearing' | 'transcribing'
 export const CALL_VAD: VadOptions = { ...VAD_DEFAULTS, endSilenceMs: 700 }
 const PREROLL_FRAMES = 6 // ~ the 400 ms before the VAD confirmed the onset
