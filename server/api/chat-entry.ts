@@ -291,7 +291,12 @@ export async function POST(req: NextRequest): Promise<NextResponse | Response> {
         ? String((body.voiceInterruption as { heard: string }).heard).slice(-600) : null;
       const rawAsr = (body as { asrMs?: unknown }).asrMs;
       const asrMs = typeof rawAsr === 'number' && Number.isFinite(rawAsr) ? Math.max(0, Math.round(rawAsr)) : 0;
-      voiceTurn = { transcript: message.trim(), uncertain: [], asrModel: 'live-transcribe', asrMs, interruptedTutor: heard ? { heard } : null, clientSpeech: true };
+      // The browser may provide current/previous WAV snippets, which are strictly validated,
+      // never persisted, and never injected as a fake acoustic assessment into the Tutor prompt.
+      const { sanitizeSpeechSamples } = await import('../tools/speech-perception');
+      const speechSamples = sanitizeSpeechSamples(body.callSpeech);
+      voiceTurn = { transcript: message.trim(), uncertain: [], asrModel: 'live-transcribe', asrMs, interruptedTutor: heard ? { heard } : null, clientSpeech: true,
+        ...(speechSamples ? { speechSamples } : {}) };
     }
 
     const rawMessageForNormalization =
