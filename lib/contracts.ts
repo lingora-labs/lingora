@@ -565,8 +565,14 @@ export interface AttachedFile {
   base64?: string;
 }
 
+/** Ephemeral voice evidence from the microphone. Never stored in sessions or Space. */
+export interface SpeechSample { wavBase64: string; transcript: string }
+export interface SpeechSamples { current?: SpeechSample; previous?: SpeechSample }
+
 /** 7.5 P1-A: what the recognizer produced for one spoken turn, and how the voice exchange went. */
 export interface VoiceTurn {
+  /** Acoustic evidence is available only to the Tutor-authorized read-only tool. */
+  speechSamples?: SpeechSamples;
   transcript: string;
   /** Fragments recognized with low confidence: shown to the student, never treated as their errors. */
   uncertain: string[];
@@ -601,6 +607,8 @@ export interface ChatRequest {
   voiceInterruption?: unknown;
   /** 7.5 P1-A (client → route): the browser speaks the answer progressively; no server-side synthesis. */
   clientSpeech?: boolean;
+  /** Call-mode audio evidence; validated at the API boundary and excluded from persisted state. */
+  callSpeech?: SpeechSamples;
   // P17 Defect 1 — was already sent by the frontend (use-beta-page.ts) and
   // already handled correctly by the legacy /api/audio endpoint's grounded
   // evaluatePronunciation() (compares actual transcript vs target text —
