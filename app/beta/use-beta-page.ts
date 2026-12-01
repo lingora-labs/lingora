@@ -95,6 +95,8 @@ export function useBetaPage() {
   const [playerState, setPlayerState] = useState<PlayerState | null>(null)
   const voiceTimingRef = useRef<Record<string, { firstTextMs: number | null; asrMs: number | null; asrModel: string | null; servedModel: string | null }>>({})
   const pendingUtteranceRef = useRef<Utterance | null>(null)
+  // Bounded, volatile latest CALL sample. The call transcript alone cannot prove pronunciation.
+  const lastCallSpeechRef = useRef<{ wavBase64: string; transcript: string } | null>(null)
   const loadingRef = useRef(false)
   const resetGenerationRef = useRef(0)
   const resetInProgressRef = useRef(false)
@@ -758,7 +760,12 @@ export function useBetaPage() {
     msgsRef.current = [...msgsRef.current, { id, sender: 'user', text: u.text, voice: { state: 'heard', uncertain: [], asrModel: 'live-transcribe', asrMs: u.asrMs } }]
     setMsgs(msgsRef.current)
     setSession(s => { const n = { ...s, samples: [...s.samples, u.text] }; sessionRef.current = n; return n })
-    await callAPI({ message: u.text, callTurn: true, asrMs: u.asrMs, ...(u.interruption ? { voiceInterruption: u.interruption } : {}) },
+    const current = u.audioWavBase64 ? { wavBase64: u.audioWavBase64, transcript: u.text } : null
+    const previous = lastCallSpeechRef.current
+    lastCallSpeechRef.current = current // overwrite on every turn; never retain a speech history
+    await callAPI({ message: u.text, callTurn: true, asrMs: u.asrMs,
+      callSpeech: { ...(current ? { current } : {}), ...(previous ? { previous } : {}) },
+      ...(u.interruption ? { voiceInterruption: u.interruption } : {}) },
       { speak: true, voiceStartedAt: u.endedAt - u.asrMs, signal })
   }, [callAPI])
   const call = useCall({
@@ -775,6 +782,7 @@ export function useBetaPage() {
       if (id) { msgsRef.current = msgsRef.current.map(m => m.id === id ? { ...m, interrupted: true } : m); setMsgs(msgsRef.current) }
     },
   })
+  useEffect(() => { if (call.phase === 'idle') lastCallSpeechRef.current = null }, [call.phase])
   useEffect(() => { if (!loading) call.turnClosed() }, [loading]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const handler = (e: Event) => {

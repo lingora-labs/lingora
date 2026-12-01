@@ -127,6 +127,11 @@ const drive = (l, seq, t0 = 1000) => { let t = t0; for (const fr of seq) { l.fra
   assert.equal(out.partial.at(-1), 'Hola')
   sock.onmessage({ data: JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', transcript: ' Hola, quiero practicar. ' }) })
   assert.equal(out.utt.length, 1); assert.equal(out.utt[0].text, 'Hola, quiero practicar.'); assert.equal(out.utt[0].interruption, null); assert.ok(out.utt[0].asrMs >= 0)
+  // A real acoustic sample is preserved from the same microphone frames; it is not reconstructed from text.
+  const voiceWav = Buffer.from(out.utt[0].audioWavBase64, 'base64')
+  assert.equal(voiceWav.toString('ascii', 0, 4), 'RIFF')
+  assert.equal(voiceWav.readUInt32LE(24), 24000)
+  assert.ok(voiceWav.length > 20000)
   assert.equal(l.state, 'listening')
 }
 { // a transcript with nothing in it never becomes a turn
