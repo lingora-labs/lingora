@@ -7,7 +7,7 @@
 const ROOT='https://cdn.jsdelivr.net/gh/Flexatar/flexatar-media-element@d2d417e7881a20f1ab9887a2cf8b48f7722cba98/public';
 const SDK='https://cdn.jsdelivr.net/npm/@flexatar/scene-runtime@0.2.0/dist';
 const canvas=document.getElementById('stage'),status=document.getElementById('status'),controls=document.getElementById('controls');
-let port,renderer,gpu,loop,lip,pre,ctx,feed,audioApi,workerURL,closed=false,current=null,serial=0;
+let port,renderer,gpu,loop,lip,pre,ctx,feed,audioApi,closed=false,current=null,serial=0;
 const DELAY=.43;
 const neutral=()=>{try{renderer?.driveAvatar({speechState:[0,0,0,0,0]});renderer?.setAvatarAnimationPattern('lively')}catch{}};
 const send=m=>{if(!closed)port?.postMessage(m)};
@@ -65,8 +65,10 @@ async function activate(){
   try{
     step('audio_context');ctx=new AudioContext();await ctx.resume();if(ctx.state!=='running')throw Error('El navegador no permite iniciar audio');
     feed=ctx.createMediaStreamDestination();
-    step('lip_worker');workerURL=URL.createObjectURL(new Blob(['import '+JSON.stringify(SDK+'/assets/lip-sync.worker-TOooKFsY.js')+';'],{type:'text/javascript'}));
-    lip=audioApi.createLipSyncWorkerClient({nnPath:ROOT+'/models',workerInstance:new Worker(workerURL,{type:'module'}),forceEconomyMode:false,onError:e=>fail(e)});
+    // The SDK factory creates its bundled classic Blob worker. An external module-worker
+    // bootstrap fails inside this opaque-origin frame (reproduced in Chromium).
+    step('lip_worker');
+    lip=audioApi.createLipSyncWorkerClient({nnPath:ROOT+'/models',forceEconomyMode:false,onError:e=>fail(e)});
     await timeout(lip.ready,30000,'No se pudo iniciar la inferencia labial');
     step('audio_track');pre=audioApi.createAudioTrackPreprocessor({onChunk:c=>{const revision=serial;if(!closed&&current&&!current.paused)lip.send(c,s=>{if(closed||revision!==serial||!current||current.paused)return;renderer.driveAvatar({speechState:s.slice(0,5)});renderer.setAvatarAnimationPattern(Number(s[5]??0)>=.5?'silent':'lively')})},onError:e=>fail(e)});
     await timeout(pre.start(feed.stream.getAudioTracks()[0]),15000,'No se pudo preparar la pista del Tutor');
@@ -90,7 +92,7 @@ async function command(e){
    }catch(e){fail(e,m.id)}
  }
 }
-function dispose(){if(closed)return;clearClip();closed=true;try{loop?.stop();renderer?.destroy();gpu?.destroy();void pre?.stop();lip?.destroy();if(workerURL)URL.revokeObjectURL(workerURL);feed?.stream.getTracks().forEach(t=>t.stop());void ctx?.close()}catch{}port?.close()}
+function dispose(){if(closed)return;clearClip();closed=true;try{loop?.stop();renderer?.destroy();gpu?.destroy();void pre?.stop();lip?.destroy();feed?.stream.getTracks().forEach(t=>t.stop());void ctx?.close()}catch{}port?.close()}
 window.addEventListener('message',function init(e){if(port||e.source!==parent||e.data?.type!=='eco-init'||!e.ports[0])return;port=e.ports[0];port.onmessage=command;port.start();window.removeEventListener('message',init);setup(e.data).catch(fail)},{once:false});
 canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();fail(Error('WebGL context lost'))});
 window.addEventListener('pagehide',dispose);
