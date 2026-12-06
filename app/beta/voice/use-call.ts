@@ -158,7 +158,8 @@ export function useCall(deps:CallDeps){
       setReport('LINGORA · '+(c.mode==='natural'?'GPT-Live conversación continua':'CALL clásico por turnos')+' · '+c.turnStarts.length+' delegaciones, '+observed.length+' con inicio de salida de voz.\n'+
         'Mediana desde petición del Tutor hasta evento de voz: '+(median??'sin medición')+' ms.\n'+
         'La métrica no es latencia física de altavoz ni valida pronunciación.\n'+
-        'Interrupciones detectadas: '+c.interruptions+'.')
+        'Interrupciones detectadas: '+c.interruptions+'.\n'+
+        'Vaciados efectivos del búfer del avatar: '+c.avatarClears+'.')
     }
     if(c.liveTimer)clearTimeout(c.liveTimer)
     if(c.reconnectTimeout)clearTimeout(c.reconnectTimeout)
@@ -209,7 +210,7 @@ export function useCall(deps:CallDeps){
       const channel=pc.createDataChannel('oai-events')
       const audio=document.createElement('audio');audio.autoplay=true;audio.setAttribute('playsinline','true')
       audio.style.display='none';document.body.appendChild(audio)
-      const c:CallRuntime={pc,mode:engine,liveText:new LiveTranscriptWindow(),liveUsedSeconds:0,liveDelegationOffsetMs:-1,liveSilentTicks:0,liveTimer:null,liveStartedAt:0,channel,mic,audio,voiceRegion:region,remoteAudioTrack:null,micCtx:null,micSource:null,micProcessor:null,micGain:null,
+      const c:CallRuntime={pc,mode:engine,liveText:new LiveTranscriptWindow(),liveUsedSeconds:0,liveDelegationOffsetMs:-1,liveSilentTicks:0,avatarClears:0,liveTimer:null,liveStartedAt:0,channel,mic,audio,voiceRegion:region,remoteAudioTrack:null,micCtx:null,micSource:null,micProcessor:null,micGain:null,
         speakerCtx:null,speakerSource:null,analyser:null,silentGain:null,meter:null,reconnectTimeout:null,lock:null,turn:null,sequence:0,stopped:false,
         speaking:false,audioPending:false,speechQueue:[],speechActive:false,pre:[],preSamples:0,clip:[],clipSamples:0,overflow:false,currentWav:null,
         startedAt:0,endedAt:0,asrAt:0,interruptions:0,interruptedThisTurn:false,bargeHeard:'',turnStarts:[],voiceStarts:[],heard:'',muted:false}
@@ -248,7 +249,7 @@ export function useCall(deps:CallDeps){
               if(value>0.016){
                 c.liveSilentTicks=0
                 if(!c.speaking){
-                  c.speaking=true;setSpeaking(true)
+                  c.speaking=true;c.interruptedThisTurn=false;setSpeaking(true)
                   if(c.turnStarts.length>c.voiceStarts.length)c.voiceStarts.push(performance.now())
                 }
               }
@@ -310,7 +311,7 @@ export function useCall(deps:CallDeps){
               // transcript fragment (which made the avatar stutter frame-by-frame).
               if(c.speaking&&!c.interruptedThisTurn){
                 c.interruptedThisTurn=true;c.interruptions++
-                avatar.clearOnInterrupt()
+                if(avatar.clearOnInterrupt())c.avatarClears++
               }
               if(typeof event.delta==='string')setPartial(t=>(t+event.delta).slice(-350))
               setListen('hearing')
@@ -318,12 +319,10 @@ export function useCall(deps:CallDeps){
               if(c.turn&&typeof event.start_ms==='number'&&
                 event.start_ms>c.liveDelegationOffsetMs+350){
                 c.sequence++;c.turn.abort();c.turn=null
-                avatar.clearOnInterrupt()
               }
               break
             case 'session.output_transcript.delta':
               if(typeof event.delta==='string')c.heard+=event.delta
-              c.interruptedThisTurn=false
               setListen('listening');break
             case 'session.delegation.created':{
               if(event.delegation?.target!=='client'||typeof event.delegation.id!=='string'||
@@ -394,7 +393,7 @@ export function useCall(deps:CallDeps){
           case 'input_audio_buffer.speech_started':
             c.speechActive=true;c.startedAt=performance.now();c.currentWav=null;c.interruptedThisTurn=c.speaking||c.audioPending
             c.clip=[...c.pre];c.clipSamples=c.preSamples;c.overflow=false
-            c.sequence++;c.turn?.abort();c.turn=null;c.speechQueue=[];avatar.clearOnInterrupt()
+            c.sequence++;c.turn?.abort();c.turn=null;c.speechQueue=[];if(avatar.clearOnInterrupt())c.avatarClears++
             if(c.speaking||c.audioPending){c.interruptions++;c.bargeHeard=c.heard.slice(-600);d.current.onBargeIn(c.bargeHeard);emit(c,{type:'response.cancel'});emit(c,{type:'output_audio_buffer.clear'})}
             c.speaking=false;c.audioPending=false;c.heard='';setSpeaking(false);setSpeakerLevel(0);setListen('hearing');break
           case 'input_audio_buffer.speech_stopped':
