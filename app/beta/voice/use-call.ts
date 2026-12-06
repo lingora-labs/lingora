@@ -26,6 +26,7 @@ interface CallRuntime {
   liveUsedSeconds: number
   liveDelegationOffsetMs:number
   liveSilentTicks:number
+  avatarClears:number
   liveTimer: ReturnType<typeof setTimeout> | null
   liveStartedAt: number
   channel: RTCDataChannel
