@@ -1,6 +1,7 @@
 'use client'
 import { VoiceBar } from './voice/voice-bar'
 import { CallScreen } from './voice/call-screen'
+import { EcoVisualPanel } from './voice/eco-visual-panel'
 import React from 'react'
 import { SeedLocaleProvider, useSeedLocaleDictionary } from './seed-locale'
 import { chromeLessonLabel, chromeLevelLabel } from './chrome-gate'
@@ -15,6 +16,7 @@ import type { SpanishAccent } from '../../lib/voice/call/realtime-protocol'
 export default function BetaPageView() {
   const [exportStatus, setExportStatus] = React.useState<string | null>(null)
   const [showSpace, setShowSpace] = React.useState(false)
+  const [ecoOpen,setEcoOpen]=React.useState(false)
   // The region is a REAL call/TTS preference, but this Realtime model has no certified
   // region-native voice. Do not label the current output as a native voice.
   const [voiceRegion,setVoiceRegion]=React.useState<SpanishAccent>('es-ES')
@@ -35,6 +37,7 @@ export default function BetaPageView() {
   const localePack = useSeedLocaleDictionary(uiLang)
   const t = (label: string) => uiLang.toLowerCase().startsWith('es') ? label : (localePack.labels[label] ?? label)
   const modeCopy = MODE_UI_COPY[lang] ?? MODE_UI_COPY.en
+  React.useEffect(()=>{if(ecoOpen&&phase!=='chat'){setEcoOpen(false);void setVoiceMode(false)}},[ecoOpen,phase,setVoiceMode])
   if (!hydrated) return null
   return (
     <SeedLocaleProvider lang={uiLang} labels={localePack.labels} failed={localePack.failed}>
@@ -236,6 +239,7 @@ export default function BetaPageView() {
           </div>
           <div style={{ textAlign:'center', fontSize:11, color:'var(--dim)' }}>{copy.hint}</div>
           <CallScreen phase={call.phase} listen={call.listen} partial={call.partial} level={call.level} speakerLevel={call.speakerLevel} realSpeaking={call.speaking} muted={call.muted} avatar={call.avatar} videoWanted={call.videoWanted} remoteReady={call.remoteReady} voiceRegion={call.voiceRegion} engineActive={call.engineActive} loading={loading} state={playerState} mentorName={mm.name} error={call.error} onHangUp={call.hangUp} onMute={call.toggleMute} report={call.report} onDismissReport={call.dismissReport} t={t} />
+          {ecoOpen && <EcoVisualPanel player={player} voiceMode={voiceMode} voiceStatus={voiceStatus} startVoice={()=>setVoiceMode(true)} stopVoice={()=>setVoiceMode(false)} onClose={()=>setEcoOpen(false)} />}
           <VoiceBar voiceMode={voiceMode} micStatus={voiceStatus} micError={voiceError} level={voiceLevel} loading={loading} player={player} state={playerState} mentorName={mm.name} />
           <div style={{ borderTop:'1px solid var(--border)', padding:'9px 12px 13px', display:'flex', alignItems:'flex-end', gap:8 }}>
             <div style={{display:'flex',flexDirection:'column',gap:5,maxWidth:250}}>
@@ -243,7 +247,7 @@ export default function BetaPageView() {
                 <span>{t('Acento de voz clásica:')}</span>
                 <select id="call-accent-region" data-testid="call-accent-region"
                   aria-label={t('Elegir español de España o México')}
-                  disabled={call.active||voiceMode} value={voiceRegion}
+                  disabled={call.active||voiceMode||ecoOpen} value={voiceRegion}
                   onChange={e=>setVoiceRegion(e.target.value==='es-MX'?'es-MX':'es-ES')}
                   style={{minHeight:32,flex:1,minWidth:95,borderRadius:8,padding:'3px 5px',fontSize:11,
                     background:'var(--card)',color:'var(--text)',border:'1px solid var(--border)'}}>
@@ -254,7 +258,7 @@ export default function BetaPageView() {
               <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
                 {call.naturalStatus.enabled && mentor==='sarah' &&
                  call.naturalStatus.voices['es-MX']?.sarah
-                  ? <button type="button" data-testid="call-start" disabled={call.active||voiceMode}
+                  ? <button type="button" data-testid="call-start" disabled={call.active||voiceMode||ecoOpen}
                       aria-label="Conversación natural con Sarah, español mexicano"
                       title="GPT-Live nativo mexicano con Tutor GPT-6.1 y Sarah personalizada mediante Anam. Vídeo en evaluación."
                       onClick={()=>{
@@ -271,7 +275,7 @@ export default function BetaPageView() {
                         opacity:call.active?.5:1}}>
                       {t('Hablar con Sarah · voz natural (México)')}
                     </button>
-                  : <button type="button" data-testid="call-start" disabled={call.active||voiceMode}
+                  : <button type="button" data-testid="call-start" disabled={call.active||voiceMode||ecoOpen}
                       aria-label={t('Videollamada clásica con ')+mm.name}
                       onClick={()=>{void call.start(true,voiceRegion)}}
                       style={{minHeight:44,padding:'0 12px',borderRadius:22,border:'1px solid var(--teal)',
@@ -280,7 +284,7 @@ export default function BetaPageView() {
                     </button>}
                 {call.naturalStatus.enabled && mentor==='sarah' &&
                  call.naturalStatus.voices['es-MX']?.sarah &&
-                  <button type="button" data-testid="call-classic-start" disabled={call.active||voiceMode}
+                  <button type="button" data-testid="call-classic-start" disabled={call.active||voiceMode||ecoOpen}
                     title={t('Versión anterior: voz sintetizada por fragmentos y acento experimental')}
                     onClick={()=>{void call.start(true,voiceRegion)}}
                     style={{height:41,padding:'0 9px',borderRadius:20,border:'1px solid var(--border)',
@@ -288,7 +292,7 @@ export default function BetaPageView() {
                       opacity:call.active?.5:1}}>
                     {t('Llamada anterior')}
                   </button>}
-                <button type="button" data-testid="call-voice-start" disabled={call.active||voiceMode}
+                <button type="button" data-testid="call-voice-start" disabled={call.active||voiceMode||ecoOpen}
                   aria-label={t('Llamar solo con voz a ')+mm.name}
                   title={t('Llamada clásica de voz sin proveedor audiovisual')}
                   onClick={()=>{void call.start(false,voiceRegion)}}
@@ -297,18 +301,18 @@ export default function BetaPageView() {
                     opacity:call.active?.5:1}}>
                   {t('Solo voz clásica')}
                 </button>
-                <button type="button" data-testid="call-eco-start" aria-pressed={voiceMode}
-                  disabled={call.active||recording||(!voiceMode&&loading)}
-                  title={t('Práctica por turnos: transcripción y síntesis independientes, sin GPT-Live ni avatar. Coste en evaluación.')}
-                  onClick={()=>{void setVoiceMode(!voiceMode)}}
+                {mentor==='sarah' && <button type="button" data-testid="call-eco-start" aria-expanded={ecoOpen}
+                  disabled={call.active||recording||voiceMode||loading||ecoOpen||!player}
+                  title="Evaluación interna: Sarah local, transcripción y síntesis independientes. Requiere el activo neuronal original de Sarah."
+                  onClick={()=>setEcoOpen(true)}
                   style={{width:'100%',minHeight:44,padding:'8px 12px',borderRadius:18,
-                    border:'1px solid var(--teal)',background:voiceMode?'rgba(0,201,167,.19)':'transparent',color:'var(--teal)',fontSize:12,fontWeight:750}}>
-                  {voiceMode?t('Finalizar llamada por turnos'):t('Llamada por turnos · ECO')}
-                </button>
+                    border:'1px solid var(--teal)',background:'transparent',color:'var(--teal)',fontSize:12,fontWeight:750}}>
+                  Videollamada Sarah · ECO visual
+                </button>}
               </div>
               <span style={{fontSize:9,color:'var(--dim)',maxWidth:220}}>{t('Sarah personalizada con Anam en evaluación. El vídeo gratuito dura menos de tres minutos; la llamada de voz puede continuar. España todavía requiere una voz validada.')}</span>
             </div>
-            <button disabled={voiceMode||call.active} onClick={toggleRec} style={{ width:44, height:44, borderRadius:'50%', border:`1px solid ${recording ? 'var(--coral)' : 'var(--border)'}`, background: recording ? 'rgba(255,107,107,.1)' : 'transparent', color: recording ? 'var(--coral)' : 'var(--muted)', cursor:'pointer' }}>{recording ? t('Stop') : t('Mic')}</button>
+            <button disabled={voiceMode||call.active||ecoOpen} onClick={toggleRec} style={{ width:44, height:44, borderRadius:'50%', border:`1px solid ${recording ? 'var(--coral)' : 'var(--border)'}`, background: recording ? 'rgba(255,107,107,.1)' : 'transparent', color: recording ? 'var(--coral)' : 'var(--muted)', cursor:'pointer' }}>{recording ? t('Stop') : t('Mic')}</button>
             <label style={{ width:44, height:44, borderRadius:'50%', border:'1px solid var(--border)', display:'flex', alignItems:'center', justifyContent:'center', cursor:'pointer', color:'var(--muted)' }}>
               +
               <input ref={fileInputRef} type="file" accept="image/*,application/pdf,text/*,audio/*" onChange={handleFile} style={{ display:'none' }} />

@@ -7,6 +7,15 @@ export interface PlayerState {
   messageId: string | null; status: PlayerStatus; index: number; total: number; ended: boolean
   rate: number; error?: string; speechModel?: string; firstAudioMs?: number
 }
+/** Evaluation output must play the same synthesized blob; never substitute an independently generated voice. */
+export interface VisualSpeechOutput {
+  play(blob: Blob, rate: number, onEnd: () => void): Promise<void>
+  stop(): void
+  pause(): void
+  resume(): void
+  setRate(rate: number): void
+  heardFraction(): number
+}
 interface Item { text: string; blob?: Promise<Blob | null>; ctrl?: AbortController; failed?: boolean }
 
 export const SPEECH_RATES = [0.8, 1, 1.2] as const
@@ -21,6 +30,7 @@ export class SpeechPlayer {
   private paused = false
   private held = false
   private rate = 1
+  private visual: VisualSpeechOutput | null = null
   private startedAt = 0
   private state: PlayerState = { messageId: null, status: 'idle', index: 0, total: 0, ended: true, rate: 1 }
   constructor(private opts: { mentor: () => string; session?: () => string | undefined; onState: (s: PlayerState) => void; fetchImpl?: typeof fetch; createAudio?: () => HTMLAudioElement }) {}
@@ -35,6 +45,7 @@ export class SpeechPlayer {
     this.audio.onended = () => this.next()
     this.audio.onerror = () => this.fail('el navegador no pudo reproducir el audio')
   }
+  attachVisual(output: VisualSpeechOutput | null): void { this.stop(); this.visual=output }
   get current(): PlayerState { return this.state }
   get speaking(): boolean { return this.state.status === 'playing' || this.state.status === 'loading' }
 
@@ -56,16 +67,17 @@ export class SpeechPlayer {
   }
   end(): void { this.ended = true; this.set({ ended: true }); if (this.idx >= this.items.length && this.state.status !== 'playing') this.finish() }
 
-  pause(): void { if (this.audio && this.state.status === 'playing') { this.audio.pause(); this.paused = true; this.set({ status: 'paused' }) } }
-  resume(): void { if (!this.held && this.audio && this.state.status === 'paused') { this.paused = false; void this.audio.play(); this.set({ status: 'playing' }) } }
+  pause(): void { if (this.state.status === 'playing') { if(this.visual)this.visual.pause();else this.audio?.pause(); this.paused = true; this.set({ status: 'paused' }) } }
+  resume(): void { if (!this.held && this.state.status === 'paused') { this.paused = false; if(this.visual)this.visual.resume();else if(this.audio)void this.audio.play(); this.set({ status: 'playing' }) } }
   stop(): void {
+    this.visual?.stop()
     for (const it of this.items) it.ctrl?.abort()
     if (this.audio) { this.audio.pause(); this.audio.removeAttribute('src') }
     if (this.url) { URL.revokeObjectURL(this.url); this.url = null }
     this.items = []; this.idx = 0; this.ended = true; this.paused = false; this.msg = null
     if (this.state.status !== 'idle') this.set({ status: 'idle', ended: true })
   }
-  setRate(r: number): void { this.rate = r; if (this.audio) this.audio.playbackRate = r; this.set({ rate: r }) }
+  setRate(r: number): void { this.rate = r; if (this.audio) this.audio.playbackRate = r; this.visual?.setRate(r); this.set({ rate: r }) }
   /** Retry the segment that failed and continue; nothing already heard is repeated. */
   retry(): void {
     if (this.held) return
@@ -78,7 +90,10 @@ export class SpeechPlayer {
   heardText(): string {
     const done = this.items.slice(0, this.idx).map(i => i.text)
     const cur = this.items[this.idx]
-    if (cur && this.audio && this.audio.duration > 0 && (this.state.status === 'playing' || this.state.status === 'paused')) {
+    if (cur && this.visual && (this.state.status==='playing'||this.state.status==='paused')) {
+      const words=cur.text.split(/\s+/), n=Math.round(words.length*Math.min(1,Math.max(0,this.visual.heardFraction())))
+      if(n>0)done.push(words.slice(0,n).join(' '))
+    } else if (cur && this.audio && this.audio.duration > 0 && (this.state.status === 'playing' || this.state.status === 'paused')) {
       const words = cur.text.split(/\s+/), n = Math.round(words.length * Math.min(1, this.audio.currentTime / this.audio.duration))
       if (n > 0) done.push(words.slice(0, n).join(' '))
     }
@@ -104,10 +119,21 @@ export class SpeechPlayer {
   }
   private async playCurrent(): Promise<void> {
     const msg = this.msg, it = this.items[this.idx]
-    if (!it || !this.audio) return
+    if (!it || (!this.audio && !this.visual)) return
     const blob = await it.blob
     if (msg !== this.msg || this.items[this.idx] !== it) return // stopped or moved on meanwhile
     if (!blob) { it.failed = true; this.fail('no se pudo generar la voz de esta parte'); return }
+    const visual=this.visual
+    if(visual){
+      try {
+        await visual.play(blob,this.rate,()=>{if(msg===this.msg&&this.items[this.idx]===it&&this.visual===visual)this.next()})
+        if(msg!==this.msg||this.items[this.idx]!==it||this.visual!==visual)return
+        if(this.state.firstAudioMs===undefined)this.set({firstAudioMs:Math.round(performance.now()-this.startedAt)})
+        this.set({status:this.paused?'paused':'playing',index:this.idx})
+      }catch{if(msg===this.msg&&this.items[this.idx]===it)this.fail('el motor audiovisual local no pudo reproducir la voz')}
+      return
+    }
+    if(!this.audio)return
     if (this.url) URL.revokeObjectURL(this.url)
     this.url = URL.createObjectURL(blob)
     this.audio.src = this.url
