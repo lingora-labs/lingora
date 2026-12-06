@@ -288,10 +288,13 @@ export function useBetaPage() {
     for (const s of [...seg.push(m.text), ...seg.flush()]) p.enqueue(s)
     p.end()
   }, [])
-  const callAPI = useCallback(async (payload: Record<string, unknown>, opts?: { retryTargetId?: string; rewindToLastUser?: boolean; speak?: boolean; voiceStartedAt?: number; userMsgId?: string; signal?: AbortSignal; suppressVoice?: boolean }) => {
+  const callAPI = useCallback(async (payload: Record<string, unknown>, opts?: { retryTargetId?: string; rewindToLastUser?: boolean; speak?: boolean; voiceStartedAt?: number; userMsgId?: string; signal?: AbortSignal; suppressVoice?: boolean; onTutorSegment?: (text: string) => void }) => {
     // 7.5 P1-A: a spoken answer starts with its first sentence, while the rest is still being written.
     const speak = !opts?.suppressVoice && Boolean(opts?.speak || voiceModeRef.current || callActiveRef.current) && !payload.uiAction
     const segmenter = speak ? segmenterFor() : null
+    // A CALL streams only the sentences authored by the canonical Tutor.
+    // The WebRTC speaker reads these chunks without waiting for the entire turn/IndexedDB save.
+    const callSegmenter = opts?.onTutorSegment ? new SpeechSegmenter({ oral: { lang: BACKEND_LANG(langRef.current) } }) : null
     const t0 = opts?.voiceStartedAt ?? performance.now()
     let firstDeltaMs: number | null = null
     const filterPdfActions = (items:SuggestedAction[]):SuggestedAction[] => items
@@ -380,6 +383,7 @@ export function useBetaPage() {
               if (parsed.delta) {
                 if (firstDeltaMs === null) firstDeltaMs = Math.round(performance.now() - t0)
                 if (segmenter) for (const seg of segmenter.push(parsed.delta)) playerRef.current?.enqueue(seg)
+                if (callSegmenter && !opts?.signal?.aborted) for (const seg of callSegmenter.push(parsed.delta)) opts?.onTutorSegment?.(seg)
                 accumulated += parsed.delta
                 msgsRef.current = msgsRef.current.map(m => m.id === streamId ? { ...m, text: accumulated } : m)
                 setMsgs(msgsRef.current)
@@ -387,6 +391,7 @@ export function useBetaPage() {
               if (parsed.done) {
                 sawCompleted = true
                 if (segmenter) { for (const seg of segmenter.flush()) playerRef.current?.enqueue(seg); playerRef.current?.end() }
+                if (callSegmenter && !opts?.signal?.aborted) for (const seg of callSegmenter.flush()) opts?.onTutorSegment?.(seg)
                 if (speak) voiceTimingRef.current[streamId] = { firstTextMs: firstDeltaMs, asrMs: (parsed.voice as { asrMs?: number } | undefined)?.asrMs ?? null, asrModel: (parsed.voice as { asrModel?: string } | undefined)?.asrModel ?? null, servedModel: typeof parsed.servedModel === 'string' ? parsed.servedModel : null }
                 if (Array.isArray(parsed.clientDeliveries) && parsed.clientDeliveries.includes('conversation_pdf')) pendingExportRef.current = true
                 const previous = sessionRef.current
@@ -756,7 +761,7 @@ export function useBetaPage() {
     if (on) await voice.start(); else { voice.stop(); pendingUtteranceRef.current = null; playerRef.current?.stop() }
   }, [voice])
   // ── 7.6 R2: CALL MODE — the same chat, the same Tutor; only the way in and out is a live call ──────────────
-  const sendCallTurn = useCallback(async (u: CallUtterance, signal: AbortSignal) => {
+  const sendCallTurn = useCallback(async (u: CallUtterance, signal: AbortSignal, onTutorSegment?: (text: string) => void) => {
     const id = Date.now() + '-call-' + Math.random().toString(36).slice(2)
     msgsRef.current = [...msgsRef.current, { id, sender: 'user', text: u.text, voice: { state: 'heard', uncertain: [], asrModel: 'live-transcribe', asrMs: u.asrMs } }]
     setMsgs(msgsRef.current)
@@ -767,7 +772,7 @@ export function useBetaPage() {
     const reply = await callAPI({ message: u.text, callTurn: true, asrMs: u.asrMs,
       callSpeech: { ...(current ? { current } : {}), ...(previous ? { previous } : {}) },
       ...(u.interruption ? { voiceInterruption: u.interruption } : {}) },
-      { suppressVoice: true, voiceStartedAt: u.endedAt - u.asrMs, signal })
+      { suppressVoice: true, voiceStartedAt: u.endedAt - u.asrMs, signal, onTutorSegment })
     return typeof reply === 'string' ? reply : undefined
   }, [callAPI])
   const call = useCall({

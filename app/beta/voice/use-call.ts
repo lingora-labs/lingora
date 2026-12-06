@@ -13,7 +13,7 @@ interface CallDeps {
   language: () => string | undefined
   isLoading: () => boolean
   /** Canonical Tutor call: the reply comes from /api/chat, NOT from the voice transport. */
-  sendTurn: (u: CallUtterance, signal: AbortSignal) => Promise<string | undefined>
+  sendTurn: (u: CallUtterance, signal: AbortSignal, onSegment?: (text: string) => void) => Promise<string | undefined>
   onBargeIn: (heard: string) => void
   onPlayerState?: (s: PlayerState) => void
 }
@@ -38,6 +38,7 @@ interface CallRuntime {
   stopped: boolean
   speaking: boolean
   audioPending: boolean
+  speechQueue: string[]
   speechActive: boolean
   pre: Int16Array[]
   preSamples: number
@@ -120,7 +121,7 @@ export function useCall(deps:CallDeps){
     c.speakerSource?.disconnect();c.analyser?.disconnect();c.silentGain?.disconnect()
     void c.micCtx?.close().catch(()=>{})
     void c.speakerCtx?.close().catch(()=>{})
-    c.clip=[];c.pre=[];c.currentWav=null
+    c.clip=[];c.pre=[];c.currentWav=null;c.speechQueue=[]
     setListen('off');setPartial('');setSpeakerLevel(0);setLevel(-100);setSpeaking(false);setMuted(false);setPhase('idle')
   },[])
 
@@ -143,7 +144,7 @@ export function useCall(deps:CallDeps){
       audio.style.display='none';document.body.appendChild(audio)
       const c:CallRuntime={pc,channel,mic,audio,micCtx:null,micSource:null,micProcessor:null,micGain:null,
         speakerCtx:null,speakerSource:null,analyser:null,silentGain:null,meter:null,reconnectTimeout:null,lock:null,turn:null,sequence:0,stopped:false,
-        speaking:false,audioPending:false,speechActive:false,pre:[],preSamples:0,clip:[],clipSamples:0,overflow:false,currentWav:null,
+        speaking:false,audioPending:false,speechQueue:[],speechActive:false,pre:[],preSamples:0,clip:[],clipSamples:0,overflow:false,currentWav:null,
         startedAt:0,endedAt:0,asrAt:0,interruptions:0,interruptedThisTurn:false,bargeHeard:'',turnStarts:[],voiceStarts:[],heard:'',muted:false}
       r.current=c
       const startCapture=()=>{
@@ -203,13 +204,26 @@ export function useCall(deps:CallDeps){
           hangUp();setError('La conexión se perdió. Vuelve a llamar.');setPhase('error')
         }
       }
+      // The voice is a strict reader: queued segments are words already authored by GPT-6.1.
+      // Never produce a model-authored acknowledgment or a second teaching response.
+      const pumpSpeech=()=>{
+        if(c.stopped||c.audioPending||c.speaking||!c.speechQueue.length||c.channel.readyState!=='open')return
+        const next=c.speechQueue.shift()!
+        const speak=speakSovereignReply(next)
+        if(speak){c.audioPending=true;emit(c,speak)}
+      }
+      const queueSpeech=(text:string)=>{
+        if(c.stopped||!text.trim())return
+        c.speechQueue.push(text)
+        pumpSpeech()
+      }
       const onMessage=(event:{type?:string;delta?:string;response?:{output?:unknown[]};item?:unknown})=>{
         if(c.stopped)return
         switch(event.type){
           case 'input_audio_buffer.speech_started':
             c.speechActive=true;c.startedAt=performance.now();c.currentWav=null;c.interruptedThisTurn=c.speaking||c.audioPending
             c.clip=[...c.pre];c.clipSamples=c.preSamples;c.overflow=false
-            c.sequence++;c.turn?.abort();c.turn=null
+            c.sequence++;c.turn?.abort();c.turn=null;c.speechQueue=[]
             if(c.speaking||c.audioPending){c.interruptions++;c.bargeHeard=c.heard.slice(-600);d.current.onBargeIn(c.bargeHeard);emit(c,{type:'response.cancel'});emit(c,{type:'output_audio_buffer.clear'})}
             c.speaking=false;c.audioPending=false;c.heard='';setSpeaking(false);setSpeakerLevel(0);setListen('hearing');break
           case 'input_audio_buffer.speech_stopped':
@@ -231,7 +245,7 @@ export function useCall(deps:CallDeps){
             c.voiceStarts.push(performance.now());break
           case 'output_audio_buffer.stopped':
           case 'output_audio_buffer.cleared':
-            c.audioPending=false;c.speaking=false;setSpeaking(false);setSpeakerLevel(0);break
+            c.audioPending=false;c.speaking=false;setSpeaking(false);setSpeakerLevel(0);pumpSpeech();break
           case 'response.done':{
             const out=event.response?.output??[]
             const candidate=Array.isArray(out)?out.map(parseTutorToolResponse).find(Boolean):null
@@ -239,13 +253,17 @@ export function useCall(deps:CallDeps){
             const seq=c.sequence,controller=new AbortController();c.turn=controller
             const u=asCallUtterance(c,candidate.transcript)
             setListen('transcribing')
-            void d.current.sendTurn(u,controller.signal).then(reply=>{
+            let streamedSegments=0
+            void d.current.sendTurn(u,controller.signal,segment=>{
+              if(c.stopped||controller.signal.aborted||seq!==c.sequence)return
+              streamedSegments++
+              queueSpeech(segment)
+            }).then(reply=>{
               if(c.stopped||controller.signal.aborted||seq!==c.sequence)return
               const text=typeof reply==='string'?reply.trim():''
               if(!text)return
               emit(c,{type:'conversation.item.create',item:{type:'function_call_output',call_id:candidate.callId,output:JSON.stringify({reply:text})}})
-              const speak=speakSovereignReply(text)
-              if(speak){c.audioPending=true;emit(c,speak)}
+              if(!streamedSegments)queueSpeech(text) // JSON fallback; never speak both text and segments
               setListen('listening')
             }).catch(()=>{if(!c.stopped&&!controller.signal.aborted)setError('No se recibió la respuesta del Tutor.')}).finally(()=>{if(c.turn===controller)c.turn=null})
             break
