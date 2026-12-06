@@ -5,6 +5,7 @@
 // =============================================================================
 import { NextRequest, NextResponse } from 'next/server';
 import type { VoiceTurn } from '../../lib/contracts';
+import { ecoPreview, ecoSession } from '../mentors/eco-cache';
 
 import {
   ChatRequest,
@@ -271,6 +272,7 @@ export async function POST(req: NextRequest): Promise<NextResponse | Response> {
         languageHint: selectedSpanish ? 'es' : undefined,
         context: 'Conversación de un estudiante de español con su tutora. El estudiante puede tener nivel inicial, cometer errores y mezclar el español con otro idioma.',
       });
+      if(ecoPreview()) { const ms=(body as ChatRequest & {voiceDurationMs?:unknown}).voiceDurationMs; console.info('[eco-asr]',JSON.stringify({session:ecoSession(state.sessionId),model:rec.model,understood:rec.ok,providerMs:rec.ms,clientAudioMs:typeof ms==='number'&&Number.isFinite(ms)&&ms>=0&&ms<=120000?Math.round(ms):null,costUSD:null,costStatus:'provider_audio_usage_not_reported'})); }
       if (!rec.ok) {
         console.warn('[voice]', JSON.stringify({ understood: false, reason: rec.reason, asrModel: rec.model, asrMs: rec.ms }));
         const lang = (resolveExplanatoryLanguage(state).language ?? 'es').split('-')[0];

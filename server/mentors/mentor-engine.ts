@@ -93,6 +93,7 @@
 import OpenAI from 'openai'
 import { getMentorProfile } from './profiles'
 import { usesResponsesApi, createResponsesTutorStream, tutorEffort } from './responses-transport'
+import { ecoVariant, ecoPreview, ecoSystemMessages, ecoDigest, type EcoVariant } from './eco-cache'
 import { getModeInstruction, TUTOR_PROHIBITIONS } from '@/lib/tutorProtocol'
 import { buildContextPack, formatContextPack, formatLanguageTurnNote, type ContextPack, type VoiceInputFacts } from '@/lib/context-pack'
 import { imageCapability } from '../tools/image-generator'
@@ -190,7 +191,7 @@ type NormalizedMentorCall = {
   spaceContext: SpaceContextPayload | null
 }
 
-export interface ProviderUsage { prompt: number; completion: number; cached: number; calls: number; reasoning?: number; effort?: string }
+export interface ProviderUsage { prompt: number; completion: number; cached: number; calls: number; reasoning?: number; effort?: string; write30?: number; write12?: number; writeUsageCalls?: number }
 export type MentorStream = AsyncGenerator<string> & { artifactSignals: ArtifactSignal[]; textDeliveries: TextDelivery[]; explanatoryLanguage?: string; explanatoryLanguageSource?: 'student_request' | 'student_turn' | 'tutor_detected'; languageRejection?: string; memoryOps?: TutorMemoryOp[]; learningFacts?: LearningFactDeclaration[]; deliveryFailure?: string; deliveryFailures?: string[]; rejectedSignals?: number; rejectedReasons?: string[]; usage?: ProviderUsage; servedModel?: string }
 
 export const PRODUCT_MODEL = 'gpt-5.6-sol'
@@ -383,7 +384,7 @@ export function buildMentorPrompt(params: {
   opening?: boolean
   spaceContext?: SpaceContextPayload | null
   voice?: VoiceInputFacts | null
-}): { system: string; user: string; languageNote: string } {
+}): { system: string; stableSystem: string; dynamicSystem: string; user: string; languageNote: string } {
   const state = params.state ?? {}
   const profile = getMentorProfile(resolveMentorName(state))
   const mode = resolveTutorMode(state)
@@ -411,8 +412,17 @@ export function buildMentorPrompt(params: {
     '. This is context, NOT an absolute lock. The latest student intent governs whether to continue or change the conversation language. A foreign-language exercise or quote is not a switch. The tutor decides, and announces genuine changes through set_explanatory_language.]\\n\\n'
 
   // 7.5 P1-B: the tool contract states the capabilities this deployment actually has.
-  const system = [localeEnvelope, profile.system, artifactChannelInstruction({ image: imageCapability().available }), executionDirective, modeInstructions, TUTOR_PROHIBITIONS, buildContext(state, opening, pack.explanatoryLanguage), formatMemoryBlock(state.tutorMemory), recentQuiz ? '\n\n[QUIZ UI EVIDENCE]\n' + recentQuiz : '', '\n\n' + formatContextPack(pack, { opening }), formatSpaceContext(params.spaceContext)].filter(Boolean).join('')
-  return { system, user: String(params.message || ''), languageNote: formatLanguageTurnNote(pack, { opening, other: state.uiLanguageChoice === 'other' }) }
+  const artifactInstructions = artifactChannelInstruction({ image: imageCapability().available })
+  const sessionContext = buildContext(state, opening, pack.explanatoryLanguage)
+  const memory = formatMemoryBlock(state.tutorMemory)
+  const quiz = recentQuiz ? '\n\n[QUIZ UI EVIDENCE]\n' + recentQuiz : ''
+  const context = '\n\n' + formatContextPack(pack, { opening })
+  const space = formatSpaceContext(params.spaceContext)
+  const system = [localeEnvelope, profile.system, artifactInstructions, executionDirective, modeInstructions, TUTOR_PROHIBITIONS, sessionContext, memory, quiz, context, space].filter(Boolean).join('')
+  // Exactly the same components; only move stable material ahead of per-turn data.
+  const stableSystem = [profile.system, artifactInstructions, TUTOR_PROHIBITIONS].filter(Boolean).join('\n\n')
+  const dynamicSystem = [localeEnvelope, executionDirective, modeInstructions, sessionContext, memory, quiz, context, space].filter(Boolean).join('')
+  return { system, stableSystem, dynamicSystem, user: String(params.message || ''), languageNote: formatLanguageTurnNote(pack, { opening, other: state.uiLanguageChoice === 'other' }) }
 }
 
 function normalizeRuntimeCall(params: MentorRuntimeParams): NormalizedMentorCall {
@@ -467,9 +477,9 @@ export function buildModelParams(model: string, tokens: number, temperature?: nu
 
 /** One provider call of the Tutor. The transport differs by model (Responses API for gpt-6.x, Chat Completions otherwise);
  *  what comes back is always the same chunk shape, so there is a single reading of the stream below. */
-function openTutorStream(a:{model:string;budget:number;messages:any[];tools:any[];tool_choice:'auto'|'none'}):Promise<AsyncIterable<any>>{
+function openTutorStream(a:{model:string;budget:number;messages:any[];tools:any[];tool_choice:'auto'|'none';cacheVariant?:EcoVariant}):Promise<AsyncIterable<any>>{
   const{model,budget,messages,tools,tool_choice:toolChoice}=a
-  if(usesResponsesApi(model))return createResponsesTutorStream(openai,{model,maxOutputTokens:budget,messages,tools,toolChoice})
+  if(usesResponsesApi(model))return createResponsesTutorStream(openai,{model,maxOutputTokens:budget,messages,tools,toolChoice,cacheVariant:a.cacheVariant})
   return openai.chat.completions.create({
     ...buildModelParams(model,budget,0.7,0.88),
     stream:true,stream_options:{include_usage:true},tools,tool_choice:toolChoice,
@@ -502,13 +512,15 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
  const COMPLETE_TUTOR_TURN_TOOL=completeTutorTurnTool({image:imageCapability().available})
  const tools=n.opening?[COMPLETE_TUTOR_TURN_TOOL,DELIVER_FROM_TEXT_TOOL]:[COMPLETE_TUTOR_TURN_TOOL,DELIVER_FROM_TEXT_TOOL,SET_EXPLANATORY_LANGUAGE_TOOL,UPDATE_STUDENT_MEMORY_TOOL,RECORD_LEARNING_FACT_TOOL,...(acousticSamples?[INSPECT_SPEECH_AUDIO_TOOL]:[])]
  const fit=fitHistory(n.history,built,tools)
- const baseMessages:any[]=[{role:'system',content:built.system+speechAvailability+fit.note},...fit.history,{role:'user',content:user},{role:'system',content:languageNote}]
+ const variant=ecoVariant()
+  const baseMessages:any[]=[...ecoSystemMessages(variant,built.system+speechAvailability+fit.note,built.stableSystem,built.dynamicSystem+speechAvailability+fit.note),...fit.history,{role:'user',content:user},{role:'system',content:languageNote}]
+  if(ecoPreview()) console.info('[eco-prefix]',JSON.stringify({variant,model,stableDigest:ecoDigest([built.stableSystem,tools,tutorEffort()]),stableChars:built.stableSystem.length,dynamicChars:built.dynamicSystem.length,historyTurns:fit.history.length,toolCount:tools.length,opening:n.opening}))
  let response:AsyncIterable<any>|undefined
  // Wrong or missing configuration: refused before the provider is called (nothing was served, so no servedModel).
  if(configError)return rejectedTurn('model_config_invalid',configError,undefined,model)
  let providerRejectedModel=false
  try{
-   response=await openTutorStream({model,budget,tools,tool_choice:wantsVisualReview?'none':'auto',messages:baseMessages})
+   response=await openTutorStream({model,budget,tools,tool_choice:wantsVisualReview?'none':'auto',messages:baseMessages,cacheVariant:variant})
  }catch(e){
    const p=e&&typeof e==='object'?e as {status?:number;name?:string;code?:string|null;type?:string|null}:{}
    // The provider refusing the product model is not "unavailable": the run stops, no fallback model is tried.
@@ -523,7 +535,7 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
    let served=''
    // 7.5: every failure is collected and shown to the student by the stream engine, not only logged.
    const fail=(reason:string)=>{const w=box.w!;w.deliveryFailure??=reason;(w.deliveryFailures??=[]).push(reason);console.warn('[tutor-delivery]',JSON.stringify({reason,hadText:Boolean(spoken.trim())}))}
-   const count=(u:any)=>{if(!u)return;const w=box.w!;const x=w.usage??={prompt:0,completion:0,cached:0,calls:0};if(usesResponsesApi(model)){x.effort=tutorEffort();x.reasoning=(x.reasoning??0)+(u.completion_tokens_details?.reasoning_tokens??0)}x.prompt+=u.prompt_tokens??0;x.completion+=u.completion_tokens??0;x.cached+=u.prompt_tokens_details?.cached_tokens??0;x.calls+=1}
+   const count=(u:any)=>{if(!u)return;const w=box.w!;const x=w.usage??={prompt:0,completion:0,cached:0,calls:0};if(usesResponsesApi(model)){x.effort=tutorEffort();x.reasoning=(x.reasoning??0)+(u.completion_tokens_details?.reasoning_tokens??0)}x.prompt+=u.prompt_tokens??0;x.completion+=u.completion_tokens??0;x.cached+=u.prompt_tokens_details?.cached_tokens??0;x.calls+=1;const d=u.prompt_tokens_details;if(typeof d?.write30==='number'&&typeof d?.write12==='number'){x.write30=(x.write30??0)+d.write30;x.write12=(x.write12??0)+d.write12;x.writeUsageCalls=(x.writeUsageCalls??0)+1}}
    const publishLanguage=(l:string,source:'student_request'|'student_turn'|'tutor_detected')=>{wrapped.explanatoryLanguage=l;wrapped.explanatoryLanguageSource=source}
    const publishRejected=(n:number)=>{wrapped.rejectedSignals=(wrapped.rejectedSignals??0)+n}
    const publishMemory=(o:TutorMemoryOp[])=>{wrapped.memoryOps=[...(wrapped.memoryOps??[]),...o]}
@@ -618,7 +630,7 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
      const asst:any={role:'assistant',content:spoken||null,tool_calls:[...calls.values()].filter(c=>c.id).map(c=>({id:c.id,type:'function',function:{name:c.name,arguments:c.args||'{}'}}))}
      const results=[...calls.values()].filter(c=>c.id).map(c=>({role:'tool',tool_call_id:c.id,content:acousticResults.has(c.id)?'Observation of real voice audio (sensor result, may be inconclusive): '+acousticResults.get(c.id)+'. If status is not ok, say acoustics were inconclusive or unavailable. Otherwise teach only from audible evidence; no inferred pronunciation scores.':deliveries.length?'Delivery registered. Now write the complete material as your reply text, starting with its title. The platform will render exactly your text.':`${declared?`Language recorded: ${declared}. `:''}${languageKept?`Language NOT changed: it stays ${languageKept}, because the student did not ask in their own words to change it. `:''}${memoryCalled?'Memory notes recorded. ':''}${factsCalled?'Facts received. ':''}Now write your reply to the student as normal text.${(declared??languageKept)?` Your explanations, corrections and the reasons for each correction are in ${declared??languageKept}, even if the student's message is Spanish practice; Spanish stays only for the examples and exercises you teach.`:''}`}))
      try{
-       const more:AsyncIterable<any>=await openTutorStream({model,budget,tools,tool_choice:'none',messages:[...baseMessages,asst,...results]})
+       const more:AsyncIterable<any>=await openTutorStream({model,budget,tools,tool_choice:'none',messages:[...baseMessages,asst,...results],cacheVariant:variant})
        const gate2:{served:string;failure?:'model_mismatch'|'model_unreported'}={served:''}
        // The material continues what the Tutor already said (if anything): one blank line between the two,
        // never inside the continuation itself, which arrives in many chunks.

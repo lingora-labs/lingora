@@ -727,7 +727,7 @@ export function useBetaPage() {
       }
   }, [])
   useEffect(() => {
-    const p = new SpeechPlayer({ mentor: () => mentorRef.current, onState: handlePlayerState })
+    const p = new SpeechPlayer({ mentor: () => mentorRef.current, session: () => sessionRef.current.sessionId, onState: handlePlayerState })
     playerRef.current = p; setPlayer(p)
     return () => { p.stop(); playerRef.current = null }
   }, [handlePlayerState])
@@ -738,12 +738,12 @@ export function useBetaPage() {
     msgsRef.current = [...msgsRef.current, { id, sender: 'user', text: '🎤 …', audioUrl, voice: { state: 'pending' } }]
     setMsgs(msgsRef.current)
     const audioDataUrl = await new Promise<string>(res => { const r = new FileReader(); r.onload = () => res(r.result as string); r.readAsDataURL(u.blob) })
-    await callAPI({ audioDataUrl, audioMimeType: u.mime, clientSpeech: true, ...(u.interruption ? { voiceInterruption: u.interruption } : {}) },
+    await callAPI({ audioDataUrl, audioMimeType: u.mime, clientSpeech: true, voiceDurationMs: u.durationMs, ...(u.interruption ? { voiceInterruption: u.interruption } : {}) },
       { speak: true, voiceStartedAt: u.endedAt, userMsgId: id })
   }, [callAPI])
   const voice = useVoiceConversation({
     player,
-    onUtterance: u => { if (loadingRef.current) pendingUtteranceRef.current = u; else void sendUtterance(u) },
+    onUtterance: u => { if(!voiceModeRef.current)return; if (loadingRef.current) pendingUtteranceRef.current = u; else void sendUtterance(u) },
     onInterrupt: () => {
       const id = playerRef.current?.current.messageId
       if (id) { msgsRef.current = msgsRef.current.map(m => m.id === id ? { ...m, interrupted: true } : m); setMsgs(msgsRef.current) }
@@ -751,7 +751,7 @@ export function useBetaPage() {
   })
   // An utterance spoken while the Tutor was still writing is sent as soon as the turn closes (one per utterance).
   useEffect(() => {
-    if (loading || !pendingUtteranceRef.current) return
+    if (loading || !voiceModeRef.current || !pendingUtteranceRef.current) return
     const u = pendingUtteranceRef.current; pendingUtteranceRef.current = null
     void sendUtterance(u)
   }, [loading, sendUtterance])

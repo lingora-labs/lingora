@@ -14,6 +14,8 @@
 //    so it is set to false explicitly to keep the Tutor's existing schemas valid.
 // =============================================================================
 
+import { cacheWriteCounts, type EcoVariant } from './eco-cache'
+
 /** Models whose Tutor transport is the Responses API. */
 export function usesResponsesApi(model: string): boolean {
   return /^gpt-6/i.test(model)
@@ -26,7 +28,7 @@ export function tutorEffort(raw: string | undefined = process.env.TUTOR_REASONIN
   return raw === 'medium' ? 'medium' : 'low'
 }
 
-type ChatMessage = { role: string; content?: unknown; tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }>; tool_call_id?: string }
+type ChatMessage = { role: string; content?: unknown; cacheBoundary?: boolean; tool_calls?: Array<{ id: string; function: { name: string; arguments: string } }>; tool_call_id?: string }
 type ChatTool = { type: 'function'; function: { name: string; description?: string; parameters?: unknown } }
 
 /** Chat-Completions messages → Responses input items. Tool results become function_call_output correlated by call_id. */
@@ -39,6 +41,10 @@ export function toResponsesInput(messages: ChatMessage[]): unknown[] {
       for (const c of m.tool_calls ?? []) items.push({ type: 'function_call', call_id: c.id, name: c.function.name, arguments: c.function.arguments || '{}' })
       continue
     }
+    if (m.role === 'developer') {
+      const text=typeof m.content==='string'?m.content:JSON.stringify(m.content??'')
+      items.push({role:'developer',content:[{type:'input_text',text,...(m.cacheBoundary?{prompt_cache_breakpoint:{mode:'explicit'}}:{})}]}); continue
+    }
     items.push({ role: m.role === 'system' ? 'system' : 'user', content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '') })
   }
   return items
@@ -48,7 +54,7 @@ export function toResponsesTools(tools: ChatTool[]): unknown[] {
   return tools.map(t => ({ type: 'function', name: t.function.name, description: t.function.description, parameters: t.function.parameters, strict: false }))
 }
 
-export interface TutorRequest { model: string; maxOutputTokens: number; messages: ChatMessage[]; tools: ChatTool[]; toolChoice: 'auto' | 'none'; effort?: TutorEffort }
+export interface TutorRequest { model: string; maxOutputTokens: number; messages: ChatMessage[]; tools: ChatTool[]; toolChoice: 'auto' | 'none'; effort?: TutorEffort; cacheVariant?: EcoVariant }
 
 /** The exact body sent to the provider. No temperature/top_p; store:false keeps the previous stateless/privacy contract. */
 export function buildResponsesBody(r: TutorRequest) {
@@ -59,6 +65,7 @@ export function buildResponsesBody(r: TutorRequest) {
     tool_choice: r.toolChoice,
     max_output_tokens: r.maxOutputTokens,
     reasoning: { effort: r.effort ?? tutorEffort() },
+    ...(r.cacheVariant==='C'?{prompt_cache_options:{mode:'explicit',ttl:'30m'}}:{}),
     store: false,
     stream: true,
   }
@@ -105,7 +112,7 @@ export async function* responsesAsChatChunks(events: AsyncIterable<any>): AsyncG
         yield chunk({ choices: [], ...(u ? { usage: {
           prompt_tokens: u.input_tokens ?? 0,
           completion_tokens: u.output_tokens ?? 0,
-          prompt_tokens_details: { cached_tokens: u.input_tokens_details?.cached_tokens ?? 0 },
+          prompt_tokens_details: { cached_tokens: u.input_tokens_details?.cached_tokens ?? 0, ...cacheWriteCounts(u.input_tokens_details) },
           completion_tokens_details: { reasoning_tokens: u.output_tokens_details?.reasoning_tokens ?? 0 },
         } } : {}) })
         break

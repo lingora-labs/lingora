@@ -23,7 +23,7 @@ export class SpeechPlayer {
   private rate = 1
   private startedAt = 0
   private state: PlayerState = { messageId: null, status: 'idle', index: 0, total: 0, ended: true, rate: 1 }
-  constructor(private opts: { mentor: () => string; onState: (s: PlayerState) => void; fetchImpl?: typeof fetch; createAudio?: () => HTMLAudioElement }) {}
+  constructor(private opts: { mentor: () => string; session?: () => string | undefined; onState: (s: PlayerState) => void; fetchImpl?: typeof fetch; createAudio?: () => HTMLAudioElement }) {}
 
   /** A user gesture must create the element once (autoplay policies, iOS). */
   unlock(): void {
@@ -92,7 +92,7 @@ export class SpeechPlayer {
       if (it.blob) continue
       it.ctrl = new AbortController()
       it.blob = (this.opts.fetchImpl ?? fetch)('/api/speech', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: it.ctrl.signal,
-        body: JSON.stringify({ text: it.text, mentor: this.opts.mentor() }) })
+        body: JSON.stringify({ text: it.text, mentor: this.opts.mentor(), sessionId: this.opts.session?.() }) })
         .then(async r => {
           if (!r.ok) return null
           const model = r.headers.get('X-Lingora-Speech-Model'); if (model) this.set({ speechModel: model })
