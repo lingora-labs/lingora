@@ -89,6 +89,11 @@ function asCallUtterance(c:CallRuntime,transcript:string):CallUtterance {
 export function useCall(deps:CallDeps){
   const d=useRef(deps);d.current=deps
   const r=useRef<CallRuntime|null>(null)
+  // A call may be cancelled before the browser grants the microphone or returns an SDP answer.
+  // Incrementing the generation invalidates every in-flight asynchronous continuation.
+  const startGeneration=useRef(0)
+  const opening=useRef(false)
+  const startAbort=useRef<AbortController|null>(null)
   const avatar=useSimliAvatar({getTrack:()=>r.current?.remoteAudioTrack??null,getMentor:()=>d.current.mentor(),callActive:()=>Boolean(r.current&&!r.current.stopped)})
   const [phase,setPhase]=useState<CallPhase>('idle')
   const [listen,setListen]=useState<ListenStatus>('off')
@@ -101,8 +106,15 @@ export function useCall(deps:CallDeps){
   const [report,setReport]=useState<string|null>(null)
 
   const hangUp=useCallback(()=>{
-    const c=r.current;if(!c)return
-    r.current=null;c.stopped=true;c.sequence++;c.turn?.abort();avatar.stop()
+    startGeneration.current++
+    opening.current=false
+    startAbort.current?.abort()
+    startAbort.current=null
+    avatar.stop()
+    const c=r.current
+    r.current=null
+    if(c){
+    c.stopped=true;c.sequence++;c.turn?.abort()
     if(c.turnStarts.length){
       const intervals=c.turnStarts.map((at,i)=>c.voiceStarts[i]?Math.round(c.voiceStarts[i]-at):null)
       const observed=intervals.filter((n):n is number=>n!==null&&n>=0)
@@ -125,20 +137,29 @@ export function useCall(deps:CallDeps){
     void c.micCtx?.close().catch(()=>{})
     void c.speakerCtx?.close().catch(()=>{})
     c.clip=[];c.pre=[];c.currentWav=null;c.speechQueue=[]
-    setListen('off');setPartial('');setSpeakerLevel(0);setLevel(-100);setSpeaking(false);setMuted(false);setPhase('idle')
-  },[])
+    }
+    // Clear the error screen even if getUserMedia failed before CallRuntime existed.
+    setError(null);setListen('off');setPartial('');setSpeakerLevel(0);setLevel(-100);setSpeaking(false);setMuted(false);setPhase('idle')
+  },[avatar.stop])
 
   const start=useCallback(async()=>{
-    if(r.current)return
+    if(r.current||opening.current)return
+    opening.current=true
+    const generation=++startGeneration.current
+    const cancelled=()=>generation!==startGeneration.current
     setError(null);setReport(null);setPhase('connecting')
     let mic:MediaStream|null=null,pc:RTCPeerConnection|null=null
     try{
       // Ask for the microphone immediately in the click handler, before awaiting a network call.
       mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false})
-      const res=await fetch('/api/call/webrtc',{method:'POST',headers:{'Content-Type':'application/json'},
+      if(cancelled()){mic.getTracks().forEach(t=>t.stop());return}
+      const ctl=new AbortController();startAbort.current=ctl
+      const res=await fetch('/api/call/webrtc',{method:'POST',signal:ctl.signal,headers:{'Content-Type':'application/json'},
         body:JSON.stringify({mentor:d.current.mentor(),language:d.current.language()})})
+      if(cancelled()){mic?.getTracks().forEach(t=>t.stop());return}
       if(!res.ok)throw new Error('El servicio de llamadas en tiempo real no está disponible ('+res.status+').')
       const j=await res.json() as {token?:string}
+      if(cancelled()){mic?.getTracks().forEach(t=>t.stop());return}
       if(typeof j.token!=='string'||!j.token)throw new Error('No se pudo iniciar una sesión de llamada segura.')
       pc=new RTCPeerConnection()
       pc.addTrack(mic.getAudioTracks()[0],mic)
@@ -278,24 +299,41 @@ export function useCall(deps:CallDeps){
       channel.onmessage=e=>{try{onMessage(JSON.parse(String(e.data)))}catch{}}
       channel.onopen=()=>{setPhase('live');setListen('listening')}
       channel.onclose=()=>{if(!c.stopped)setError('Se cerró el canal de llamada.')}
-      const offer=await pc.createOffer();await pc.setLocalDescription(offer)
+      const offer=await pc.createOffer()
+      if(cancelled())return
+      await pc.setLocalDescription(offer)
+      if(cancelled())return
       const answer=await fetch('https://api.openai.com/v1/realtime/calls',{
         method:'POST',headers:{Authorization:'Bearer '+j.token,'Content-Type':'application/sdp'},body:pc.localDescription?.sdp??offer.sdp
       })
+      if(cancelled())return
       if(!answer.ok)throw new Error('No se pudo negociar la llamada en tiempo real ('+answer.status+').')
-      await pc.setRemoteDescription({type:'answer',sdp:await answer.text()})
+      const sdp=await answer.text()
+      if(cancelled())return
+      await pc.setRemoteDescription({type:'answer',sdp})
+      if(cancelled())return
       // iOS/Android: prevent the screen from sleeping during a call when supported.
       try{
         const wl=(navigator as unknown as {wakeLock?:{request(t:'screen'):Promise<{release():Promise<void>}>}}).wakeLock
         if(wl&&r.current===c)c.lock=await wl.request('screen')
       }catch{}
-      setPhase('live')
+      if(!cancelled())setPhase('live')
     }catch(e){
+      if(cancelled()){
+        mic?.getTracks().forEach(t=>t.stop())
+        // hangUp already released the current runtime and must retain the idle phase.
+        return
+      }
       const message=e instanceof Error?e.message:'No se pudo iniciar la llamada.'
-      setError(message)
       if(r.current)hangUp()
       else{mic?.getTracks().forEach(t=>t.stop());pc?.close()}
+      setError(message)
       setPhase('error')
+    }finally{
+      if(!cancelled()){
+        opening.current=false
+        startAbort.current=null
+      }
     }
   },[hangUp])
 
