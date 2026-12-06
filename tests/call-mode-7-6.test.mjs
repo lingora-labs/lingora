@@ -231,20 +231,24 @@ const drive = (l, seq, t0 = 1000) => { let t = t0; for (const fr of seq) { l.fra
   } finally { performance.now = realNow; sp.disconnect() }
 }
 
-// 5. Static contracts of the integration (hang-up rules, same chat, no second authoring path).
+// 5. Migrated integration invariants: CALL 7.7 uses WebRTC, not a chained listener/player.
+// Legacy listener and speaker unit tests above remain for compatibility, not as the active call entry.
 const page = fs.readFileSync('app/beta/use-beta-page.ts', 'utf8'), hook = fs.readFileSync('app/beta/voice/use-call.ts', 'utf8')
 const chat = fs.readFileSync('server/api/chat-entry.ts', 'utf8'), view = fs.readFileSync('app/beta/beta-page-view.tsx', 'utf8')
-assert.match(hook, /ctl\.abort\(\); c\.turn\?\.abort\(\); c\.pending = null/)                       // D-1/D-2: hang up aborts the turn and drops what was pending
-assert.match(hook, /c\.listener\.resume\(\)/)                                  // reconnect reopens recognition
-assert.match(hook, /c\.pending = u; c\.turn\?\.abort\(\)/)                      // a new utterance cuts the Tutor turn in flight instead of waiting for it
-assert.match(hook, /wakeLock/)
-assert.match(hook, /speaker\.oral = \{ lang/)   // the call's speaker owns the oral projection
-assert.match(page, /ownPlayerRef\.current\?\.hold\(true\)/); assert.match(page, /ownPlayerRef\.current\?\.hold\(false\)/) // the legacy player is silenced for the whole call and restored after
-assert.ok(!/\bspeechMode\b/.test(hook + page))
-assert.match(page, /opts\?\.signal\?\.aborted/)                                 // aborted turn returns silently, nothing spoken
-assert.match(page, /pendingUtteranceRef\.current = null; playerRef/)            // D-1 for the legacy path
-assert.match(chat, /callTurn\?: boolean \}\)\.callTurn === true/)                                   // the call's turns reach the same Tutor with voice facts
-assert.match(view, /report=\{call\.report\}/); assert.match(hook, /buildReport\(c\.turns\)/) // the call's numbers reach the screen
-assert.match(view, /data-testid="call-start"/); assert.match(view, /<CallScreen/)
-assert.ok(!/mentorName=\{?'?Sarah/.test(view))                                  // D-4: no hard-coded mentor name
-console.log('call-mode-7-6: all assertions passed')
+assert.match(hook, /c\.stopped=true;c\.sequence\+\+;c\.turn\?\.abort\(\)/) // D-1/D-2: irrevocable termination + Tutor abort
+assert.match(hook, /c\.mic\.getTracks\(\)\.forEach\(t=>t\.stop\(\)\)/) // D-1: physical microphone closed
+assert.match(hook, /c\.channel\.close\(\)/); assert.match(hook,/c\.pc\.close\(\)/) // no dangling sockets
+assert.match(hook,/c\.audio\.pause\(\)/) // nothing audible after hangup
+assert.match(hook,/c\.turn\?\.abort\(\);c\.turn=null/) // new user utterance cancels pending Tutor
+assert.match(hook,/response\.cancel/); assert.match(hook,/output_audio_buffer\.clear/) // barge-in clears live audio
+assert.match(hook,/pc\.onconnectionstatechange/) // disconnected connection eventually fails visibly, not silently
+assert.match(hook,/wakeLock/) // mobile screen stays awake when browser allows
+assert.ok(!/\bspeechMode\b/.test(hook+page))
+assert.match(page,/suppressVoice: true/) // WebRTC is the ONLY voice output in call mode
+assert.match(page,/opts\?\.signal\?\.aborted/) // aborted turn never speaks or commits late
+assert.match(page,/pendingUtteranceRef\.current = null; playerRef/) // legacy note recording remains correct
+assert.match(chat,/callTurn\?: boolean \}\)\.callTurn === true/) // the same canonical Tutor handles both modes
+assert.match(view,/report=\{call\.report\}/); assert.match(hook,/setReport\(/) // measurements visible
+assert.match(view,/data-testid="call-start"/); assert.match(view,/<CallScreen/)
+assert.ok(!/mentorName=\{?'?Sarah/.test(view)) // tutor selection is not hard-coded
+console.log('call-mode-7-6: legacy voice regression + CALL 7.7 WebRTC integration invariants passed')

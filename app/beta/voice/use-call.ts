@@ -31,6 +31,8 @@ interface CallRuntime {
   analyser: AnalyserNode | null
   silentGain: GainNode | null
   meter: ReturnType<typeof setInterval> | null
+  reconnectTimeout: ReturnType<typeof setTimeout> | null
+  lock: {release():Promise<void>} | null
   turn: AbortController | null
   sequence: number
   stopped: boolean
@@ -106,6 +108,8 @@ export function useCall(deps:CallDeps){
         'La métrica no es latencia física de altavoz ni valida pronunciación.\n'+
         'Interrupciones detectadas: '+c.interruptions+'.')
     }
+    if(c.reconnectTimeout)clearTimeout(c.reconnectTimeout)
+    void c.lock?.release().catch(()=>{})
     c.channel.onmessage=null;c.channel.onopen=null;c.channel.onclose=null
     try{c.channel.close()}catch{}
     try{c.pc.close()}catch{}
@@ -138,7 +142,7 @@ export function useCall(deps:CallDeps){
       const audio=document.createElement('audio');audio.autoplay=true;audio.setAttribute('playsinline','true')
       audio.style.display='none';document.body.appendChild(audio)
       const c:CallRuntime={pc,channel,mic,audio,micCtx:null,micSource:null,micProcessor:null,micGain:null,
-        speakerCtx:null,speakerSource:null,analyser:null,silentGain:null,meter:null,turn:null,sequence:0,stopped:false,
+        speakerCtx:null,speakerSource:null,analyser:null,silentGain:null,meter:null,reconnectTimeout:null,lock:null,turn:null,sequence:0,stopped:false,
         speaking:false,audioPending:false,speechActive:false,pre:[],preSamples:0,clip:[],clipSamples:0,overflow:false,currentWav:null,
         startedAt:0,endedAt:0,asrAt:0,interruptions:0,interruptedThisTurn:false,bargeHeard:'',turnStarts:[],voiceStarts:[],heard:'',muted:false}
       r.current=c
@@ -184,8 +188,20 @@ export function useCall(deps:CallDeps){
       }
       pc.onconnectionstatechange=()=>{
         if(c.stopped)return
-        if(pc!.connectionState==='failed'||pc!.connectionState==='disconnected'){setError('Se interrumpió la conexión de voz.');setPhase('reconnecting')}
-        else if(pc!.connectionState==='connected')setPhase('live')
+        if(pc!.connectionState==='connected'){
+          if(c.reconnectTimeout)clearTimeout(c.reconnectTimeout)
+          c.reconnectTimeout=null;setPhase('live')
+        }else if(pc!.connectionState==='disconnected'){
+          setPhase('reconnecting')
+          if(c.reconnectTimeout)clearTimeout(c.reconnectTimeout)
+          c.reconnectTimeout=setTimeout(()=>{
+            if(!c.stopped&&pc!.connectionState!=='connected'){
+              hangUp();setError('La conexión se perdió. Vuelve a llamar.');setPhase('error')
+            }
+          },3500)
+        }else if(pc!.connectionState==='failed'){
+          hangUp();setError('La conexión se perdió. Vuelve a llamar.');setPhase('error')
+        }
       }
       const onMessage=(event:{type?:string;delta?:string;response?:{output?:unknown[]};item?:unknown})=>{
         if(c.stopped)return
@@ -247,6 +263,11 @@ export function useCall(deps:CallDeps){
       })
       if(!answer.ok)throw new Error('No se pudo negociar la llamada en tiempo real ('+answer.status+').')
       await pc.setRemoteDescription({type:'answer',sdp:await answer.text()})
+      // iOS/Android: prevent the screen from sleeping during a call when supported.
+      try{
+        const wl=(navigator as unknown as {wakeLock?:{request(t:'screen'):Promise<{release():Promise<void>}>}}).wakeLock
+        if(wl&&r.current===c)c.lock=await wl.request('screen')
+      }catch{}
       setPhase('live')
     }catch(e){
       const message=e instanceof Error?e.message:'No se pudo iniciar la llamada.'
@@ -262,6 +283,17 @@ export function useCall(deps:CallDeps){
     const m=!c.muted;c.muted=m
     c.mic.getAudioTracks().forEach(t=>{t.enabled=!m})
     setMuted(m);if(m)setListen('listening')
+  },[])
+  useEffect(()=>{
+    const onVis=()=>{
+      const c=r.current
+      if(!c||c.stopped||document.visibilityState!=='visible')return
+      const wl=(navigator as unknown as {wakeLock?:{request(t:'screen'):Promise<{release():Promise<void>}>}}).wakeLock
+      if(wl)void wl.request('screen').then(lock=>{if(r.current===c)c.lock=lock;else void lock.release()}).catch(()=>{})
+      void c.audio.play().catch(()=>{})
+    }
+    document.addEventListener('visibilitychange',onVis)
+    return ()=>document.removeEventListener('visibilitychange',onVis)
   },[])
   useEffect(()=>()=>hangUp(),[hangUp])
   const dismissReport=useCallback(()=>setReport(null),[])
