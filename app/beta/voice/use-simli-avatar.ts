@@ -1,6 +1,5 @@
 'use client'
-// LINGORA 7.7 — optional, video-only SIMLI free-trial overlay.
-// The existing OpenAI CALL audio stays the ONLY audible output. This hook is never a Tutor.
+// LINGORA — session-level audiovisual transport candidate. This hook is never a Tutor.
 import {useCallback,useEffect,useRef,useState} from 'react'
 type AvatarStatus='off'|'starting'|'live'|'error'
 type AvatarClient={start():Promise<void>;stop():Promise<void>;listenToMediastreamTrack(t:MediaStreamTrack):void;ClearBuffer():void;on(event:string,cb:(value?:unknown)=>void):void}
@@ -9,6 +8,7 @@ const LIMIT_MS=245_000
 export function useSimliAvatar(deps:Deps){
   const latest=useRef(deps);latest.current=deps
   const client=useRef<AvatarClient|null>(null)
+  const output=useRef<HTMLAudioElement|null>(null)
   const attempt=useRef(0)
   const expiry=useRef<ReturnType<typeof setTimeout>|null>(null)
   const [status,setStatus]=useState<AvatarStatus>('off')
@@ -19,6 +19,7 @@ export function useSimliAvatar(deps:Deps){
     attempt.current++
     clearExpiry()
     // Restore LINGORA audio FIRST. Closing Simli must never silence the canonical call.
+    if(output.current){output.current.muted=true;output.current.volume=0;output.current=null}
     latest.current.routeAudio(false)
     setAudioRoute('original')
     const active=client.current;client.current=null
@@ -51,16 +52,13 @@ export function useSimliAvatar(deps:Deps){
       if(attempt.current!==id||!latest.current.callActive())return
       const sdk=await import('simli-client')
       if(attempt.current!==id||!latest.current.callActive())return
-      // The previous implementation switched audible tracks mid-utterance whenever
-      // Simli emitted "speaking". On mobiles this can cut initial phonemes, repeat
-      // packets or cause vinyl-skip-like glitches. Keep the SAME original WebRTC
-      // output audible from the first to the last frame; Simli is video-only.
-      // Lipsync offset still requires measurement, never claim verified alignment.
+      // Select one audio output for the entire avatar session, never per word.
       video.muted=true;audio.muted=true;audio.volume=0
       latest.current.routeAudio(false);setAudioRoute('original')
       video.playsInline=true;video.autoplay=true
       const instance=new sdk.SimliClient(data.session_token,video,audio,null,sdk.LogLevel.ERROR,'livekit') as AvatarClient
       client.current=instance
+      output.current=audio
       const restoreAudio=()=>{
         if(client.current!==instance)return
         audio.muted=true;audio.volume=0
@@ -69,9 +67,6 @@ export function useSimliAvatar(deps:Deps){
       }
       instance.on('speaking',()=>{
         if(client.current!==instance||attempt.current!==id||!latest.current.callActive())return
-        // Some SDK transports attach/change their audio element after start.
-        // Enforce video-only output for the entire session and prevent duplicate sound.
-        audio.muted=true;audio.volume=0
         setMessage(null)
       })
       instance.on('error',()=>{
@@ -97,13 +92,22 @@ export function useSimliAvatar(deps:Deps){
         throw new Error('La pista de voz cambió. Reactiva el vídeo después de reconectar.')
       }
       instance.listenToMediastreamTrack(track) // the Tutor OUTPUT, never the student's microphone.
+      if(!(audio.srcObject instanceof MediaStream)||!audio.srcObject.getAudioTracks().some(t=>t.readyState==='live')){
+        throw new Error('El avatar no entregó una pista de audio activa.')
+      }
+      latest.current.routeAudio(true)
+      audio.volume=1;audio.muted=false
+      await audio.play()
+      if(attempt.current!==id||client.current!==instance||!latest.current.callActive())return
+      setAudioRoute('avatar')
       setStatus('live')
-      setMessage('Vídeo conectado · voz WebRTC continua. Sincronía labial pendiente de medición.')
+      setMessage('Imagen y audio del avatar conectados. Sincronía labial pendiente de medición.')
       // Cap test usage; provider also enforces maxSessionLength. All three mentors share 50 free minutes.
       expiry.current=setTimeout(()=>{
         if(client.current===instance){
           attempt.current++;client.current=null
           try{instance.ClearBuffer()}catch{}
+          audio.muted=true;audio.volume=0
           latest.current.routeAudio(false)
           setAudioRoute('original')
           void instance.stop().catch(()=>{})
@@ -113,6 +117,7 @@ export function useSimliAvatar(deps:Deps){
     }catch(err){
       if(attempt.current!==id)return
       const current=client.current;client.current=null
+      audio.muted=true;audio.volume=0
       latest.current.routeAudio(false)
       setAudioRoute('original')
       if(current)void current.stop().catch(()=>{})
@@ -124,6 +129,6 @@ export function useSimliAvatar(deps:Deps){
     // Preserve the call; clear stale generated video/audio on student interruption.
     try{client.current?.ClearBuffer()}catch{}
   },[])
-  useEffect(()=>()=>{attempt.current++;clearExpiry();latest.current.routeAudio(false);const c=client.current;client.current=null;if(c)void c.stop().catch(()=>{})},[])
+  useEffect(()=>()=>{attempt.current++;clearExpiry();if(output.current){output.current.muted=true;output.current.volume=0;output.current=null}latest.current.routeAudio(false);const c=client.current;client.current=null;if(c)void c.stop().catch(()=>{})},[])
   return {status,message,start,stop,clearOnInterrupt,audioRoute}
 }
