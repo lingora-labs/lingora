@@ -95,6 +95,9 @@ export function useCall(deps:CallDeps){
   const opening=useRef(false)
   const startAbort=useRef<AbortController|null>(null)
   const avatar=useSimliAvatar({getTrack:()=>r.current?.remoteAudioTrack??null,getMentor:()=>d.current.mentor(),callActive:()=>Boolean(r.current&&!r.current.stopped)})
+  // Video is an explicit caller choice, not a hidden third-party opt-in.
+  const [videoWanted,setVideoWanted]=useState(false)
+  const [remoteReady,setRemoteReady]=useState(false)
   const [phase,setPhase]=useState<CallPhase>('idle')
   const [listen,setListen]=useState<ListenStatus>('off')
   const [partial,setPartial]=useState('')
@@ -139,12 +142,13 @@ export function useCall(deps:CallDeps){
     c.clip=[];c.pre=[];c.currentWav=null;c.speechQueue=[]
     }
     // Clear the error screen even if getUserMedia failed before CallRuntime existed.
-    setError(null);setListen('off');setPartial('');setSpeakerLevel(0);setLevel(-100);setSpeaking(false);setMuted(false);setPhase('idle')
+    setVideoWanted(false);setRemoteReady(false);setError(null);setListen('off');setPartial('');setSpeakerLevel(0);setLevel(-100);setSpeaking(false);setMuted(false);setPhase('idle')
   },[avatar.stop])
 
-  const start=useCallback(async()=>{
+  const start=useCallback(async(video=false)=>{
     if(r.current||opening.current)return
     opening.current=true
+    setVideoWanted(video);setRemoteReady(false)
     const generation=++startGeneration.current
     const cancelled=()=>generation!==startGeneration.current
     setError(null);setReport(null);setPhase('connecting')
@@ -208,6 +212,7 @@ export function useCall(deps:CallDeps){
       pc.ontrack=e=>{
         if(c.stopped)return
         const stream=e.streams[0]??new MediaStream([e.track]);c.remoteAudioTrack=stream.getAudioTracks()[0]??null;audio.srcObject=stream
+        setRemoteReady(Boolean(c.remoteAudioTrack))
         void audio.play().catch(()=>setError('La reproducción está bloqueada. Toca la pantalla para activar el sonido.'))
         startMeter(stream)
       }
@@ -357,5 +362,5 @@ export function useCall(deps:CallDeps){
   useEffect(()=>()=>hangUp(),[hangUp])
   const dismissReport=useCallback(()=>setReport(null),[])
   return {phase,active:phase!=='idle'&&phase!=='error',listen,partial,level,error,muted,report,dismissReport,
-    start,hangUp,toggleMute,turnClosed:()=>{},speakerLevel,speaking,avatar}
+    start,hangUp,toggleMute,turnClosed:()=>{},speakerLevel,speaking,avatar,videoWanted,remoteReady}
 }
