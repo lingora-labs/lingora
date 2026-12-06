@@ -5,13 +5,31 @@ import type { CallPhase } from './use-call'
 import type { ListenStatus } from './call-listener'
 import type { PlayerState } from './speech-player'
 
-export function CallScreen({ phase, listen, partial, level, muted, loading, state, mentorName, error, onHangUp, onMute, report, onDismissReport, t }: {
-  phase: CallPhase; listen: ListenStatus; partial: string; level: number; muted: boolean; loading: boolean
+/** Crops extracted from the original LINGORA promotional film. Alternating frames react to
+ * actual remote audio amplitude; this is NOT phoneme-aligned lip sync. No avatar service in the audio path. */
+function CallAvatar({mentorName,speakerLevel,speaking}:{mentorName:string;speakerLevel:number;speaking:boolean}){
+  const isSarah=mentorName.toLowerCase().includes('sarah')
+  const strength=speaking?Math.max(0,Math.min(1,speakerLevel)):0
+  if(!isSarah)return <div aria-hidden style={{width:64,height:64,borderRadius:999,display:'grid',placeItems:'center',
+    flexShrink:0,background:'#1b3344',border:'2px solid var(--teal)',fontWeight:800,fontSize:26,color:'#fff'}}>{mentorName.slice(0,1)}</div>
+  return <div aria-label="Sarah, avatar reactivo al sonido de la llamada" role="img" title="Fotogramas originales de Sarah. Movimiento reactivo al audio, no sincronización fonética."
+    style={{position:'relative',width:64,height:64,flexShrink:0,borderRadius:'50%',overflow:'hidden',border:'2px solid var(--teal)',
+      boxShadow:speaking?'0 0 0 3px rgba(0,201,167,.15)':'none',transform:'scale('+(1+strength*.035)+')'}}>
+    <img src="/avatars/sarah-rest.webp" alt="" aria-hidden width={64} height={64}
+      style={{display:'block',width:'100%',height:'100%',objectFit:'cover'}}/>
+    <img src="/avatars/sarah-speaking.webp" alt="" aria-hidden width={64} height={64}
+      style={{position:'absolute',inset:0,width:'100%',height:'100%',objectFit:'cover',opacity:speaking?Math.max(.14,Math.min(1,strength*2.7)):0,
+        transition:'opacity 80ms linear'}}/>
+  </div>
+}
+
+export function CallScreen({ phase, listen, partial, level, speakerLevel=0, realSpeaking=false, muted, loading, state, mentorName, error, onHangUp, onMute, report, onDismissReport, t }: {
+  phase: CallPhase; listen: ListenStatus; partial: string; level: number; speakerLevel?: number; realSpeaking?: boolean; muted: boolean; loading: boolean
   state: PlayerState | null; mentorName: string; error: string | null; onHangUp: () => void; onMute: () => void; report?: string | null; onDismissReport?: () => void; t: (s: string) => string
 }) {
   if (phase === 'idle' && report) return <ReportPanel report={report} onClose={onDismissReport ?? (() => {})} t={t} />
   if (phase === 'idle') return null
-  const speaking = state?.status === 'playing' || state?.status === 'paused'
+  const speaking = realSpeaking || state?.status === 'playing' || state?.status === 'paused'
   const label = phase === 'connecting' ? t('Llamando…')
     : phase === 'reconnecting' ? t('Reconectando…')
     : phase === 'error' ? (error ?? t('La llamada no está disponible'))
@@ -25,6 +43,7 @@ export function CallScreen({ phase, listen, partial, level, muted, loading, stat
   return (
     <div role="region" aria-label={t('Llamada')} data-testid="call-screen" data-phase={phase}
       style={{ position:'fixed', left:0, right:0, bottom:0, zIndex:50, padding:'12px 16px calc(12px + env(safe-area-inset-bottom))', background:'var(--bg-elevated, #0f172a)', borderTop:'1px solid var(--border)', display:'flex', alignItems:'center', gap:12 }}>
+      <CallAvatar mentorName={mentorName} speakerLevel={speakerLevel} speaking={speaking}/>
       <div style={{ flex:1, minWidth:0 }}>
         <div style={{ fontSize:13, fontWeight:700, color:'var(--text)' }} aria-live="polite" data-testid="call-status">{label}</div>
         <div style={{ fontSize:12, color:'var(--muted)', whiteSpace:'nowrap', overflow:'hidden', textOverflow:'ellipsis' }} data-testid="call-partial">{partial || ' '}</div>

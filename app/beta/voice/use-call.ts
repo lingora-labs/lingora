@@ -1,129 +1,270 @@
 'use client'
-// 7.6 R2 — CALL MODE as one coherent unit: secrets → speaker + listener → turns in the SAME chat → hang up.
-// Hanging up is final: the microphone closes, the speaker disconnects, the turn in flight is aborted, nothing
-// pending is sent afterwards, and no late answer is spoken (D-1, D-2). The screen is kept awake (D-5).
+// CALL 7.7 — One continuous WebRTC connection, with an enforceable tool boundary.
+// The realtime transport listens and vocalizes. GPT-6.1 LINGORA Tutor still owns EVERY answer.
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CallListener, type CallUtterance, type ListenStatus } from './call-listener'
-import { CallSpeaker } from './call-speaker'
-import { buildReport, type CallTurnTrace } from './call-report'
+import type { CallUtterance, ListenStatus } from './call-listener'
 import type { PlayerState } from './speech-player'
+import { floatToPcm16, pcm16ChunksToWavBase64, resampleLinear, CALL_SAMPLE_RATE, CALL_ACOUSTIC_MAX_SECONDS } from '../../../lib/voice/call/protocol'
+import { parseTutorToolResponse, requestTutorViaRealtime, speakSovereignReply } from '../../../lib/voice/call/realtime-protocol'
 
 export type CallPhase = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'error'
-interface Secrets { stt: string; tts: string }
-export interface CallDeps {
+interface CallDeps {
   mentor: () => string
   language: () => string | undefined
   isLoading: () => boolean
-  /** Send one transcribed spoken turn into the active chat. Must honour `signal` (hang up aborts it). */
-  sendTurn: (u: CallUtterance, signal: AbortSignal) => Promise<void>
-  /** The call's speaker replaces the chat's player while the call lasts; null restores the original. */
-  useSpeaker: (s: CallSpeaker | null) => void
-  onPlayerState: (s: PlayerState) => void
+  /** Canonical Tutor call: the reply comes from /api/chat, NOT from the voice transport. */
+  sendTurn: (u: CallUtterance, signal: AbortSignal) => Promise<string | undefined>
   onBargeIn: (heard: string) => void
+  onPlayerState?: (s: PlayerState) => void
 }
+interface CallRuntime {
+  pc: RTCPeerConnection
+  channel: RTCDataChannel
+  mic: MediaStream
+  audio: HTMLAudioElement
+  micCtx: AudioContext | null
+  micSource: MediaStreamAudioSourceNode | null
+  micProcessor: ScriptProcessorNode | null
+  micGain: GainNode | null
+  speakerCtx: AudioContext | null
+  speakerSource: MediaStreamAudioSourceNode | null
+  analyser: AnalyserNode | null
+  silentGain: GainNode | null
+  meter: ReturnType<typeof setInterval> | null
+  turn: AbortController | null
+  sequence: number
+  stopped: boolean
+  speaking: boolean
+  audioPending: boolean
+  speechActive: boolean
+  pre: Int16Array[]
+  preSamples: number
+  clip: Int16Array[]
+  clipSamples: number
+  overflow: boolean
+  currentWav: string | null
+  startedAt: number
+  endedAt: number
+  asrAt: number
+  interruptions: number
+  interruptedThisTurn: boolean
+  bargeHeard: string
+  turnStarts: number[]
+  voiceStarts: number[]
+  heard: string
+  muted: boolean
+}
+const MAX_SAMPLES=CALL_SAMPLE_RATE*CALL_ACOUSTIC_MAX_SECONDS
+const PREROLL=CALL_SAMPLE_RATE/3
+const emit=(c:CallRuntime,e:unknown)=>{if(!c.stopped&&c.channel.readyState==='open')c.channel.send(JSON.stringify(e))}
+const resetClip=(c:CallRuntime)=>{c.clip=[];c.clipSamples=0;c.overflow=false}
+function receiveSample(c:CallRuntime,pcm:Int16Array){
+  if(c.stopped||c.muted)return
+  c.pre.push(pcm);c.preSamples+=pcm.length
+  while(c.preSamples>PREROLL&&c.pre.length>1){const first=c.pre.shift();if(first)c.preSamples-=first.length}
+  if(c.speechActive&&!c.overflow){
+    if(c.clipSamples+pcm.length>MAX_SAMPLES)c.overflow=true
+    else{c.clip.push(pcm);c.clipSamples+=pcm.length}
+  }
+}
+function asCallUtterance(c:CallRuntime,transcript:string):CallUtterance {
+  const now=performance.now(), end=c.endedAt||now
+  return {
+    text:transcript,
+    audioWavBase64:c.currentWav,
+    asrMs:Math.max(0,Math.round(now-end)),
+    voicedMs:Math.max(0,Math.round(end-c.startedAt)),
+    durationMs:Math.max(0,Math.round(end-c.startedAt)),
+    endedAt:now,
+    interruption:c.interruptedThisTurn?{heard:c.bargeHeard}:null,
+    speechEndAt:end,commitAt:end,transcriptAt:now,
+  }
+}
+/** Automatic speech detection and player are NOT independent authors. No local text classifier. */
+export function useCall(deps:CallDeps){
+  const d=useRef(deps);d.current=deps
+  const r=useRef<CallRuntime|null>(null)
+  const [phase,setPhase]=useState<CallPhase>('idle')
+  const [listen,setListen]=useState<ListenStatus>('off')
+  const [partial,setPartial]=useState('')
+  const [level,setLevel]=useState(-100)
+  const [speakerLevel,setSpeakerLevel]=useState(0)
+  const [speaking,setSpeaking]=useState(false)
+  const [error,setError]=useState<string|null>(null)
+  const [muted,setMuted]=useState(false)
+  const [report,setReport]=useState<string|null>(null)
 
-export function useCall(deps: CallDeps) {
-  const [phase, setPhase] = useState<CallPhase>('idle')
-  const [listen, setListen] = useState<ListenStatus>('off')
-  const [partial, setPartial] = useState('')
-  const [level, setLevel] = useState(-100)
-  const [error, setError] = useState<string | null>(null)
-  const [muted, setMuted] = useState(false)
-  const d = useRef(deps); d.current = deps
-  const r = useRef<{ speaker: CallSpeaker; listener: CallListener; ctl: AbortController; secrets: Secrets; pending: CallUtterance | null; turn: AbortController | null; lock: { release(): Promise<void> } | null; retries: number; turns: CallTurnTrace[]; traces: WeakMap<CallUtterance, CallTurnTrace> } | null>(null)
-  const [report, setReport] = useState<string | null>(null)
+  const hangUp=useCallback(()=>{
+    const c=r.current;if(!c)return
+    r.current=null;c.stopped=true;c.sequence++;c.turn?.abort()
+    if(c.turnStarts.length){
+      const intervals=c.turnStarts.map((at,i)=>c.voiceStarts[i]?Math.round(c.voiceStarts[i]-at):null)
+      const observed=intervals.filter((n):n is number=>n!==null&&n>=0)
+      const median=observed.length?[...observed].sort((a,b)=>a-b)[Math.floor(observed.length/2)]:null
+      setReport('LINGORA · CALL WebRTC · '+c.turnStarts.length+' turnos, '+observed.length+' con inicio de salida de voz.\n'+
+        'Mediana desde petición del Tutor hasta evento de voz: '+(median??'sin medición')+' ms.\n'+
+        'La métrica no es latencia física de altavoz ni valida pronunciación.\n'+
+        'Interrupciones detectadas: '+c.interruptions+'.')
+    }
+    c.channel.onmessage=null;c.channel.onopen=null;c.channel.onclose=null
+    try{c.channel.close()}catch{}
+    try{c.pc.close()}catch{}
+    c.mic.getTracks().forEach(t=>t.stop())
+    c.audio.pause();c.audio.srcObject=null;c.audio.remove()
+    if(c.meter)clearInterval(c.meter)
+    c.micProcessor?.disconnect();c.micSource?.disconnect();c.micGain?.disconnect()
+    c.speakerSource?.disconnect();c.analyser?.disconnect();c.silentGain?.disconnect()
+    void c.micCtx?.close().catch(()=>{})
+    void c.speakerCtx?.close().catch(()=>{})
+    c.clip=[];c.pre=[];c.currentWav=null
+    setListen('off');setPartial('');setSpeakerLevel(0);setLevel(-100);setSpeaking(false);setMuted(false);setPhase('idle')
+  },[])
 
-  const mint = useCallback(async (): Promise<Secrets | null> => {
-    try {
-      const res = await fetch('/api/call/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mentor: d.current.mentor(), language: d.current.language() }) })
-      if (!res.ok) return null
-      const j = await res.json() as Partial<Secrets>
-      return typeof j.stt === 'string' && typeof j.tts === 'string' ? { stt: j.stt, tts: j.tts } : null
-    } catch { return null }
-  }, [])
-
-  const hangUp = useCallback(() => {
-    const c = r.current; if (!c) return
-    r.current = null
-    if (c.turns.length) setReport(buildReport(c.turns))   // R4-M: the numbers of this call stay on screen after hanging up
-    c.ctl.abort(); c.turn?.abort(); c.pending = null
-    c.listener.stop(); c.speaker.disconnect()
-    void c.lock?.release().catch(() => {})
-    d.current.useSpeaker(null)
-    setPhase('idle'); setListen('off'); setPartial(''); setLevel(-100); setMuted(false)
-  }, [])
-
-  const send = useCallback((u: CallUtterance) => {
-    const c = r.current; if (!c) return
-    // One controller per turn, tied to the call's: hanging up aborts every turn; a new utterance aborts only the one in flight.
-    const tr = c.traces.get(u); if (tr) tr.sendAt = performance.now()
-    const turn = new AbortController(); c.turn = turn
-    const onCall = () => turn.abort(); c.ctl.signal.addEventListener('abort', onCall, { once: true })
-    void d.current.sendTurn(u, turn.signal).finally(() => { c.ctl.signal.removeEventListener('abort', onCall); if (c.turn === turn) c.turn = null })
-  }, [])
-
-  const start = useCallback(async () => {
-    if (r.current) return
-    setError(null); setPhase('connecting')
-    // Everything that needs a user gesture happens before the first await.
-    let secrets: Secrets | null = null
-    const ctl = new AbortController()
-    const speaker = new CallSpeaker({ secret: () => secrets?.tts ?? null, onState: s => d.current.onPlayerState(s), onLost: () => void reconnect(),
-      // R4-M: the answer that starts now belongs to the latest turn that left for the Tutor and has no answer yet.
-      onBegin: m => { const c = r.current; const t = c && [...c.turns].reverse().find(x => x.sendAt !== null && x.speak === null); if (t) t.speak = m } })
-    speaker.unlock()
-    const listener = new CallListener({
-      secret: () => secrets?.stt ?? null,
-      speaking: () => speaker.speaking || speaker.current.status === 'paused',
-      heard: () => speaker.heardText(),
-      onStatus: (s, e) => { setListen(s); if (e) setError(e) },
-      onLevel: setLevel, onPartial: setPartial,
-      onBargeIn: heard => { speaker.stop(); d.current.onBargeIn(heard) },
-      onUtterance: u => { const c = r.current; if (!c) return
-        const tr: CallTurnTrace = { n: c.turns.length + 1, speechEndAt: u.speechEndAt, commitAt: u.commitAt, transcriptAt: u.transcriptAt, sendAt: null, speak: null }; c.turns.push(tr); c.traces.set(u, tr)
-        if (d.current.isLoading()) { c.pending = u; c.turn?.abort() } else send(u) },
-      onLost: () => void reconnect(),
-    })
-    const reconnect = async () => {
-      const c = r.current; if (!c || c.retries >= 3) { if (c) { setError('Se perdió la conexión de voz. Vuelve a llamar.'); setPhase('error'); hangUp() } return }
-      c.retries++; setPhase('reconnecting')
-      const s = await mint(); if (!r.current) return
-      if (!s) { setError('Se perdió la conexión de voz. Vuelve a llamar.'); setPhase('error'); hangUp(); return }
-      c.secrets = s; secrets = s
-      c.speaker.connect(); c.listener.resume()
+  const start=useCallback(async()=>{
+    if(r.current)return
+    setError(null);setReport(null);setPhase('connecting')
+    let mic:MediaStream|null=null,pc:RTCPeerConnection|null=null
+    try{
+      // Ask for the microphone immediately in the click handler, before awaiting a network call.
+      mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false})
+      const res=await fetch('/api/call/webrtc',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({mentor:d.current.mentor(),language:d.current.language()})})
+      if(!res.ok)throw new Error('El servicio de llamadas en tiempo real no está disponible ('+res.status+').')
+      const j=await res.json() as {token?:string}
+      if(typeof j.token!=='string'||!j.token)throw new Error('No se pudo iniciar una sesión de llamada segura.')
+      pc=new RTCPeerConnection()
+      pc.addTrack(mic.getAudioTracks()[0],mic)
+      const channel=pc.createDataChannel('oai-events')
+      const audio=document.createElement('audio');audio.autoplay=true;audio.setAttribute('playsinline','true')
+      audio.style.display='none';document.body.appendChild(audio)
+      const c:CallRuntime={pc,channel,mic,audio,micCtx:null,micSource:null,micProcessor:null,micGain:null,
+        speakerCtx:null,speakerSource:null,analyser:null,silentGain:null,meter:null,turn:null,sequence:0,stopped:false,
+        speaking:false,audioPending:false,speechActive:false,pre:[],preSamples:0,clip:[],clipSamples:0,overflow:false,currentWav:null,
+        startedAt:0,endedAt:0,asrAt:0,interruptions:0,interruptedThisTurn:false,bargeHeard:'',turnStarts:[],voiceStarts:[],heard:'',muted:false}
+      r.current=c
+      const startCapture=()=>{
+        try{
+          const ctx=new AudioContext({sampleRate:CALL_SAMPLE_RATE});c.micCtx=ctx
+          const source=ctx.createMediaStreamSource(mic!);c.micSource=source
+          const processor=ctx.createScriptProcessor(2048,1,1);c.micProcessor=processor
+          const gain=ctx.createGain();gain.gain.value=0;c.micGain=gain
+          processor.onaudioprocess=e=>{
+            const data=e.inputBuffer.getChannelData(0)
+            const samples=resampleLinear(data,ctx.sampleRate,CALL_SAMPLE_RATE)
+            receiveSample(c,floatToPcm16(samples))
+          }
+          source.connect(processor);processor.connect(gain);gain.connect(ctx.destination)
+          void ctx.resume()
+        }catch{ /* No fake acoustic claims when capture is unavailable. Live dialogue still works. */ }
+      }
+      startCapture()
+      const startMeter=(stream:MediaStream)=>{
+        try{
+          const ctx=new AudioContext();c.speakerCtx=ctx
+          const source=ctx.createMediaStreamSource(stream);c.speakerSource=source
+          const analyser=ctx.createAnalyser();analyser.fftSize=512;c.analyser=analyser
+          const gain=ctx.createGain();gain.gain.value=0;c.silentGain=gain
+          source.connect(analyser);analyser.connect(gain);gain.connect(ctx.destination)
+          const buf=new Uint8Array(analyser.fftSize)
+          c.meter=setInterval(()=>{
+            if(c.stopped)return
+            analyser.getByteTimeDomainData(buf)
+            let sq=0;for(const b of buf){const f=(b-128)/128;sq+=f*f}
+            const value=Math.sqrt(sq/buf.length)
+            setSpeakerLevel(c.speaking?Math.min(1,value*11):0)
+          },65)
+          void ctx.resume()
+        }catch{ /* Avatar remains neutral if browser cannot measure audio. */ }
+      }
+      pc.ontrack=e=>{
+        if(c.stopped)return
+        const stream=e.streams[0]??new MediaStream([e.track]);audio.srcObject=stream
+        void audio.play().catch(()=>setError('La reproducción está bloqueada. Toca la pantalla para activar el sonido.'))
+        startMeter(stream)
+      }
+      pc.onconnectionstatechange=()=>{
+        if(c.stopped)return
+        if(pc!.connectionState==='failed'||pc!.connectionState==='disconnected'){setError('Se interrumpió la conexión de voz.');setPhase('reconnecting')}
+        else if(pc!.connectionState==='connected')setPhase('live')
+      }
+      const onMessage=(event:{type?:string;delta?:string;response?:{output?:unknown[]};item?:unknown})=>{
+        if(c.stopped)return
+        switch(event.type){
+          case 'input_audio_buffer.speech_started':
+            c.speechActive=true;c.startedAt=performance.now();c.currentWav=null;c.interruptedThisTurn=c.speaking||c.audioPending
+            c.clip=[...c.pre];c.clipSamples=c.preSamples;c.overflow=false
+            c.sequence++;c.turn?.abort();c.turn=null
+            if(c.speaking||c.audioPending){c.interruptions++;c.bargeHeard=c.heard.slice(-600);d.current.onBargeIn(c.bargeHeard);emit(c,{type:'response.cancel'});emit(c,{type:'output_audio_buffer.clear'})}
+            c.speaking=false;c.audioPending=false;c.heard='';setSpeaking(false);setSpeakerLevel(0);setListen('hearing');break
+          case 'input_audio_buffer.speech_stopped':
+            c.speechActive=false;c.endedAt=performance.now()
+            c.currentWav=c.overflow?null:pcm16ChunksToWavBase64(c.clip)||null
+            resetClip(c);setListen('transcribing');break
+          case 'input_audio_buffer.committed':
+            c.asrAt=performance.now();c.turnStarts.push(c.asrAt)
+            emit(c,requestTutorViaRealtime());break
+          case 'conversation.item.input_audio_transcription.delta':
+            if(typeof event.delta==='string')setPartial(t=>t+event.delta);break
+          case 'conversation.item.input_audio_transcription.completed':
+            setPartial('');break
+          case 'response.output_audio_transcript.delta':
+          case 'response.audio_transcript.delta':
+            if(typeof event.delta==='string')c.heard+=event.delta;break
+          case 'output_audio_buffer.started':
+            c.speaking=true;setSpeaking(true);setListen('listening')
+            c.voiceStarts.push(performance.now());break
+          case 'output_audio_buffer.stopped':
+          case 'output_audio_buffer.cleared':
+            c.audioPending=false;c.speaking=false;setSpeaking(false);setSpeakerLevel(0);break
+          case 'response.done':{
+            const out=event.response?.output??[]
+            const candidate=Array.isArray(out)?out.map(parseTutorToolResponse).find(Boolean):null
+            if(!candidate)break  // Audio playback response, or refused tool: NEVER synthesize an invented Tutor answer.
+            const seq=c.sequence,controller=new AbortController();c.turn=controller
+            const u=asCallUtterance(c,candidate.transcript)
+            setListen('transcribing')
+            void d.current.sendTurn(u,controller.signal).then(reply=>{
+              if(c.stopped||controller.signal.aborted||seq!==c.sequence)return
+              const text=typeof reply==='string'?reply.trim():''
+              if(!text)return
+              emit(c,{type:'conversation.item.create',item:{type:'function_call_output',call_id:candidate.callId,output:JSON.stringify({reply:text})}})
+              const speak=speakSovereignReply(text)
+              if(speak){c.audioPending=true;emit(c,speak)}
+              setListen('listening')
+            }).catch(()=>{if(!c.stopped&&!controller.signal.aborted)setError('No se recibió la respuesta del Tutor.')}).finally(()=>{if(c.turn===controller)c.turn=null})
+            break
+          }
+          case 'error':
+            setError('El servicio de voz ha rechazado una operación.');break
+        }
+      }
+      channel.onmessage=e=>{try{onMessage(JSON.parse(String(e.data)))}catch{}}
+      channel.onopen=()=>{setPhase('live');setListen('listening')}
+      channel.onclose=()=>{if(!c.stopped)setError('Se cerró el canal de llamada.')}
+      const offer=await pc.createOffer();await pc.setLocalDescription(offer)
+      const answer=await fetch('https://api.openai.com/v1/realtime/calls',{
+        method:'POST',headers:{Authorization:'Bearer '+j.token,'Content-Type':'application/sdp'},body:pc.localDescription?.sdp??offer.sdp
+      })
+      if(!answer.ok)throw new Error('No se pudo negociar la llamada en tiempo real ('+answer.status+').')
+      await pc.setRemoteDescription({type:'answer',sdp:await answer.text()})
       setPhase('live')
+    }catch(e){
+      const message=e instanceof Error?e.message:'No se pudo iniciar la llamada.'
+      setError(message)
+      if(r.current)hangUp()
+      else{mic?.getTracks().forEach(t=>t.stop());pc?.close()}
+      setPhase('error')
     }
-    secrets = await mint()
-    if (!secrets) { setError('La llamada no está disponible ahora. Puedes seguir escribiendo.'); setPhase('error'); return }
-    speaker.oral = { lang: d.current.language() ?? (typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'es').slice(0, 2).toLowerCase() }
-    setReport(null)
-    r.current = { speaker, listener, ctl, secrets, pending: null, turn: null, lock: null, retries: 0, turns: [], traces: new WeakMap() }
-    d.current.useSpeaker(speaker)
-    speaker.connect()
-    await listener.start()
-    speaker.unlock() // a permission prompt can suspend the audio: wake it once the user has already interacted
-    if (listener.state === 'denied' || listener.state === 'unavailable') { hangUp(); setPhase('error'); return }
-    try { const wl = (navigator as unknown as { wakeLock?: { request(t: 'screen'): Promise<{ release(): Promise<void> }> } }).wakeLock; if (wl && r.current) r.current.lock = await wl.request('screen') } catch { /* optional */ }
-    setPhase('live')
-  }, [hangUp, mint, send])
+  },[hangUp])
 
-  /** The page calls this when a Tutor turn closes: a sentence said meanwhile goes out now (one per utterance). */
-  const turnClosed = useCallback(() => {
-    const c = r.current; if (!c || !c.pending) return
-    const u = c.pending; c.pending = null; send(u)
-  }, [send])
-  const toggleMute = useCallback(() => { const c = r.current; if (!c) return; setMuted(m => { c.listener.setMuted(!m); return !m }) }, [])
-
-  // The wake lock is released when the tab is hidden; take it again when the student comes back.
-  useEffect(() => {
-    const onVis = async () => {
-      const c = r.current; if (!c || document.visibilityState !== 'visible') return
-      try { const wl = (navigator as unknown as { wakeLock?: { request(t: 'screen'): Promise<{ release(): Promise<void> }> } }).wakeLock; if (wl) c.lock = await wl.request('screen') } catch { /* optional */ }
-    }
-    document.addEventListener('visibilitychange', onVis)
-    return () => document.removeEventListener('visibilitychange', onVis)
-  }, [])
-  useEffect(() => () => hangUp(), [hangUp])
-  const dismissReport = useCallback(() => setReport(null), [])
-  return { report, dismissReport, phase, active: phase !== 'idle' && phase !== 'error', listen, partial, level, error, muted, start, hangUp, turnClosed, toggleMute }
+  const toggleMute=useCallback(()=>{
+    const c=r.current;if(!c)return
+    const m=!c.muted;c.muted=m
+    c.mic.getAudioTracks().forEach(t=>{t.enabled=!m})
+    setMuted(m);if(m)setListen('listening')
+  },[])
+  useEffect(()=>()=>hangUp(),[hangUp])
+  const dismissReport=useCallback(()=>setReport(null),[])
+  return {phase,active:phase!=='idle'&&phase!=='error',listen,partial,level,error,muted,report,dismissReport,
+    start,hangUp,toggleMute,turnClosed:()=>{},speakerLevel,speaking}
 }

@@ -288,9 +288,9 @@ export function useBetaPage() {
     for (const s of [...seg.push(m.text), ...seg.flush()]) p.enqueue(s)
     p.end()
   }, [])
-  const callAPI = useCallback(async (payload: Record<string, unknown>, opts?: { retryTargetId?: string; rewindToLastUser?: boolean; speak?: boolean; voiceStartedAt?: number; userMsgId?: string; signal?: AbortSignal }) => {
+  const callAPI = useCallback(async (payload: Record<string, unknown>, opts?: { retryTargetId?: string; rewindToLastUser?: boolean; speak?: boolean; voiceStartedAt?: number; userMsgId?: string; signal?: AbortSignal; suppressVoice?: boolean }) => {
     // 7.5 P1-A: a spoken answer starts with its first sentence, while the rest is still being written.
-    const speak = Boolean(opts?.speak || voiceModeRef.current || callActiveRef.current) && !payload.uiAction
+    const speak = !opts?.suppressVoice && Boolean(opts?.speak || voiceModeRef.current || callActiveRef.current) && !payload.uiAction
     const segmenter = speak ? segmenterFor() : null
     const t0 = opts?.voiceStartedAt ?? performance.now()
     let firstDeltaMs: number | null = null
@@ -424,7 +424,7 @@ export function useBetaPage() {
           }
         }
         if(!sawCompleted) throw new Error('STREAM_ENDED_WITHOUT_COMPLETION')
-        return
+        return accumulated
       }
       if (!res.ok) {
         if (res.status === 413 && !pdfRequest) {
@@ -478,6 +478,7 @@ export function useBetaPage() {
         ? filterPdfActions(data.suggestedActions)
         : ([{ type: 'export_chat_pdf', action: 'export_chat_pdf', label: 'Exportar PDF', tone: 'secondary' }]) })
       if (speak && text) speakMessage(msgsRef.current[msgsRef.current.length - 1])
+      return text
     } catch (e) {
       // 7.6 D-2: hanging up aborts the turn in flight. What was already written stays; nothing more is said or spoken.
       if (opts?.signal?.aborted) {
@@ -763,19 +764,17 @@ export function useBetaPage() {
     const current = u.audioWavBase64 ? { wavBase64: u.audioWavBase64, transcript: u.text } : null
     const previous = lastCallSpeechRef.current
     lastCallSpeechRef.current = current // overwrite on every turn; never retain a speech history
-    await callAPI({ message: u.text, callTurn: true, asrMs: u.asrMs,
+    const reply = await callAPI({ message: u.text, callTurn: true, asrMs: u.asrMs,
       callSpeech: { ...(current ? { current } : {}), ...(previous ? { previous } : {}) },
       ...(u.interruption ? { voiceInterruption: u.interruption } : {}) },
-      { speak: true, voiceStartedAt: u.endedAt - u.asrMs, signal })
+      { suppressVoice: true, voiceStartedAt: u.endedAt - u.asrMs, signal })
+    return typeof reply === 'string' ? reply : undefined
   }, [callAPI])
   const call = useCall({
     mentor: () => mentorRef.current, language: () => (BACKEND_LANG(langRef.current) === 'es' ? 'es' : undefined),
     isLoading: () => loadingRef.current,
     sendTurn: sendCallTurn,
-    useSpeaker: sp => {
-      if (sp) { ownPlayerRef.current = playerRef.current as SpeechPlayer | null; ownPlayerRef.current?.hold(true); playerRef.current = sp; callActiveRef.current = true }
-      else { (playerRef.current as { disconnect?: () => void } | null)?.disconnect?.(); ownPlayerRef.current?.hold(false); playerRef.current = ownPlayerRef.current; ownPlayerRef.current = null; callActiveRef.current = false }
-    },
+    // Audio output belongs solely to the WebRTC call track. Never swap in a second chat player.
     onPlayerState: st => handlePlayerState(st),
     onBargeIn: () => {
       const id = playerRef.current?.current.messageId
