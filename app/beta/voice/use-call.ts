@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CallUtterance, ListenStatus } from './call-listener'
 import type { PlayerState } from './speech-player'
+import { useSimliAvatar } from './use-simli-avatar'
 import { floatToPcm16, pcm16ChunksToWavBase64, resampleLinear, CALL_SAMPLE_RATE, CALL_ACOUSTIC_MAX_SECONDS } from '../../../lib/voice/call/protocol'
 import { parseTutorToolResponse, requestTutorViaRealtime, speakSovereignReply } from '../../../lib/voice/call/realtime-protocol'
 
@@ -22,6 +23,7 @@ interface CallRuntime {
   channel: RTCDataChannel
   mic: MediaStream
   audio: HTMLAudioElement
+  remoteAudioTrack: MediaStreamTrack | null
   micCtx: AudioContext | null
   micSource: MediaStreamAudioSourceNode | null
   micProcessor: ScriptProcessorNode | null
@@ -87,6 +89,7 @@ function asCallUtterance(c:CallRuntime,transcript:string):CallUtterance {
 export function useCall(deps:CallDeps){
   const d=useRef(deps);d.current=deps
   const r=useRef<CallRuntime|null>(null)
+  const avatar=useSimliAvatar({getTrack:()=>r.current?.remoteAudioTrack??null,getMentor:()=>d.current.mentor(),callActive:()=>Boolean(r.current&&!r.current.stopped)})
   const [phase,setPhase]=useState<CallPhase>('idle')
   const [listen,setListen]=useState<ListenStatus>('off')
   const [partial,setPartial]=useState('')
@@ -99,7 +102,7 @@ export function useCall(deps:CallDeps){
 
   const hangUp=useCallback(()=>{
     const c=r.current;if(!c)return
-    r.current=null;c.stopped=true;c.sequence++;c.turn?.abort()
+    r.current=null;c.stopped=true;c.sequence++;c.turn?.abort();avatar.stop()
     if(c.turnStarts.length){
       const intervals=c.turnStarts.map((at,i)=>c.voiceStarts[i]?Math.round(c.voiceStarts[i]-at):null)
       const observed=intervals.filter((n):n is number=>n!==null&&n>=0)
@@ -142,7 +145,7 @@ export function useCall(deps:CallDeps){
       const channel=pc.createDataChannel('oai-events')
       const audio=document.createElement('audio');audio.autoplay=true;audio.setAttribute('playsinline','true')
       audio.style.display='none';document.body.appendChild(audio)
-      const c:CallRuntime={pc,channel,mic,audio,micCtx:null,micSource:null,micProcessor:null,micGain:null,
+      const c:CallRuntime={pc,channel,mic,audio,remoteAudioTrack:null,micCtx:null,micSource:null,micProcessor:null,micGain:null,
         speakerCtx:null,speakerSource:null,analyser:null,silentGain:null,meter:null,reconnectTimeout:null,lock:null,turn:null,sequence:0,stopped:false,
         speaking:false,audioPending:false,speechQueue:[],speechActive:false,pre:[],preSamples:0,clip:[],clipSamples:0,overflow:false,currentWav:null,
         startedAt:0,endedAt:0,asrAt:0,interruptions:0,interruptedThisTurn:false,bargeHeard:'',turnStarts:[],voiceStarts:[],heard:'',muted:false}
@@ -183,7 +186,7 @@ export function useCall(deps:CallDeps){
       }
       pc.ontrack=e=>{
         if(c.stopped)return
-        const stream=e.streams[0]??new MediaStream([e.track]);audio.srcObject=stream
+        const stream=e.streams[0]??new MediaStream([e.track]);c.remoteAudioTrack=stream.getAudioTracks()[0]??null;audio.srcObject=stream
         void audio.play().catch(()=>setError('La reproducción está bloqueada. Toca la pantalla para activar el sonido.'))
         startMeter(stream)
       }
@@ -223,7 +226,7 @@ export function useCall(deps:CallDeps){
           case 'input_audio_buffer.speech_started':
             c.speechActive=true;c.startedAt=performance.now();c.currentWav=null;c.interruptedThisTurn=c.speaking||c.audioPending
             c.clip=[...c.pre];c.clipSamples=c.preSamples;c.overflow=false
-            c.sequence++;c.turn?.abort();c.turn=null;c.speechQueue=[]
+            c.sequence++;c.turn?.abort();c.turn=null;c.speechQueue=[];avatar.clearOnInterrupt()
             if(c.speaking||c.audioPending){c.interruptions++;c.bargeHeard=c.heard.slice(-600);d.current.onBargeIn(c.bargeHeard);emit(c,{type:'response.cancel'});emit(c,{type:'output_audio_buffer.clear'})}
             c.speaking=false;c.audioPending=false;c.heard='';setSpeaking(false);setSpeakerLevel(0);setListen('hearing');break
           case 'input_audio_buffer.speech_stopped':
@@ -316,5 +319,5 @@ export function useCall(deps:CallDeps){
   useEffect(()=>()=>hangUp(),[hangUp])
   const dismissReport=useCallback(()=>setReport(null),[])
   return {phase,active:phase!=='idle'&&phase!=='error',listen,partial,level,error,muted,report,dismissReport,
-    start,hangUp,toggleMute,turnClosed:()=>{},speakerLevel,speaking}
+    start,hangUp,toggleMute,turnClosed:()=>{},speakerLevel,speaking,avatar}
 }

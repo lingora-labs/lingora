@@ -153,7 +153,7 @@ export interface Norm {
 
 export const MENTOR_META: Record<MK, { emoji: string; name: string; code: string; color: string; bg: string; spec: string }> = {
   sarah: { emoji: '📚', name: 'Sarah', code: 'SR', color: '#7c3aed', bg: 'rgba(124,58,237,.14)', spec: 'Mentora académica · LINGORA' },
-  alex:  { emoji: '🌍', name: 'Alex',  code: 'AX', color: '#0891b2', bg: 'rgba(8,145,178,.14)',  spec: 'Mentor cultural · LINGORA' },
+  alex:  { emoji: '🌍', name: 'Alex',  code: 'AX', color: '#0891b2', bg: 'rgba(8,145,178,.14)',  spec: 'Guía cultural · LINGORA' },
   nick:  { emoji: '💼', name: 'Nick',  code: 'NK', color: '#d97706', bg: 'rgba(217,119,6,.14)',  spec: 'Mentor profesional · LINGORA' },
 }
 
