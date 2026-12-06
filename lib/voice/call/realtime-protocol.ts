@@ -3,8 +3,16 @@
  * The canonical Tutor is called on every spoken turn, then this transport ONLY vocalizes its reply. */
 export const CALL_RT_MODEL = 'gpt-realtime-2.1'
 export const CALL_RT_MAX_SECONDS = 12
-// Speech rendering only. This instruction cannot certify a native accent; QA with native speakers is mandatory.
-const NATIVE_SPANISH_DELIVERY = 'When speaking Spanish, use fluent native standard Peninsular Spanish (central/northern Spain), with natural Spanish vowels, consonants, stress and sentence melody; distinguish s and z/c before e or i naturally and without exaggeration. Do not use English vowel sounds or an English-like rhythm. Keep a relaxed conversational tempo. If the Tutor reply is in another language, pronounce that language normally. Never imitate or mirror the learner\'s pronunciation errors.'
+// CALL accent preference is a real session and TTS configuration, NOT a native-voice guarantee.
+// True regionally native voices require a separately validated GPT-Live voice model / custom voice.
+export type SpanishAccent='es-ES'|'es-MX'
+export const normalizeSpanishAccent=(value:unknown):SpanishAccent=>value==='es-MX'?'es-MX':'es-ES'
+export function speechAccentInstructions(value:SpanishAccent):string{
+  const policy="Keep a relaxed conversational tempo with fluent Spanish vowels, natural connected speech, correct stress and sentence melody. Do not use English vowel sounds or English rhythm. If the Tutor reply is in another language, pronounce that language naturally. Never imitate or mirror the learner's pronunciation errors. This is a speech-rendering preference, not a pedagogical judgment."
+  return value==='es-MX'?
+    "When speaking Spanish, aim for natural contemporary standard Mexican Spanish, with seseo (s and z/c before e/i have the same /s/ sound), familiar Mexican intonation, and without exaggerated slang. "+policy:
+    "When speaking Spanish, aim for natural contemporary standard Peninsular Spanish from central/northern Spain, naturally distinguishing s from z/c before e/i without exaggeration. "+policy
+}
 export const CALL_RT_TOOL = {
   type: 'function' as const,
   name: 'tutor_turn',
@@ -15,13 +23,13 @@ export const CALL_RT_TOOL = {
     required:['transcript'], additionalProperties:false,
   },
 }
-export function realtimeCallSessionConfig(mentor: unknown, language?: string) {
+export function realtimeCallSessionConfig(mentor: unknown, language?: string, accent:SpanishAccent='es-ES') {
   const name = String(mentor ?? '').toLowerCase()
   const voice = name === 'alex' ? 'cedar' : name === 'nick' ? 'ash' : 'marin'
   return {
     type:'realtime',
     model:CALL_RT_MODEL,
-    instructions:'You are the LINGORA voice transport, NOT an independent tutor. Listen continuously and preserve exact student intent. Never answer, instruct, diagnose pronunciation, grade, or decide activities. Every student turn MUST invoke tutor_turn; the application enforces this via tool_choice. When asked to vocalize a returned Tutor response, read only the supplied pedagogical text, with warm natural prosody. The canonical Tutor alone authors all pedagogical content. ' + NATIVE_SPANISH_DELIVERY,
+    instructions:'You are the LINGORA voice transport, NOT an independent tutor. Listen continuously and preserve exact student intent. Never answer, instruct, diagnose pronunciation, grade, or decide activities. Every student turn MUST invoke tutor_turn; the application enforces this via tool_choice. When asked to vocalize a returned Tutor response, read only the supplied pedagogical text, with warm natural prosody. The canonical Tutor alone authors all pedagogical content. ' + speechAccentInstructions(accent),
     audio:{
       input:{turn_detection:{type:'semantic_vad',eagerness:'high',create_response:false,interrupt_response:true},
         transcription:{model:'gpt-live-transcribe',...(language?{language}: {})}},
@@ -38,7 +46,7 @@ export function requestTutorViaRealtime() {
     tools:[CALL_RT_TOOL],max_output_tokens:320,
   }}
 }
-export function speakSovereignReply(reply:string) {
+export function speakSovereignReply(reply:string,accent:SpanishAccent='es-ES') {
   const text=reply.trim()
   if(!text) return null
   return { type:'response.create',response:{

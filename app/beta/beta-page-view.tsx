@@ -10,10 +10,18 @@ import { doExportTxt, doExportPdfBackend } from './beta-io'
 import { useBetaPage } from './use-beta-page'
 import { SpacePanel } from './beta-space-panel'
 import { CHAT_CSS } from '../../lib/content/markdown'
+import type { SpanishAccent } from '../../lib/voice/call/realtime-protocol'
 
 export default function BetaPageView() {
   const [exportStatus, setExportStatus] = React.useState<string | null>(null)
   const [showSpace, setShowSpace] = React.useState(false)
+  // The region is a REAL call/TTS preference, but this Realtime model has no certified
+  // region-native voice. Do not label the current output as a native voice.
+  const [voiceRegion,setVoiceRegion]=React.useState<SpanishAccent>('es-ES')
+  React.useEffect(()=>{
+    try{if(localStorage.getItem('lingora.voiceRegion')==='es-MX')setVoiceRegion('es-MX')}catch{}
+  },[])
+  React.useEffect(()=>{try{localStorage.setItem('lingora.voiceRegion',voiceRegion)}catch{}},[voiceRegion])
   const {
     space, spaceNotice, spaceActions, newConversation, openConversation, deleteConversation, deleteSpace, activeConversationId,
     phase, setPhase, hydrated, persistWarning, resetChat, registerExport, splashMsg, splashRev, lang, setLang, pickLang, pickOther, otherLang, mentor, setMentor, topic, setTopic,
@@ -227,27 +235,39 @@ export default function BetaPageView() {
             <div ref={msgsEndRef} />
           </div>
           <div style={{ textAlign:'center', fontSize:11, color:'var(--dim)' }}>{copy.hint}</div>
-          <CallScreen phase={call.phase} listen={call.listen} partial={call.partial} level={call.level} speakerLevel={call.speakerLevel} realSpeaking={call.speaking} muted={call.muted} avatar={call.avatar} videoWanted={call.videoWanted} remoteReady={call.remoteReady} loading={loading} state={playerState} mentorName={mm.name} error={call.error} onHangUp={call.hangUp} onMute={call.toggleMute} report={call.report} onDismissReport={call.dismissReport} t={t} />
+          <CallScreen phase={call.phase} listen={call.listen} partial={call.partial} level={call.level} speakerLevel={call.speakerLevel} realSpeaking={call.speaking} muted={call.muted} avatar={call.avatar} videoWanted={call.videoWanted} remoteReady={call.remoteReady} voiceRegion={call.voiceRegion} loading={loading} state={playerState} mentorName={mm.name} error={call.error} onHangUp={call.hangUp} onMute={call.toggleMute} report={call.report} onDismissReport={call.dismissReport} t={t} />
           <VoiceBar voiceMode={voiceMode} micStatus={voiceStatus} micError={voiceError} level={voiceLevel} loading={loading} player={player} state={playerState} mentorName={mm.name} />
           <div style={{ borderTop:'1px solid var(--border)', padding:'9px 12px 13px', display:'flex', alignItems:'flex-end', gap:8 }}>
-            <div style={{display:'flex',flexDirection:'column',gap:3}}>
+            <div style={{display:'flex',flexDirection:'column',gap:5,maxWidth:250}}>
+              <label htmlFor="call-accent-region" style={{display:'flex',alignItems:'center',gap:7,fontSize:11,color:'var(--muted)',whiteSpace:'nowrap'}}>
+                <span>{t('Acento español:')}</span>
+                <select id="call-accent-region" data-testid="call-accent-region"
+                  aria-label={t('Elegir español de España o México')}
+                  disabled={call.active} value={voiceRegion}
+                  onChange={e=>setVoiceRegion(e.target.value==='es-MX'?'es-MX':'es-ES')}
+                  style={{minHeight:32,flex:1,minWidth:95,borderRadius:8,padding:'3px 5px',fontSize:11,
+                    background:'var(--card)',color:'var(--text)',border:'1px solid var(--border)'}}>
+                  <option value="es-ES">{t('España')}</option>
+                  <option value="es-MX">{t('México')}</option>
+                </select>
+              </label>
               <div style={{display:'flex',gap:6}}>
                 <button type="button" data-testid="call-start" disabled={call.active}
                   aria-label={t('Videollamada con ') + mm.name}
                   title={t('Videollamada: autorizas enviar solamente la voz generada del Tutor a Simli para mostrar su avatar; el micrófono del alumno nunca se envía a Simli.')}
-                  onClick={() => { void call.start(true) }}
+                  onClick={() => { void call.start(true,voiceRegion) }}
                   style={{height:44,padding:'0 12px',borderRadius:22,border:'1px solid var(--teal)',
                     background:'rgba(0,201,167,.17)',color:'var(--teal)',cursor:call.active?'default':'pointer',
                     opacity:call.active?.5:1,fontSize:12,fontWeight:800}}>{t('Videollamada')}</button>
                 <button type="button" data-testid="call-voice-start" disabled={call.active}
                   aria-label={t('Llamar solo con voz a ') + mm.name}
                   title={t('Llamada de voz sin conectar Simli')}
-                  onClick={() => { void call.start(false) }}
+                  onClick={() => { void call.start(false,voiceRegion) }}
                   style={{height:44,padding:'0 10px',borderRadius:22,border:'1px solid var(--border)',
                     background:'transparent',color:'var(--muted)',cursor:call.active?'default':'pointer',
                     opacity:call.active?.5:1,fontSize:11,fontWeight:700}}>{t('Solo voz')}</button>
               </div>
-              <span style={{fontSize:9,color:'var(--dim)',maxWidth:220}}>{t('Vídeo de prueba con Simli: solo se comparte la voz generada del Tutor.')}</span>
+              <span style={{fontSize:9,color:'var(--dim)',maxWidth:220}}>{t('Acento experimental; natividad pendiente de validar. Simli solo recibe la voz generada.')}</span>
             </div>
             <button onClick={toggleRec} style={{ width:44, height:44, borderRadius:'50%', border:`1px solid ${recording ? 'var(--coral)' : 'var(--border)'}`, background: recording ? 'rgba(255,107,107,.1)' : 'transparent', color: recording ? 'var(--coral)' : 'var(--muted)', cursor:'pointer' }}>{recording ? t('Stop') : t('Mic')}</button>
             <label style={{ width:44, height:44, borderRadius:'50%', border:'1px solid var(--border)', display:'flex', alignItems:'center', justifyContent:'center', cursor:'pointer', color:'var(--muted)' }}>

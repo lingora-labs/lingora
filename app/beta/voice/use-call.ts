@@ -6,7 +6,7 @@ import type { CallUtterance, ListenStatus } from './call-listener'
 import type { PlayerState } from './speech-player'
 import { useSimliAvatar } from './use-simli-avatar'
 import { floatToPcm16, pcm16ChunksToWavBase64, resampleLinear, CALL_SAMPLE_RATE, CALL_ACOUSTIC_MAX_SECONDS } from '../../../lib/voice/call/protocol'
-import { parseTutorToolResponse, requestTutorViaRealtime, speakSovereignReply } from '../../../lib/voice/call/realtime-protocol'
+import { parseTutorToolResponse, requestTutorViaRealtime, speakSovereignReply, type SpanishAccent } from '../../../lib/voice/call/realtime-protocol'
 
 export type CallPhase = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'error'
 interface CallDeps {
@@ -23,6 +23,7 @@ interface CallRuntime {
   channel: RTCDataChannel
   mic: MediaStream
   audio: HTMLAudioElement
+  voiceRegion: SpanishAccent
   remoteAudioTrack: MediaStreamTrack | null
   micCtx: AudioContext | null
   micSource: MediaStreamAudioSourceNode | null
@@ -94,8 +95,15 @@ export function useCall(deps:CallDeps){
   const startGeneration=useRef(0)
   const opening=useRef(false)
   const startAbort=useRef<AbortController|null>(null)
-  const avatar=useSimliAvatar({getTrack:()=>r.current?.remoteAudioTrack??null,getMentor:()=>d.current.mentor(),callActive:()=>Boolean(r.current&&!r.current.stopped)})
+  const avatar=useSimliAvatar({
+    getTrack:()=>r.current?.remoteAudioTrack??null,
+    getMentor:()=>d.current.mentor(),
+    callActive:()=>Boolean(r.current&&!r.current.stopped),
+    // One audible track at a time: Simli output only once it actually begins speaking.
+    routeAudio:(useAvatarAudio:boolean)=>{const c=r.current;if(c&&!c.stopped)c.audio.muted=useAvatarAudio},
+  })
   // Video is an explicit caller choice, not a hidden third-party opt-in.
+  const [voiceRegion,setVoiceRegion]=useState<SpanishAccent>('es-ES')
   const [videoWanted,setVideoWanted]=useState(false)
   const [remoteReady,setRemoteReady]=useState(false)
   const [phase,setPhase]=useState<CallPhase>('idle')
@@ -145,10 +153,10 @@ export function useCall(deps:CallDeps){
     setVideoWanted(false);setRemoteReady(false);setError(null);setListen('off');setPartial('');setSpeakerLevel(0);setLevel(-100);setSpeaking(false);setMuted(false);setPhase('idle')
   },[avatar.stop])
 
-  const start=useCallback(async(video=false)=>{
+  const start=useCallback(async(video=false,region:SpanishAccent='es-ES')=>{
     if(r.current||opening.current)return
     opening.current=true
-    setVideoWanted(video);setRemoteReady(false)
+    setVideoWanted(video);setRemoteReady(false);setVoiceRegion(region)
     const generation=++startGeneration.current
     const cancelled=()=>generation!==startGeneration.current
     setError(null);setReport(null);setPhase('connecting')
@@ -159,7 +167,7 @@ export function useCall(deps:CallDeps){
       if(cancelled()){mic.getTracks().forEach(t=>t.stop());return}
       const ctl=new AbortController();startAbort.current=ctl
       const res=await fetch('/api/call/webrtc',{method:'POST',signal:ctl.signal,headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({mentor:d.current.mentor(),language:d.current.language()})})
+        body:JSON.stringify({mentor:d.current.mentor(),language:d.current.language(),voiceRegion:region})})
       if(cancelled()){mic?.getTracks().forEach(t=>t.stop());return}
       if(!res.ok)throw new Error('El servicio de llamadas en tiempo real no está disponible ('+res.status+').')
       const j=await res.json() as {token?:string}
@@ -170,7 +178,7 @@ export function useCall(deps:CallDeps){
       const channel=pc.createDataChannel('oai-events')
       const audio=document.createElement('audio');audio.autoplay=true;audio.setAttribute('playsinline','true')
       audio.style.display='none';document.body.appendChild(audio)
-      const c:CallRuntime={pc,channel,mic,audio,remoteAudioTrack:null,micCtx:null,micSource:null,micProcessor:null,micGain:null,
+      const c:CallRuntime={pc,channel,mic,audio,voiceRegion:region,remoteAudioTrack:null,micCtx:null,micSource:null,micProcessor:null,micGain:null,
         speakerCtx:null,speakerSource:null,analyser:null,silentGain:null,meter:null,reconnectTimeout:null,lock:null,turn:null,sequence:0,stopped:false,
         speaking:false,audioPending:false,speechQueue:[],speechActive:false,pre:[],preSamples:0,clip:[],clipSamples:0,overflow:false,currentWav:null,
         startedAt:0,endedAt:0,asrAt:0,interruptions:0,interruptedThisTurn:false,bargeHeard:'',turnStarts:[],voiceStarts:[],heard:'',muted:false}
@@ -238,7 +246,7 @@ export function useCall(deps:CallDeps){
       const pumpSpeech=()=>{
         if(c.stopped||c.audioPending||c.speaking||!c.speechQueue.length||c.channel.readyState!=='open')return
         const next=c.speechQueue.shift()!
-        const speak=speakSovereignReply(next)
+        const speak=speakSovereignReply(next,c.voiceRegion)
         if(speak){c.audioPending=true;emit(c,speak)}
       }
       const queueSpeech=(text:string)=>{
@@ -362,5 +370,5 @@ export function useCall(deps:CallDeps){
   useEffect(()=>()=>hangUp(),[hangUp])
   const dismissReport=useCallback(()=>setReport(null),[])
   return {phase,active:phase!=='idle'&&phase!=='error',listen,partial,level,error,muted,report,dismissReport,
-    start,hangUp,toggleMute,turnClosed:()=>{},speakerLevel,speaking,avatar,videoWanted,remoteReady}
+    start,hangUp,toggleMute,turnClosed:()=>{},speakerLevel,speaking,avatar,videoWanted,remoteReady,voiceRegion}
 }
