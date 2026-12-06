@@ -69,7 +69,9 @@ export function useSimliAvatar(deps:Deps){
       }
       instance.on('speaking',()=>{
         if(client.current!==instance||attempt.current!==id||!latest.current.callActive())return
-        // Instrumental status only: NEVER toggle the audible audio source here.
+        // Some SDK transports attach/change their audio element after start.
+        // Enforce video-only output for the entire session and prevent duplicate sound.
+        audio.muted=true;audio.volume=0
         setMessage(null)
       })
       instance.on('error',()=>{
@@ -88,6 +90,7 @@ export function useSimliAvatar(deps:Deps){
         }
       })
       await instance.start()
+      audio.muted=true;audio.volume=0
       if(attempt.current!==id||!latest.current.callActive()){if(client.current===instance)client.current=null;void instance.stop().catch(()=>{});return}
       const currentTrack=latest.current.getTrack()
       if(currentTrack!==track||currentTrack?.readyState!=='live'){

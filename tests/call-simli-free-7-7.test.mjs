@@ -76,6 +76,6 @@ assert.match(page,/engineActive=\{call\.engineActive\}/,'show which audio engine
 assert.match(page,/data-testid="call-accent-region"/,'user can choose Spain or Mexico')
 assert.match(page,/<option value="es-ES">/)
 assert.match(page,/<option value="es-MX">/)
-assert.match(page,/natividad pendiente de validar/,'never present prompt preference as a certified native voice')
+assert.match(page,/España todavía requiere una voz validada/,'never present Spain prompt as a certified native voice')
 assert.match(screen,/voiceRegion==='es-MX'/)
 console.log('PASS CALL Simli Free pilot: Sarah, Nick and nonbinary Alex, 50% video stage, opt-in, no student audio, strict free-session timeout and fail-open voice')
