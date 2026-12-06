@@ -7,6 +7,7 @@ import type { PlayerState } from './speech-player'
 import { useSimliAvatar } from './use-simli-avatar'
 import { floatToPcm16, pcm16ChunksToWavBase64, resampleLinear, CALL_SAMPLE_RATE, CALL_ACOUSTIC_MAX_SECONDS } from '../../../lib/voice/call/protocol'
 import { parseTutorToolResponse, requestTutorViaRealtime, speakSovereignReply, type SpanishAccent } from '../../../lib/voice/call/realtime-protocol'
+import { LiveTranscriptWindow, delegatedSpokenChunks, NATURAL_CALL_CLIENT_CAP_MS } from '../../../lib/voice/call/live-protocol'
 
 export type CallPhase = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'error'
 interface CallDeps {
@@ -20,6 +21,13 @@ interface CallDeps {
 }
 interface CallRuntime {
   pc: RTCPeerConnection
+  mode: 'classic' | 'natural'
+  liveText: LiveTranscriptWindow
+  liveUsedSeconds: number
+  liveDelegationOffsetMs:number
+  liveSilentTicks:number
+  liveTimer: ReturnType<typeof setTimeout> | null
+  liveStartedAt: number
   channel: RTCDataChannel
   mic: MediaStream
   audio: HTMLAudioElement
@@ -104,6 +112,21 @@ export function useCall(deps:CallDeps){
   })
   // Video is an explicit caller choice, not a hidden third-party opt-in.
   const [voiceRegion,setVoiceRegion]=useState<SpanishAccent>('es-ES')
+  const [naturalStatus,setNaturalStatus]=useState<{
+    enabled:boolean;voices:Record<string,Record<string,boolean>>;billedPerActiveMinuteUSD:number
+  }>({enabled:false,voices:{},billedPerActiveMinuteUSD:0.05})
+  useEffect(()=>{
+    const ctl=new AbortController()
+    void fetch('/api/call/live',{signal:ctl.signal,cache:'no-store'})
+      .then(r=>r.ok?r.json():null)
+      .then((v:{enabled?:boolean;voices?:Record<string,Record<string,boolean>>;billedPerActiveMinuteUSD?:number}|null)=>{
+        if(!ctl.signal.aborted&&v)setNaturalStatus({
+          enabled:v.enabled===true,voices:v.voices??{},
+          billedPerActiveMinuteUSD:v.billedPerActiveMinuteUSD??0.05,
+        })
+      }).catch(()=>{})
+    return ()=>ctl.abort()
+  },[])
   const [videoWanted,setVideoWanted]=useState(false)
   const [remoteReady,setRemoteReady]=useState(false)
   const [phase,setPhase]=useState<CallPhase>('idle')
@@ -135,6 +158,8 @@ export function useCall(deps:CallDeps){
         'La métrica no es latencia física de altavoz ni valida pronunciación.\n'+
         'Interrupciones detectadas: '+c.interruptions+'.')
     }
+    if(c.liveTimer)clearTimeout(c.liveTimer)
+    if(c.mode==='natural')emit(c,{type:'session.close',event_id:'lingora_hangup'})
     if(c.reconnectTimeout)clearTimeout(c.reconnectTimeout)
     void c.lock?.release().catch(()=>{})
     c.channel.onmessage=null;c.channel.onopen=null;c.channel.onclose=null
@@ -153,7 +178,7 @@ export function useCall(deps:CallDeps){
     setVideoWanted(false);setRemoteReady(false);setError(null);setListen('off');setPartial('');setSpeakerLevel(0);setLevel(-100);setSpeaking(false);setMuted(false);setPhase('idle')
   },[avatar.stop])
 
-  const start=useCallback(async(video=false,region:SpanishAccent='es-ES')=>{
+  const start=useCallback(async(video=false,region:SpanishAccent='es-ES',engine:'classic'|'natural'='classic')=>{
     if(r.current||opening.current)return
     opening.current=true
     setVideoWanted(video);setRemoteReady(false);setVoiceRegion(region)
@@ -166,19 +191,24 @@ export function useCall(deps:CallDeps){
       mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false})
       if(cancelled()){mic.getTracks().forEach(t=>t.stop());return}
       const ctl=new AbortController();startAbort.current=ctl
-      const res=await fetch('/api/call/webrtc',{method:'POST',signal:ctl.signal,headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({mentor:d.current.mentor(),language:d.current.language(),voiceRegion:region})})
-      if(cancelled()){mic?.getTracks().forEach(t=>t.stop());return}
-      if(!res.ok)throw new Error('El servicio de llamadas en tiempo real no está disponible ('+res.status+').')
-      const j=await res.json() as {token?:string}
-      if(cancelled()){mic?.getTracks().forEach(t=>t.stop());return}
-      if(typeof j.token!=='string'||!j.token)throw new Error('No se pudo iniciar una sesión de llamada segura.')
+      let realtimeToken:string|null=null
+      // The paid Live API is never invoked by the established default CALL.
+      if(engine==='classic'){
+        const res=await fetch('/api/call/webrtc',{method:'POST',signal:ctl.signal,headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({mentor:d.current.mentor(),language:d.current.language(),voiceRegion:region})})
+        if(cancelled()){mic?.getTracks().forEach(t=>t.stop());return}
+        if(!res.ok)throw new Error('El servicio de llamadas en tiempo real no está disponible ('+res.status+').')
+        const j=await res.json() as {token?:string}
+        if(cancelled()){mic?.getTracks().forEach(t=>t.stop());return}
+        if(typeof j.token!=='string'||!j.token)throw new Error('No se pudo iniciar una sesión de llamada segura.')
+        realtimeToken=j.token
+      }
       pc=new RTCPeerConnection()
       pc.addTrack(mic.getAudioTracks()[0],mic)
       const channel=pc.createDataChannel('oai-events')
       const audio=document.createElement('audio');audio.autoplay=true;audio.setAttribute('playsinline','true')
       audio.style.display='none';document.body.appendChild(audio)
-      const c:CallRuntime={pc,channel,mic,audio,voiceRegion:region,remoteAudioTrack:null,micCtx:null,micSource:null,micProcessor:null,micGain:null,
+      const c:CallRuntime={pc,mode:engine,liveText:new LiveTranscriptWindow(),liveUsedSeconds:0,liveDelegationOffsetMs:-1,liveSilentTicks:0,liveTimer:null,liveStartedAt:0,channel,mic,audio,voiceRegion:region,remoteAudioTrack:null,micCtx:null,micSource:null,micProcessor:null,micGain:null,
         speakerCtx:null,speakerSource:null,analyser:null,silentGain:null,meter:null,reconnectTimeout:null,lock:null,turn:null,sequence:0,stopped:false,
         speaking:false,audioPending:false,speechQueue:[],speechActive:false,pre:[],preSamples:0,clip:[],clipSamples:0,overflow:false,currentWav:null,
         startedAt:0,endedAt:0,asrAt:0,interruptions:0,interruptedThisTurn:false,bargeHeard:'',turnStarts:[],voiceStarts:[],heard:'',muted:false}
@@ -198,7 +228,7 @@ export function useCall(deps:CallDeps){
           void ctx.resume()
         }catch{ /* No fake acoustic claims when capture is unavailable. Live dialogue still works. */ }
       }
-      startCapture()
+      if(engine==='classic')startCapture() // GPT-Live is already full-duplex; no second local VAD.
       const startMeter=(stream:MediaStream)=>{
         try{
           const ctx=new AudioContext();c.speakerCtx=ctx
@@ -212,7 +242,12 @@ export function useCall(deps:CallDeps){
             analyser.getByteTimeDomainData(buf)
             let sq=0;for(const b of buf){const f=(b-128)/128;sq+=f*f}
             const value=Math.sqrt(sq/buf.length)
-            setSpeakerLevel(c.speaking?Math.min(1,value*11):0)
+            if(c.mode==='natural'){
+              // Real output-track energy, not transcript arrival, owns the voice activity UI.
+              if(value>0.016){c.liveSilentTicks=0;if(!c.speaking){c.speaking=true;setSpeaking(true)}}
+              else if(++c.liveSilentTicks>5&&c.speaking){c.speaking=false;setSpeaking(false)}
+            }
+            setSpeakerLevel((c.mode==='natural'||c.speaking)?Math.min(1,value*11):0)
           },65)
           void ctx.resume()
         }catch{ /* Avatar remains neutral if browser cannot measure audio. */ }
@@ -254,8 +289,86 @@ export function useCall(deps:CallDeps){
         c.speechQueue.push(text)
         pumpSpeech()
       }
-      const onMessage=(event:{type?:string;delta?:string;response?:{output?:unknown[]};item?:unknown})=>{
+      const onMessage=(event:{type?:string;delta?:string;response?:{output?:unknown[]};item?:unknown;
+        start_ms?:number;end_ms?:number;offset_ms?:number;usage?:{seconds?:number};
+        delegation?:{id?:string;target?:string}})=>{
         if(c.stopped)return
+        if(c.mode==='natural'){
+          switch(event.type){
+            case 'session.started':
+              setListen('listening');break
+            case 'session.input_transcript.delta':
+              c.liveText.append(event)
+              avatar.clearOnInterrupt() // barge-in must clear queued avatar frames as Live listens
+              if(typeof event.delta==='string')setPartial(t=>(t+event.delta).slice(-350))
+              setListen('hearing')
+              // New audio after a delegation supersedes outdated backend work.
+              if(c.turn&&typeof event.start_ms==='number'&&
+                event.start_ms>c.liveDelegationOffsetMs+350){
+                c.sequence++;c.turn.abort();c.turn=null
+                avatar.clearOnInterrupt()
+              }
+              break
+            case 'session.output_transcript.delta':
+              if(typeof event.delta==='string')c.heard+=event.delta
+              setListen('listening');break
+            case 'session.delegation.created':{
+              if(event.delegation?.target!=='client'||typeof event.delegation.id!=='string'||
+                 !/^item_[\w-]{4,128}$/.test(event.delegation.id))break
+              const id=event.delegation.id,at=event.offset_ms??0
+              c.liveDelegationOffsetMs=at
+              // Silent, non-pedagogical status while the sovereign Tutor works.
+              emit(c,{type:'session.thinking.append',event_id:'lingora_pending_'+(++c.sequence),
+                delegation_id:id,content:''})
+              const revision=c.sequence
+              // Transcript events can trail a delegation request slightly.
+              setTimeout(()=>{
+                if(c.stopped||c.sequence!==revision)return
+                const words=c.liveText.takeUntil(at)
+                if(!words?.text){
+                  emit(c,{type:'session.commentary.append',event_id:'lingora_unheard_'+revision,
+                    delegation_id:id,
+                    content:'No hay transcripción suficiente para dar una respuesta fiable. Pide una repetición breve.'})
+                  return
+                }
+                const ctl=new AbortController();c.turn=ctl
+                c.asrAt=performance.now();c.turnStarts.push(c.asrAt)
+                c.heard='';setPartial('');setListen('transcribing')
+                const now=performance.now()
+                const u:CallUtterance={
+                  text:words.text,audioWavBase64:null,asrMs:0,voicedMs:0,durationMs:0,endedAt:now,
+                  interruption:null,speechEndAt:now,commitAt:now,transcriptAt:now,
+                }
+                void d.current.sendTurn(u,ctl.signal).then(reply=>{
+                  if(c.stopped||ctl.signal.aborted||c.sequence!==revision)return
+                  const chunks=delegatedSpokenChunks(reply)
+                  if(!chunks.length){setError('El Tutor no entregó una respuesta verificable.');return}
+                  chunks.forEach((content,i)=>emit(c,{
+                    type:'session.commentary.append',event_id:'lingora_tutor_'+revision+'_'+i,
+                    delegation_id:id,content,
+                  }))
+                  setListen('listening')
+                }).catch(()=>{
+                  if(!c.stopped&&!ctl.signal.aborted)setError('El Tutor no completó la delegación.')
+                }).finally(()=>{if(c.turn===ctl)c.turn=null})
+              },250)
+              break
+            }
+            case 'session.usage.updated':{
+              const seconds=event.usage?.seconds
+              if(typeof seconds==='number'&&Number.isFinite(seconds))
+                c.liveUsedSeconds=Math.max(c.liveUsedSeconds,seconds)
+              if(c.liveUsedSeconds>=NATURAL_CALL_CLIENT_CAP_MS/1000){
+                hangUp();setError('Terminó el límite recomendado del piloto de llamada natural.')
+              }
+              break
+            }
+            case 'session.closed':
+              hangUp();break
+            case 'error':setError('El motor de conversación natural devolvió un error.');break
+          }
+          return
+        }
         switch(event.type){
           case 'input_audio_buffer.speech_started':
             c.speechActive=true;c.startedAt=performance.now();c.currentWav=null;c.interruptedThisTurn=c.speaking||c.audioPending
@@ -316,12 +429,30 @@ export function useCall(deps:CallDeps){
       if(cancelled())return
       await pc.setLocalDescription(offer)
       if(cancelled())return
-      const answer=await fetch('https://api.openai.com/v1/realtime/calls',{
-        method:'POST',headers:{Authorization:'Bearer '+j.token,'Content-Type':'application/sdp'},body:pc.localDescription?.sdp??offer.sdp
-      })
+      const answer=engine==='natural'
+        ? await fetch('/api/call/live',{
+            method:'POST',signal:ctl.signal,headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({sdp:pc.localDescription?.sdp??offer.sdp,mentor:d.current.mentor(),
+              region,acknowledgeBilling:true}),
+          })
+        : await fetch('https://api.openai.com/v1/realtime/calls',{
+            method:'POST',signal:ctl.signal,
+            headers:{Authorization:'Bearer '+realtimeToken,'Content-Type':'application/sdp'},
+            body:pc.localDescription?.sdp??offer.sdp,
+          })
       if(cancelled())return
-      if(!answer.ok)throw new Error('No se pudo negociar la llamada en tiempo real ('+answer.status+').')
-      const sdp=await answer.text()
+      if(!answer.ok){
+        if(engine==='natural'){
+          const reason=await answer.json().catch(()=>({error:'unknown'})) as {error?:string}
+          throw new Error(reason.error==='native_voice_not_ready'
+            ? 'Todavía no existe una voz regional nativa autorizada para este tutor.'
+            : 'La prueba GPT-Live no está habilitada o no pudo iniciarse ('+answer.status+').')
+        }
+        throw new Error('No se pudo negociar la llamada en tiempo real ('+answer.status+').')
+      }
+      const sdp=engine==='natural'?
+        (await answer.json() as {sdp:string}).sdp:
+        await answer.text()
       if(cancelled())return
       await pc.setRemoteDescription({type:'answer',sdp})
       if(cancelled())return
@@ -330,6 +461,11 @@ export function useCall(deps:CallDeps){
         const wl=(navigator as unknown as {wakeLock?:{request(t:'screen'):Promise<{release():Promise<void>}>}}).wakeLock
         if(wl&&r.current===c)c.lock=await wl.request('screen')
       }catch{}
+      if(engine==='natural'&&!cancelled()){
+        c.liveStartedAt=performance.now()
+        // Client timer is an emergency stop, not a server-enforced billing cap.
+        c.liveTimer=setTimeout(()=>{if(!c.stopped)hangUp()},NATURAL_CALL_CLIENT_CAP_MS)
+      }
       if(!cancelled())setPhase('live')
     }catch(e){
       if(cancelled()){
@@ -370,5 +506,5 @@ export function useCall(deps:CallDeps){
   useEffect(()=>()=>hangUp(),[hangUp])
   const dismissReport=useCallback(()=>setReport(null),[])
   return {phase,active:phase!=='idle'&&phase!=='error',listen,partial,level,error,muted,report,dismissReport,
-    start,hangUp,toggleMute,turnClosed:()=>{},speakerLevel,speaking,avatar,videoWanted,remoteReady,voiceRegion}
+    start,hangUp,toggleMute,turnClosed:()=>{},speakerLevel,speaking,avatar,videoWanted,remoteReady,voiceRegion,naturalStatus}
 }

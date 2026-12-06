@@ -267,6 +267,23 @@ export default function BetaPageView() {
                     background:'transparent',color:'var(--muted)',cursor:call.active?'default':'pointer',
                     opacity:call.active?.5:1,fontSize:11,fontWeight:700}}>{t('Solo voz')}</button>
               </div>
+              {call.naturalStatus.enabled&&
+                <button type="button" data-testid="call-live-trial"
+                  disabled={call.active||!call.naturalStatus.voices[voiceRegion]?.[mentor]}
+                  title={call.naturalStatus.voices[voiceRegion]?.[mentor]?
+                    t('Prueba GPT-Live con voz regional. El Tutor GPT-6.1 sigue generando contenido.'):
+                    t('No hay todavía una voz regional aprobada para este Tutor.')}
+                  onClick={()=>{
+                    if(!call.naturalStatus.voices[voiceRegion]?.[mentor])return
+                    const accepted=window.confirm('Prueba opcional de conversación natural con GPT-Live. Tiene coste de API: 0,05 USD/minuto activo, más consumo de GPT-6.1; el arranque puede facturar 15 segundos. La aplicación cerrará tras aproximadamente 2 minutos, pero no existe aún un límite rígido de gasto en el servidor. ¿Iniciar esta prueba?')
+                    if(accepted)void call.start(true,voiceRegion,'natural')
+                  }}
+                  style={{minHeight:43,padding:'6px 12px',borderRadius:14,
+                    border:'1px solid var(--teal)',background:'rgba(0,201,167,.1)',
+                    color:'var(--teal)',fontSize:12,fontWeight:800,cursor:'pointer',
+                    opacity:call.active||!call.naturalStatus.voices[voiceRegion]?.[mentor]?0.45:1}}>
+                  {t('Conversación natural · GPT-Live (piloto)')}
+                </button>}
               <span style={{fontSize:9,color:'var(--dim)',maxWidth:220}}>{t('Acento experimental; natividad pendiente de validar. Simli solo recibe la voz generada.')}</span>
             </div>
             <button onClick={toggleRec} style={{ width:44, height:44, borderRadius:'50%', border:`1px solid ${recording ? 'var(--coral)' : 'var(--border)'}`, background: recording ? 'rgba(255,107,107,.1)' : 'transparent', color: recording ? 'var(--coral)' : 'var(--muted)', cursor:'pointer' }}>{recording ? t('Stop') : t('Mic')}</button>
