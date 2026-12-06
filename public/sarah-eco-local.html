@@ -1,13 +1,13 @@
 <!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://esm.sh blob:; connect-src https://esm.sh https://cdn.jsdelivr.net; worker-src blob:; style-src 'unsafe-inline'; img-src blob: data: https://cdn.jsdelivr.net; media-src blob:; font-src data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net blob:; connect-src https://cdn.jsdelivr.net; worker-src blob:; style-src 'unsafe-inline'; img-src blob: data: https://cdn.jsdelivr.net; media-src blob:; font-src data:">
 <style>html,body{margin:0;width:100%;height:100%;background:#10263a;color:white;font:13px system-ui;overflow:hidden}#stage{width:100%;height:100%;object-fit:contain;display:block}#controls{position:absolute;bottom:8px;left:8px;right:8px;background:#10263acc;padding:8px;border-radius:8px}button{background:#008e7d;color:white;border:0;padding:10px;border-radius:8px;font:inherit}button:disabled{opacity:.5}</style></head>
-<body><canvas id="stage"></canvas><div id="controls"><div id="status">Esperando el activo neuronal de Sarah.</div><button id="activate" disabled>Activar sonido y animación</button></div>
+<body><canvas id="stage"></canvas><div id="controls"><div id="status">Esperando el activo neuronal de Sarah.</div></div>
 <script type="module">
 // Internal evaluation only. No default face, microphone, camera, network audio or API credentials.
 const ROOT='https://cdn.jsdelivr.net/gh/Flexatar/flexatar-media-element@d2d417e7881a20f1ab9887a2cf8b48f7722cba98/public';
-const SDK='https://esm.sh/@flexatar/scene-runtime@0.2.0';
-const canvas=document.getElementById('stage'),status=document.getElementById('status'),button=document.getElementById('activate'),controls=document.getElementById('controls');
-let port,renderer,loop,lip,pre,ctx,feed,audioApi,closed=false,current=null,serial=0;
+const SDK='https://cdn.jsdelivr.net/npm/@flexatar/scene-runtime@0.2.0/dist';
+const canvas=document.getElementById('stage'),status=document.getElementById('status'),controls=document.getElementById('controls');
+let port,renderer,loop,lip,pre,ctx,feed,audioApi,workerURL,closed=false,current=null,serial=0;
 const DELAY=.43;
 const neutral=()=>{try{renderer?.driveAvatar({speechState:[0,0,0,0,0]});renderer?.setAvatarAnimationPattern('lively')}catch{}};
 const send=m=>{if(!closed)port?.postMessage(m)};
@@ -33,7 +33,8 @@ function pause(){
 function resume(){const c=current;if(c?.paused&&c.offset<c.buffer.duration)startClip(c)}
 async function setup(data){
   status.textContent='Cargando motor local y modelos de movimiento facial…';
-  const [{SceneRendererSimplified,GpuContext},a]=await timeout(Promise.all([import(SDK+'/scene-renderer?bundle'),import(SDK+'/audio-engine?bundle')]),30000,'No se pudo cargar el SDK local');
+  const [{SceneRendererSimplified,GpuContext},a]=await timeout(Promise.all([import(SDK+'/scene-renderer.js'),import(SDK+'/audio-engine.js')]),30000,'No se pudo cargar el SDK local');
+  if(closed)return;
   audioApi=a;renderer=new SceneRendererSimplified({gpuContext:new GpuContext()});renderer.renderTo(canvas);
   await renderer.setScene(data.sceneBytes?new Uint8Array(data.sceneBytes):await asset('scene.bundle.bin'));
   await renderer.setAvatar(new Uint8Array(data.bytes));
@@ -43,20 +44,21 @@ async function setup(data){
   else await renderer.setInsertion(await asset('animation-insertions.bundle.bin'),'2.00',{minIntervalMs:7000,maxIntervalMs:12000,baseHeadTiltWeight:0});
   canvas.width=renderer.sceneResource.scene.width;canvas.height=renderer.sceneResource.scene.height;renderer.renderTo(canvas);
   loop=renderer.animationLoop(t=>renderer.render(t),{fps:30});loop.start();
-  status.textContent='Rostro cargado. Activa sonido y animación para preparar la llamada.';button.disabled=false;
+  if(closed)return;
+  status.textContent='Preparando la voz de Sarah…';await activate();
 }
-button.addEventListener('click',async()=>{
-  button.disabled=true;
+async function activate(){
   try{
     ctx=new AudioContext();await ctx.resume();if(ctx.state!=='running')throw Error('El navegador no permite iniciar audio');
     feed=ctx.createMediaStreamDestination();
-    lip=audioApi.createLipSyncWorkerClient({nnPath:ROOT+'/models',onSpeechState:s=>{if(!current||current.paused){neutral();return}renderer.driveAvatar({speechState:s.slice(0,5)});renderer.setAvatarAnimationPattern(Number(s[5]??0)>=.5?'silent':'lively')},onError:e=>fail(e)});
+    workerURL=URL.createObjectURL(new Blob(['import '+JSON.stringify(SDK+'/assets/lip-sync.worker-TOooKFsY.js')+';'],{type:'text/javascript'}));
+    lip=audioApi.createLipSyncWorkerClient({nnPath:ROOT+'/models',workerInstance:new Worker(workerURL,{type:'module'}),forceEconomyMode:false,onError:e=>fail(e)});
     await timeout(lip.ready,30000,'No se pudo iniciar la inferencia labial');
-    pre=audioApi.createAudioTrackPreprocessor({onChunk:c=>{if(!closed)lip.send(c)},onError:e=>fail(e)});
+    pre=audioApi.createAudioTrackPreprocessor({onChunk:c=>{const revision=serial;if(!closed&&current&&!current.paused)lip.send(c,s=>{if(closed||revision!==serial||!current||current.paused)return;renderer.driveAvatar({speechState:s.slice(0,5)});renderer.setAvatarAnimationPattern(Number(s[5]??0)>=.5?'silent':'lively')})},onError:e=>fail(e)});
     await timeout(pre.start(feed.stream.getAudioTracks()[0]),15000,'No se pudo preparar la pista del Tutor');
     controls.hidden=true;send({type:'ready'});
   }catch(e){fail(e)}
-});
+}
 async function command(e){
  const m=e.data;if(closed||!m)return;
  if(m.type==='close'){dispose();return}
@@ -73,7 +75,8 @@ async function command(e){
    }catch(e){fail(e,m.id)}
  }
 }
-function dispose(){if(closed)return;clearClip();closed=true;try{loop?.stop();void pre?.stop();lip?.destroy();feed?.stream.getTracks().forEach(t=>t.stop());void ctx?.close()}catch{}port?.close()}
+function dispose(){if(closed)return;clearClip();closed=true;try{loop?.stop();renderer?.destroy();void pre?.stop();lip?.destroy();if(workerURL)URL.revokeObjectURL(workerURL);feed?.stream.getTracks().forEach(t=>t.stop());void ctx?.close()}catch{}port?.close()}
 window.addEventListener('message',function init(e){if(port||e.source!==parent||e.data?.type!=='eco-init'||!e.ports[0])return;port=e.ports[0];port.onmessage=command;port.start();window.removeEventListener('message',init);setup(e.data).catch(fail)},{once:false});
 window.addEventListener('pagehide',dispose);
 </script></body></html>
+
