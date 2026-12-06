@@ -256,6 +256,12 @@ export default function BetaPageView() {
                 </select>
               </label>
               <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
+                {mentor==='sarah' && <a data-testid="call-frozen-anam" href="https://lingora-kr5jm52u2-adolfobalaguer7-1860s-projects.vercel.app/beta" target="_blank" rel="noopener noreferrer"
+                  aria-label="Abrir la versión congelada de Sarah con Anam"
+                  title="Abre la beta original 40b8916, sin alterar la sesión ECO."
+                  style={{display:call.active||voiceMode||ecoOpen?'none':'flex',alignItems:'center',justifyContent:'center',width:'100%',minHeight:48,padding:'8px 12px',borderRadius:18,border:'1px solid var(--teal)',background:'rgba(0,201,167,.19)',color:'var(--teal)',fontWeight:800,fontSize:13,textDecoration:'none'}}>
+                  Hablar con Sarah · voz natural (Anam)
+                </a>}
                 <div hidden={mentor==='sarah'}>
                 {call.naturalStatus.enabled && mentor==='sarah' &&
                  call.naturalStatus.voices['es-MX']?.sarah
@@ -309,7 +315,7 @@ export default function BetaPageView() {
                   onClick={()=>setEcoOpen(true)}
                   style={{width:'100%',minHeight:44,padding:'8px 12px',borderRadius:18,
                     border:'1px solid var(--teal)',background:'transparent',color:'var(--teal)',fontSize:12,fontWeight:750}}>
-                  Videollamada Sarah · ECO
+                  Videollamada Sarah · ECO (experimental)
                 </button>}
               </div>
               <span hidden={mentor==='sarah'} style={{fontSize:9,color:'var(--dim)',maxWidth:220}}>{t('Sarah personalizada con Anam en evaluación. El vídeo gratuito dura menos de tres minutos; la llamada de voz puede continuar. España todavía requiere una voz validada.')}</span>

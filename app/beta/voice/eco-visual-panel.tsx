@@ -4,6 +4,7 @@ import type {SpeechPlayer} from './speech-player'
 import type {MicStatus} from './use-voice'
 import {EcoVisualOutput} from './eco-visual-output'
 import {loadSarahAsset} from './eco-asset'
+import {reportEcoDiagnostic,parseEcoDiagnostic,type EcoStage} from './eco-diagnostics'
 type Props={player:SpeechPlayer|null;voiceMode:boolean;voiceStatus:MicStatus;startVoice:()=>Promise<void>;stopVoice:()=>Promise<void>;onClose:()=>void}
 export function EcoVisualPanel(props:Props){
   const latest=useRef(props);latest.current=props
@@ -13,6 +14,8 @@ export function EcoVisualPanel(props:Props){
   const generation=useRef(0)
   const abort=useRef<AbortController|null>(null)
   const timer=useRef<ReturnType<typeof setTimeout>|null>(null)
+  const stage=useRef<EcoStage>('asset')
+  const started=useRef(0)
   const [status,setStatus]=useState<'loading'|'active'|'error'>('loading')
   const [notice,setNotice]=useState('Preparando a Sarah…')
   const release=()=>{
@@ -36,26 +39,33 @@ export function EcoVisualPanel(props:Props){
     if(!target)return
     release()
     const id=++generation.current,controller=new AbortController();abort.current=controller
+    stage.current='asset';started.current=performance.now()
     const channel=new MessageChannel();port.current=channel.port1
     channel.port1.onmessage=e=>{
       if(id!==generation.current)return
+      const diagnostic=parseEcoDiagnostic(e.data?.diagnostic)
+      if(diagnostic){stage.current=diagnostic.stage;reportEcoDiagnostic(diagnostic)}
+      if(e.data?.type==='stage')return
       if(e.data?.type==='ready'){
         if(timer.current)clearTimeout(timer.current);timer.current=null
-        const visual=new EcoVisualOutput(channel.port1,why=>fail(why));output.current=visual
+        const visual=new EcoVisualOutput(channel.port1,why=>{reportEcoDiagnostic({stage:'playback',code:'renderer',elapsedMs:Math.min(600000,performance.now()-started.current)});fail(why)});output.current=visual
         const player=latest.current.player
         if(!player){fail('No se pudo iniciar la voz de Sarah.');return}
         player.attachVisual(visual);setStatus('active');setNotice('Conectando el micrófono…')
         void latest.current.startVoice().catch(()=>{if(id===generation.current)fail('No se pudo iniciar la conversación.')})
-      }else if(e.data?.type==='error')fail('No se pudo iniciar el vídeo de Sarah. La llamada se ha detenido.')
+      }else if(e.data?.type==='error'){
+        const detail=diagnostic?` [${diagnostic.stage}: ${diagnostic.code}]`:''
+        fail('No se pudo iniciar el vídeo de Sarah. La llamada se ha detenido.'+detail)
+      }
     }
     channel.port1.start()
-    timer.current=setTimeout(()=>{if(id===generation.current)fail('Sarah no pudo conectarse. Vuelve a intentarlo más tarde.')},75000)
+    timer.current=setTimeout(()=>{if(id===generation.current){reportEcoDiagnostic({stage:stage.current,code:'timeout',elapsedMs:performance.now()-started.current});fail('Sarah no pudo conectarse. ['+stage.current+': timeout]')}},75000)
     try{
       const {bytes,sceneBytes,version}=await loadSarahAsset(controller.signal)
       if(id!==generation.current)return
       target.postMessage({type:'eco-init',version,bytes,sceneBytes},'*',[channel.port2,bytes,sceneBytes])
     }catch(error){
-      if(id===generation.current)fail(error instanceof Error?error.message:'No se pudo conectar con Sarah.')
+      if(id===generation.current){reportEcoDiagnostic({stage:'asset',code:'invalid_asset',elapsedMs:performance.now()-started.current});fail(error instanceof Error?error.message:'No se pudo conectar con Sarah.')}
     }
   }
   const button:React.CSSProperties={border:'1px solid var(--teal)',borderRadius:24,padding:'12px 18px',color:'var(--teal)',background:'var(--card)',fontWeight:700,cursor:'pointer',minHeight:48}

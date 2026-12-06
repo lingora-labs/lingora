@@ -11,7 +11,11 @@ let port,renderer,gpu,loop,lip,pre,ctx,feed,audioApi,workerURL,closed=false,curr
 const DELAY=.43;
 const neutral=()=>{try{renderer?.driveAvatar({speechState:[0,0,0,0,0]});renderer?.setAvatarAnimationPattern('lively')}catch{}};
 const send=m=>{if(!closed)port?.postMessage(m)};
-const fail=(e,id)=>{console.warn('[eco-renderer]',String(e?.message??e).slice(0,200));status.textContent='Error: '+String(e?.message??e).slice(0,200);controls.hidden=false;send({type:'error',id,message:status.textContent})};
+let stage='sdk',bootAt=performance.now(),gpuCaps={};
+function diag(code){return {stage,code,elapsedMs:Math.min(600000,Math.round(performance.now()-bootAt)),...gpuCaps}}
+function step(next){stage=next;send({type:'stage',diagnostic:diag('progress')})}
+function classify(e){const s=String(e?.message??e).toLowerCase();if(/webgl.*(not available|unavailable|not supported)|no webgl/.test(s))return 'webgl_unavailable';if(/context lost/.test(s))return 'context_lost';if(stage==='audio_context')return 'audio_blocked';if(/fetch|network|load.*module|cors/.test(s))return 'network';if(/timeout|no se pudo cargar el sdk|no se pudo iniciar la inferencia|no se pudo preparar la pista/.test(s))return 'timeout';if(stage==='lip_worker'||stage==='audio_track')return 'worker';return 'renderer'}
+const fail=(e,id)=>{console.warn('[eco-renderer]',String(e?.message??e).slice(0,200));status.textContent='Error: '+String(e?.message??e).slice(0,200);controls.hidden=false;send({type:'error',id,message:status.textContent,diagnostic:diag(classify(e))})};
 const asset=async(name)=>{const r=await fetch(ROOT+'/assets/'+name);if(!r.ok)throw Error('Recurso neuronal no disponible: '+name);return new Uint8Array(await r.arrayBuffer())};
 const timeout=(p,ms,label)=>Promise.race([p,new Promise((_,reject)=>setTimeout(()=>reject(Error(label)),ms))]);
 function clearClip(){serial++;const c=current;current=null;if(c){clearTimeout(c.startTimer);clearTimeout(c.endTimer);clearInterval(c.progress);try{c.gain?.gain.setValueAtTime(0,ctx.currentTime);c.source?.stop();c.source?.disconnect();c.delay?.disconnect();c.gain?.disconnect()}catch{}}neutral()}
@@ -42,31 +46,31 @@ function createGpuContext(GpuContext){
   }
 }
 async function setup(data){
-  status.textContent='Cargando motor local y modelos de movimiento facial…';
+  step('sdk');status.textContent='Cargando motor local y modelos de movimiento facial…';
   const [{SceneRendererSimplified,GpuContext},a]=await timeout(Promise.all([import(SDK+'/scene-renderer.js'),import(SDK+'/audio-engine.js')]),30000,'No se pudo cargar el SDK local');
   if(closed)return;
-  audioApi=a;gpu=createGpuContext(GpuContext);renderer=new SceneRendererSimplified({gpuContext:gpu});renderer.renderTo(canvas);
-  await renderer.setScene(data.sceneBytes?new Uint8Array(data.sceneBytes):await asset('scene.bundle.bin'));
-  await renderer.setAvatar(new Uint8Array(data.bytes));
-  for(const pattern of ['lively','silent'])renderer.addAnimationPattern(pattern,await asset(pattern+'_pattern.bin'));
+  audioApi=a;step('gpu');gpuCaps={offscreen:typeof OffscreenCanvas!=='undefined',audioContext:typeof AudioContext!=='undefined'};gpu=createGpuContext(GpuContext);gpuCaps.webgl2=typeof WebGL2RenderingContext!=='undefined'&&gpu.gl instanceof WebGL2RenderingContext;renderer=new SceneRendererSimplified({gpuContext:gpu});renderer.renderTo(canvas);
+  step('scene');await renderer.setScene(data.sceneBytes?new Uint8Array(data.sceneBytes):await asset('scene.bundle.bin'));
+  step('avatar');await renderer.setAvatar(new Uint8Array(data.bytes));
+  step('animations');for(const pattern of ['lively','silent'])renderer.addAnimationPattern(pattern,await asset(pattern+'_pattern.bin'));
   renderer.setAvatarAnimationPattern('lively');
   if(data.version==='3.00'){await renderer.setAvatarEmotion(0);await renderer.setInsertion(await asset('emotion-insertions-v3.bundle.bin'),'3.00',{minIntervalMs:1000,maxIntervalMs:2200,baseAnimationWeight:.7})}
   else await renderer.setInsertion(await asset('animation-insertions.bundle.bin'),'2.00',{minIntervalMs:7000,maxIntervalMs:12000,baseHeadTiltWeight:0});
-  canvas.width=renderer.sceneResource.scene.width;canvas.height=renderer.sceneResource.scene.height;renderer.renderTo(canvas);
+  step('render');canvas.width=renderer.sceneResource.scene.width;canvas.height=renderer.sceneResource.scene.height;renderer.renderTo(canvas);
   loop=renderer.animationLoop(t=>renderer.render(t),{fps:30});loop.start();
   if(closed)return;
   status.textContent='Preparando la voz de Sarah…';await activate();
 }
 async function activate(){
   try{
-    ctx=new AudioContext();await ctx.resume();if(ctx.state!=='running')throw Error('El navegador no permite iniciar audio');
+    step('audio_context');ctx=new AudioContext();await ctx.resume();if(ctx.state!=='running')throw Error('El navegador no permite iniciar audio');
     feed=ctx.createMediaStreamDestination();
-    workerURL=URL.createObjectURL(new Blob(['import '+JSON.stringify(SDK+'/assets/lip-sync.worker-TOooKFsY.js')+';'],{type:'text/javascript'}));
+    step('lip_worker');workerURL=URL.createObjectURL(new Blob(['import '+JSON.stringify(SDK+'/assets/lip-sync.worker-TOooKFsY.js')+';'],{type:'text/javascript'}));
     lip=audioApi.createLipSyncWorkerClient({nnPath:ROOT+'/models',workerInstance:new Worker(workerURL,{type:'module'}),forceEconomyMode:false,onError:e=>fail(e)});
     await timeout(lip.ready,30000,'No se pudo iniciar la inferencia labial');
-    pre=audioApi.createAudioTrackPreprocessor({onChunk:c=>{const revision=serial;if(!closed&&current&&!current.paused)lip.send(c,s=>{if(closed||revision!==serial||!current||current.paused)return;renderer.driveAvatar({speechState:s.slice(0,5)});renderer.setAvatarAnimationPattern(Number(s[5]??0)>=.5?'silent':'lively')})},onError:e=>fail(e)});
+    step('audio_track');pre=audioApi.createAudioTrackPreprocessor({onChunk:c=>{const revision=serial;if(!closed&&current&&!current.paused)lip.send(c,s=>{if(closed||revision!==serial||!current||current.paused)return;renderer.driveAvatar({speechState:s.slice(0,5)});renderer.setAvatarAnimationPattern(Number(s[5]??0)>=.5?'silent':'lively')})},onError:e=>fail(e)});
     await timeout(pre.start(feed.stream.getAudioTracks()[0]),15000,'No se pudo preparar la pista del Tutor');
-    controls.hidden=true;send({type:'ready'});
+    controls.hidden=true;stage='ready';send({type:'ready',diagnostic:diag('ready')});
   }catch(e){fail(e)}
 }
 async function command(e){
@@ -77,6 +81,7 @@ async function command(e){
  if(m.type==='resume'){resume();return}
  if(m.type==='rate'){const c=current;if(c){const wasPaused=c.paused;if(!wasPaused)pause();c.rate=Math.max(.5,Math.min(2,Number(m.rate)||1));if(!wasPaused)resume()}return}
  if(m.type==='play'){
+   stage='playback';
    if(!ctx||!pre){fail(Error('Motor no preparado'),m.id);return}
    clearClip();const g=serial;
    try{await ctx.resume();const buffer=await ctx.decodeAudioData(m.bytes);if(g!==serial||closed)return;
@@ -87,6 +92,7 @@ async function command(e){
 }
 function dispose(){if(closed)return;clearClip();closed=true;try{loop?.stop();renderer?.destroy();gpu?.destroy();void pre?.stop();lip?.destroy();if(workerURL)URL.revokeObjectURL(workerURL);feed?.stream.getTracks().forEach(t=>t.stop());void ctx?.close()}catch{}port?.close()}
 window.addEventListener('message',function init(e){if(port||e.source!==parent||e.data?.type!=='eco-init'||!e.ports[0])return;port=e.ports[0];port.onmessage=command;port.start();window.removeEventListener('message',init);setup(e.data).catch(fail)},{once:false});
+canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();fail(Error('WebGL context lost'))});
 window.addEventListener('pagehide',dispose);
 </script></body></html>
 

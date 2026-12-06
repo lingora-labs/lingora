@@ -24,3 +24,6 @@ The available Work browser reported WebGL unavailable during the Flexatar demons
 
 ## Commercial status
 No purchase, subscription or new paid provider was introduced. The npm package declares UNLICENSED; a commercial fixed-price distribution grant has not been established. The vendor's public integration examples support evaluation in an application, but do not establish LINGORA's commercial redistribution rights. Commercial release requires confirmed terms covering the runtime, model weights and installed generated asset. Do not present zero cloud-GPU usage as zero total service cost or a commercial unlimited license.
+
+## Anti-regression correction
+The ECO launcher must keep a separate visible Anam reference action that opens the exact immutable deployment for 40b8916. It deliberately does not copy Anam secrets or change the baseline, and does not migrate local session state across origins. ECO failures remain isolated. Preview-only diagnostics record enumerated stage, coarse code, elapsed time and capability booleans; no conversation, audio, raw errors or personal identifiers. A failure on Android does not establish WebGL as its cause. No audiovisual equivalence or new quality claim is made.
