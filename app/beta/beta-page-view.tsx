@@ -275,14 +275,17 @@ export default function BetaPageView() {
                     t('No hay todavía una voz regional aprobada para este Tutor.')}
                   onClick={()=>{
                     if(!call.naturalStatus.voices[voiceRegion]?.[mentor])return
-                    const accepted=window.confirm('Prueba opcional de conversación natural con GPT-Live. Tiene coste de API: 0,05 USD/minuto activo, más consumo de GPT-6.1; el arranque puede facturar 15 segundos. La aplicación cerrará tras aproximadamente 2 minutos, pero no existe aún un límite rígido de gasto en el servidor. ¿Iniciar esta prueba?')
-                    if(accepted)void call.start(true,voiceRegion,'natural')
+                    const accepted=window.confirm('Demo privada de Sarah con GPT-Live. Duración prevista 55 segundos, con cierre de supervisión del servidor a los 65 segundos. El modelo cuesta 0,05 USD/min activo, 0,02 USD/min en espera, además de GPT-6.1 y Simli. No es un límite monetario absoluto del proveedor. ¿Iniciar la prueba?')
+                    if(!accepted)return
+                    const code=window.prompt('Código privado de acceso a la demo (enviado por Ingeniería LINGORA):')
+                    if(!code?.trim())return
+                    void call.start(true,voiceRegion,'natural',code.trim())
                   }}
                   style={{minHeight:43,padding:'6px 12px',borderRadius:14,
                     border:'1px solid var(--teal)',background:'rgba(0,201,167,.1)',
                     color:'var(--teal)',fontSize:12,fontWeight:800,cursor:'pointer',
                     opacity:call.active||!call.naturalStatus.voices[voiceRegion]?.[mentor]?0.45:1}}>
-                  {t('Conversación natural · GPT-Live (piloto)')}
+                  {t('Demo natural · Sarah (55 s)')}
                 </button>}
               <span style={{fontSize:9,color:'var(--dim)',maxWidth:220}}>{t('Acento experimental; natividad pendiente de validar. Simli solo recibe la voz generada.')}</span>
             </div>

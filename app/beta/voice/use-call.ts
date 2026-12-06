@@ -178,7 +178,7 @@ export function useCall(deps:CallDeps){
     setVideoWanted(false);setRemoteReady(false);setError(null);setListen('off');setPartial('');setSpeakerLevel(0);setLevel(-100);setSpeaking(false);setMuted(false);setPhase('idle')
   },[avatar.stop])
 
-  const start=useCallback(async(video=false,region:SpanishAccent='es-ES',engine:'classic'|'natural'='classic')=>{
+  const start=useCallback(async(video=false,region:SpanishAccent='es-ES',engine:'classic'|'natural'='classic',accessCode?:string)=>{
     if(r.current||opening.current)return
     opening.current=true
     setVideoWanted(video);setRemoteReady(false);setVoiceRegion(region)
@@ -339,15 +339,23 @@ export function useCall(deps:CallDeps){
                   text:words.text,audioWavBase64:null,asrMs:0,voicedMs:0,durationMs:0,endedAt:now,
                   interruption:null,speechEndAt:now,commitAt:now,transcriptAt:now,
                 }
-                void d.current.sendTurn(u,ctl.signal).then(reply=>{
+                let streamCount=0
+                const appendApproved=(text:string)=>{
                   if(c.stopped||ctl.signal.aborted||c.sequence!==revision)return
-                  const chunks=delegatedSpokenChunks(reply)
-                  if(!chunks.length){setError('El Tutor no entregó una respuesta verificable.');return}
-                  chunks.forEach((content,i)=>emit(c,{
-                    type:'session.commentary.append',event_id:'lingora_tutor_'+revision+'_'+i,
-                    delegation_id:id,content,
-                  }))
+                  for(const content of delegatedSpokenChunks(text)){
+                    emit(c,{type:'session.commentary.append',
+                      event_id:'lingora_tutor_'+revision+'_'+(++streamCount),delegation_id:id,content})
+                  }
                   setListen('listening')
+                }
+                // Speak the first verified Tutor sentence while the rest streams.
+                // Never have GPT-Live invent a long bridging explanation.
+                void d.current.sendTurn(u,ctl.signal,appendApproved).then(reply=>{
+                  if(c.stopped||ctl.signal.aborted||c.sequence!==revision)return
+                  if(!streamCount){
+                    if(typeof reply==='string'&&reply.trim())appendApproved(reply)
+                    else setError('El Tutor no entregó una respuesta verificable.')
+                  }
                 }).catch(()=>{
                   if(!c.stopped&&!ctl.signal.aborted)setError('El Tutor no completó la delegación.')
                 }).finally(()=>{if(c.turn===ctl)c.turn=null})
@@ -433,7 +441,7 @@ export function useCall(deps:CallDeps){
         ? await fetch('/api/call/live',{
             method:'POST',signal:ctl.signal,headers:{'Content-Type':'application/json'},
             body:JSON.stringify({sdp:pc.localDescription?.sdp??offer.sdp,mentor:d.current.mentor(),
-              region,acknowledgeBilling:true}),
+              region,acknowledgeBilling:true,accessCode}),
           })
         : await fetch('https://api.openai.com/v1/realtime/calls',{
             method:'POST',signal:ctl.signal,
