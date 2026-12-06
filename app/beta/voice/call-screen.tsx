@@ -26,9 +26,9 @@ function CallAvatar({mentorName,speakerLevel,speaking}:{mentorName:string;speake
   </div>
 }
 
-export function CallScreen({ phase, listen, partial, level, speakerLevel=0, realSpeaking=false, muted, loading, state, mentorName, avatar, videoWanted=false, remoteReady=false, voiceRegion='es-ES', error, onHangUp, onMute, report, onDismissReport, t }: {
+export function CallScreen({ phase, listen, partial, level, speakerLevel=0, realSpeaking=false, muted, loading, state, mentorName, avatar, videoWanted=false, remoteReady=false, voiceRegion='es-ES', engineActive='classic', error, onHangUp, onMute, report, onDismissReport, t }: {
   phase: CallPhase; listen: ListenStatus; partial: string; level: number; speakerLevel?: number; realSpeaking?: boolean; muted: boolean; loading: boolean
-  state: PlayerState | null; mentorName: string; avatar?: AvatarControls; videoWanted?: boolean; remoteReady?: boolean; voiceRegion?: 'es-ES'|'es-MX'; error: string | null; onHangUp: () => void; onMute: () => void; report?: string | null; onDismissReport?: () => void; t: (s: string) => string
+  state: PlayerState | null; mentorName: string; avatar?: AvatarControls; videoWanted?: boolean; remoteReady?: boolean; voiceRegion?: 'es-ES'|'es-MX'; engineActive?: 'classic'|'natural'; error: string | null; onHangUp: () => void; onMute: () => void; report?: string | null; onDismissReport?: () => void; t: (s: string) => string
 }) {
   const videoRef=useRef<HTMLVideoElement>(null)
   const avatarAudioRef=useRef<HTMLAudioElement>(null)
@@ -69,7 +69,7 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
         background:'#071120',color:'#f3f8fb',height:'100dvh',overflow:'hidden'}}>
       <header style={{flexShrink:0,display:'flex',alignItems:'center',justifyContent:'space-between',
         gap:10,padding:'max(12px, env(safe-area-inset-top)) 16px 12px',borderBottom:'1px solid rgba(255,255,255,.09)'}}>
-        <div style={{fontSize:14,fontWeight:800,letterSpacing:'.04em'}}>LINGORA <span style={{color:'#8ca9b5',fontWeight:500}}>· CALL</span></div>
+        <div style={{fontSize:14,fontWeight:800,letterSpacing:'.04em'}}>LINGORA <span style={{color:'#8ca9b5',fontWeight:500}}>· {engineActive==='natural'?'LIVE':'CALL clásico'}</span></div>
         <span style={{fontSize:12,color:'#e6f5f4'}}>{mentorName}{isAlex?' · identidad no binaria':''}<span style={{fontSize:11,color:'#8de0d5',marginLeft:8}}>{voiceRegion==='es-MX'?'México':'España'} · prueba</span></span>
         <span style={{fontSize:11,color:phase==='live'?'#00c9a7':'#adc2ce'}}>{phase==='live'?'● En llamada':phase==='connecting'?'Conectando':'Llamada'}</span>
       </header>
@@ -106,7 +106,7 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
             {isAlex?'Alex · identidad no binaria':mentorName+' · avatar de catálogo'}
           </span>
           <span style={{padding:'6px 10px',borderRadius:20,background:'rgba(3,11,22,.78)',
-            fontSize:10,color:'#8be3d1'}}>{isVideoLive?(avatar?.audioRoute==='avatar'?'Imagen y voz desde Simli':'Vídeo conectado · voz original'):'Vídeo de prueba'}</span>
+            fontSize:10,color:'#8be3d1'}}>{isVideoLive?(avatar?.audioRoute==='avatar'?'Imagen y voz desde Simli':'Vídeo Simli · voz WebRTC directa'):'Vídeo de prueba'}</span>
         </div>}
       </section>
       <audio ref={avatarAudioRef} muted autoPlay playsInline aria-hidden style={{display:'none'}}/>

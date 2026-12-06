@@ -5,7 +5,7 @@ import {useCallback,useEffect,useRef,useState} from 'react'
 type AvatarStatus='off'|'starting'|'live'|'error'
 type AvatarClient={start():Promise<void>;stop():Promise<void>;listenToMediastreamTrack(t:MediaStreamTrack):void;ClearBuffer():void;on(event:string,cb:(value?:unknown)=>void):void}
 interface Deps{getTrack:()=>MediaStreamTrack|null;getMentor:()=>string;callActive:()=>boolean;routeAudio:(useSimli:boolean)=>void}
-const LIMIT_MS=240_000
+const LIMIT_MS=245_000
 export function useSimliAvatar(deps:Deps){
   const latest=useRef(deps);latest.current=deps
   const client=useRef<AvatarClient|null>(null)
@@ -51,38 +51,26 @@ export function useSimliAvatar(deps:Deps){
       if(attempt.current!==id||!latest.current.callActive())return
       const sdk=await import('simli-client')
       if(attempt.current!==id||!latest.current.callActive())return
-      // Wait until Simli actually sends a speaking event before routing playback.
-      // Its audio track and video frames share the same AV clock; OpenAI's raw audio does not.
-      video.muted=true;audio.muted=true;audio.volume=1
+      // The previous implementation switched audible tracks mid-utterance whenever
+      // Simli emitted "speaking". On mobiles this can cut initial phonemes, repeat
+      // packets or cause vinyl-skip-like glitches. Keep the SAME original WebRTC
+      // output audible from the first to the last frame; Simli is video-only.
+      // Lipsync offset still requires measurement, never claim verified alignment.
+      video.muted=true;audio.muted=true;audio.volume=0
       latest.current.routeAudio(false);setAudioRoute('original')
       video.playsInline=true;video.autoplay=true
       const instance=new sdk.SimliClient(data.session_token,video,audio,null,sdk.LogLevel.ERROR,'livekit') as AvatarClient
       client.current=instance
       const restoreAudio=()=>{
         if(client.current!==instance)return
-        audio.muted=true
+        audio.muted=true;audio.volume=0
         latest.current.routeAudio(false)
         setAudioRoute('original')
       }
       instance.on('speaking',()=>{
         if(client.current!==instance||attempt.current!==id||!latest.current.callActive())return
-        // Do not mute the original until the avatar's aligned audio can actually play.
-        if(!audio.srcObject||!(audio.srcObject instanceof MediaStream)||
-           audio.srcObject.getAudioTracks().length===0){
-          setMessage('El avatar aún no ha recibido una pista audible. La voz original continúa.')
-          return
-        }
-        audio.volume=1;audio.muted=false
-        void audio.play().then(()=>{
-          if(client.current!==instance||attempt.current!==id){audio.muted=true;return}
-          latest.current.routeAudio(true)
-          setAudioRoute('avatar')
-          setMessage(null)
-        }).catch(()=>{
-          audio.muted=true
-          restoreAudio()
-          setMessage('El navegador bloquea el audio sincronizado de Simli. Continúa la voz original.')
-        })
+        // Instrumental status only: NEVER toggle the audible audio source here.
+        setMessage(null)
       })
       instance.on('error',()=>{
         restoreAudio()
@@ -107,7 +95,7 @@ export function useSimliAvatar(deps:Deps){
       }
       instance.listenToMediastreamTrack(track) // the Tutor OUTPUT, never the student's microphone.
       setStatus('live')
-      setMessage('Vídeo conectado. Esperando audio de Simli para sincronizar voz y labios.')
+      setMessage('Vídeo conectado · voz WebRTC continua. Sincronía labial pendiente de medición.')
       // Cap test usage; provider also enforces maxSessionLength. All three mentors share 50 free minutes.
       expiry.current=setTimeout(()=>{
         if(client.current===instance){
@@ -116,7 +104,7 @@ export function useSimliAvatar(deps:Deps){
           latest.current.routeAudio(false)
           setAudioRoute('original')
           void instance.stop().catch(()=>{})
-          setStatus('off');setMessage('Se completó el límite de cuatro minutos de esta prueba de vídeo.')
+          setStatus('off');setMessage('Terminó la sesión gratuita de avatar; la conversación de voz continúa.')
         }
       },Math.min(LIMIT_MS,(data.maxSeconds??240)*1000))
     }catch(err){

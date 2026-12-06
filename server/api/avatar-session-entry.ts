@@ -1,7 +1,7 @@
 // Simli Free Trial — optional video-only overlay, never an LLM/TTS/STT or replacement for CALL.
 import { NextRequest,NextResponse } from 'next/server'
 
-const SESSION_SECONDS=240 // 4 minutes max/session; Simli Free gives 50 min/month shared between mentors.
+const SESSION_SECONDS=255 // 4 minutes max/session; Simli Free gives 50 min/month shared between mentors.
 const FACE_KEYS:{[mentor:string]:string}={
   sarah:'SIMLI_FACE_SARAH',
   nick:'SIMLI_FACE_NICK',

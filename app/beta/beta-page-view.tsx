@@ -235,12 +235,12 @@ export default function BetaPageView() {
             <div ref={msgsEndRef} />
           </div>
           <div style={{ textAlign:'center', fontSize:11, color:'var(--dim)' }}>{copy.hint}</div>
-          <CallScreen phase={call.phase} listen={call.listen} partial={call.partial} level={call.level} speakerLevel={call.speakerLevel} realSpeaking={call.speaking} muted={call.muted} avatar={call.avatar} videoWanted={call.videoWanted} remoteReady={call.remoteReady} voiceRegion={call.voiceRegion} loading={loading} state={playerState} mentorName={mm.name} error={call.error} onHangUp={call.hangUp} onMute={call.toggleMute} report={call.report} onDismissReport={call.dismissReport} t={t} />
+          <CallScreen phase={call.phase} listen={call.listen} partial={call.partial} level={call.level} speakerLevel={call.speakerLevel} realSpeaking={call.speaking} muted={call.muted} avatar={call.avatar} videoWanted={call.videoWanted} remoteReady={call.remoteReady} voiceRegion={call.voiceRegion} engineActive={call.engineActive} loading={loading} state={playerState} mentorName={mm.name} error={call.error} onHangUp={call.hangUp} onMute={call.toggleMute} report={call.report} onDismissReport={call.dismissReport} t={t} />
           <VoiceBar voiceMode={voiceMode} micStatus={voiceStatus} micError={voiceError} level={voiceLevel} loading={loading} player={player} state={playerState} mentorName={mm.name} />
           <div style={{ borderTop:'1px solid var(--border)', padding:'9px 12px 13px', display:'flex', alignItems:'flex-end', gap:8 }}>
             <div style={{display:'flex',flexDirection:'column',gap:5,maxWidth:250}}>
               <label htmlFor="call-accent-region" style={{display:'flex',alignItems:'center',gap:7,fontSize:11,color:'var(--muted)',whiteSpace:'nowrap'}}>
-                <span>{t('Acento español:')}</span>
+                <span>{t('Acento de voz clásica:')}</span>
                 <select id="call-accent-region" data-testid="call-accent-region"
                   aria-label={t('Elegir español de España o México')}
                   disabled={call.active} value={voiceRegion}
@@ -251,43 +251,54 @@ export default function BetaPageView() {
                   <option value="es-MX">{t('México')}</option>
                 </select>
               </label>
-              <div style={{display:'flex',gap:6}}>
-                <button type="button" data-testid="call-start" disabled={call.active}
-                  aria-label={t('Videollamada con ') + mm.name}
-                  title={t('Videollamada: autorizas enviar solamente la voz generada del Tutor a Simli para mostrar su avatar; el micrófono del alumno nunca se envía a Simli.')}
-                  onClick={() => { void call.start(true,voiceRegion) }}
-                  style={{height:44,padding:'0 12px',borderRadius:22,border:'1px solid var(--teal)',
-                    background:'rgba(0,201,167,.17)',color:'var(--teal)',cursor:call.active?'default':'pointer',
-                    opacity:call.active?.5:1,fontSize:12,fontWeight:800}}>{t('Videollamada')}</button>
+              <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
+                {call.naturalStatus.enabled && mentor==='sarah' &&
+                 call.naturalStatus.voices['es-MX']?.sarah
+                  ? <button type="button" data-testid="call-start" disabled={call.active}
+                      aria-label="Conversación natural con Sarah, español mexicano"
+                      title="GPT-Live nativo mexicano con Tutor GPT-6.1. El vídeo de catálogo de Simli sigue siendo experimental."
+                      onClick={()=>{
+                        const accepted=window.confirm('Conversación natural de Sarah en español mexicano. La prueba dura hasta 4 minutos y 10 segundos; el servidor solicita su cierre a los 4 minutos y 25 segundos. Se cobra GPT-Live por minutos activos y en espera, más GPT-6.1. ¿Continuar?')
+                        if(!accepted)return
+                        const code=window.prompt('Código privado de la demo de Sarah:')
+                        if(!code?.trim())return
+                        setVoiceRegion('es-MX')
+                        void call.start(true,'es-MX','natural',code.trim())
+                      }}
+                      style={{width:'100%',minHeight:48,padding:'8px 12px',borderRadius:18,
+                        border:'1px solid var(--teal)',background:'rgba(0,201,167,.19)',
+                        color:'var(--teal)',fontSize:13,fontWeight:800,cursor:call.active?'default':'pointer',
+                        opacity:call.active?.5:1}}>
+                      {t('Hablar con Sarah · voz natural (México)')}
+                    </button>
+                  : <button type="button" data-testid="call-start" disabled={call.active}
+                      aria-label={t('Videollamada clásica con ')+mm.name}
+                      onClick={()=>{void call.start(true,voiceRegion)}}
+                      style={{minHeight:44,padding:'0 12px',borderRadius:22,border:'1px solid var(--teal)',
+                        background:'rgba(0,201,167,.13)',color:'var(--teal)',fontWeight:800,fontSize:12}}>
+                      {t('Videollamada clásica')}
+                    </button>}
+                {call.naturalStatus.enabled && mentor==='sarah' &&
+                 call.naturalStatus.voices['es-MX']?.sarah &&
+                  <button type="button" data-testid="call-classic-start" disabled={call.active}
+                    title={t('Versión anterior: voz sintetizada por fragmentos y acento experimental')}
+                    onClick={()=>{void call.start(true,voiceRegion)}}
+                    style={{height:41,padding:'0 9px',borderRadius:20,border:'1px solid var(--border)',
+                      background:'transparent',color:'var(--muted)',fontSize:11,fontWeight:650,
+                      opacity:call.active?.5:1}}>
+                    {t('Llamada anterior')}
+                  </button>}
                 <button type="button" data-testid="call-voice-start" disabled={call.active}
-                  aria-label={t('Llamar solo con voz a ') + mm.name}
-                  title={t('Llamada de voz sin conectar Simli')}
-                  onClick={() => { void call.start(false,voiceRegion) }}
-                  style={{height:44,padding:'0 10px',borderRadius:22,border:'1px solid var(--border)',
-                    background:'transparent',color:'var(--muted)',cursor:call.active?'default':'pointer',
-                    opacity:call.active?.5:1,fontSize:11,fontWeight:700}}>{t('Solo voz')}</button>
+                  aria-label={t('Llamar solo con voz a ')+mm.name}
+                  title={t('Llamada clásica de voz sin Simli')}
+                  onClick={()=>{void call.start(false,voiceRegion)}}
+                  style={{height:41,padding:'0 9px',borderRadius:20,border:'1px solid var(--border)',
+                    background:'transparent',color:'var(--muted)',fontSize:11,fontWeight:650,
+                    opacity:call.active?.5:1}}>
+                  {t('Solo voz clásica')}
+                </button>
               </div>
-              {call.naturalStatus.enabled&&
-                <button type="button" data-testid="call-live-trial"
-                  disabled={call.active||!call.naturalStatus.voices[voiceRegion]?.[mentor]}
-                  title={call.naturalStatus.voices[voiceRegion]?.[mentor]?
-                    t('Prueba GPT-Live con voz regional. El Tutor GPT-6.1 sigue generando contenido.'):
-                    t('No hay todavía una voz regional aprobada para este Tutor.')}
-                  onClick={()=>{
-                    if(!call.naturalStatus.voices[voiceRegion]?.[mentor])return
-                    const accepted=window.confirm('Demo privada de Sarah con GPT-Live. Duración prevista 55 segundos, con cierre de supervisión del servidor a los 65 segundos. El modelo cuesta 0,05 USD/min activo, 0,02 USD/min en espera, además de GPT-6.1 y Simli. No es un límite monetario absoluto del proveedor. ¿Iniciar la prueba?')
-                    if(!accepted)return
-                    const code=window.prompt('Código privado de acceso a la demo (enviado por Ingeniería LINGORA):')
-                    if(!code?.trim())return
-                    void call.start(true,voiceRegion,'natural',code.trim())
-                  }}
-                  style={{minHeight:43,padding:'6px 12px',borderRadius:14,
-                    border:'1px solid var(--teal)',background:'rgba(0,201,167,.1)',
-                    color:'var(--teal)',fontSize:12,fontWeight:800,cursor:'pointer',
-                    opacity:call.active||!call.naturalStatus.voices[voiceRegion]?.[mentor]?0.45:1}}>
-                  {t('Demo natural · Sarah (55 s)')}
-                </button>}
-              <span style={{fontSize:9,color:'var(--dim)',maxWidth:220}}>{t('Acento experimental; natividad pendiente de validar. Simli solo recibe la voz generada.')}</span>
+              <span style={{fontSize:9,color:'var(--dim)',maxWidth:220}}>{t('Voz regional de México disponible para Sarah; España todavía requiere una voz validada. Avatar de catálogo experimental.')}</span>
             </div>
             <button onClick={toggleRec} style={{ width:44, height:44, borderRadius:'50%', border:`1px solid ${recording ? 'var(--coral)' : 'var(--border)'}`, background: recording ? 'rgba(255,107,107,.1)' : 'transparent', color: recording ? 'var(--coral)' : 'var(--muted)', cursor:'pointer' }}>{recording ? t('Stop') : t('Mic')}</button>
             <label style={{ width:44, height:44, borderRadius:'50%', border:'1px solid var(--border)', display:'flex', alignItems:'center', justifyContent:'center', cursor:'pointer', color:'var(--muted)' }}>

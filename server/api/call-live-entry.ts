@@ -7,7 +7,7 @@ import {NextRequest,NextResponse} from 'next/server'
 import {timingSafeEqual} from 'node:crypto'
 import {liveMentor,liveRegion,liveVoice,naturalCallSession,NATURAL_CALL_CLIENT_CAP_MS} from '../../lib/voice/call/live-protocol'
 const API='https://api.openai.com/v1/live/sessions'
-const SERVER_SESSION_CAP_MS=65_000
+const SERVER_SESSION_CAP_MS=265_000
 const hits=new Map<string,number[]>()
 function originOk(req:NextRequest):boolean{
   const o=req.headers.get('origin'),h=req.headers.get('x-forwarded-host')||req.headers.get('host')

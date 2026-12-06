@@ -111,6 +111,7 @@ export function useCall(deps:CallDeps){
     routeAudio:(useAvatarAudio:boolean)=>{const c=r.current;if(c&&!c.stopped)c.audio.muted=useAvatarAudio},
   })
   // Video is an explicit caller choice, not a hidden third-party opt-in.
+  const [engineActive,setEngineActive]=useState<'classic'|'natural'>('classic')
   const [voiceRegion,setVoiceRegion]=useState<SpanishAccent>('es-ES')
   const [naturalStatus,setNaturalStatus]=useState<{
     enabled:boolean;voices:Record<string,Record<string,boolean>>;billedPerActiveMinuteUSD:number
@@ -148,18 +149,18 @@ export function useCall(deps:CallDeps){
     const c=r.current
     r.current=null
     if(c){
+    if(c.mode==='natural')emit(c,{type:'session.close',event_id:'lingora_hangup'})
     c.stopped=true;c.sequence++;c.turn?.abort()
     if(c.turnStarts.length){
       const intervals=c.turnStarts.map((at,i)=>c.voiceStarts[i]?Math.round(c.voiceStarts[i]-at):null)
       const observed=intervals.filter((n):n is number=>n!==null&&n>=0)
       const median=observed.length?[...observed].sort((a,b)=>a-b)[Math.floor(observed.length/2)]:null
-      setReport('LINGORA · CALL WebRTC · '+c.turnStarts.length+' turnos, '+observed.length+' con inicio de salida de voz.\n'+
+      setReport('LINGORA · '+(c.mode==='natural'?'GPT-Live conversación continua':'CALL clásico por turnos')+' · '+c.turnStarts.length+' delegaciones, '+observed.length+' con inicio de salida de voz.\n'+
         'Mediana desde petición del Tutor hasta evento de voz: '+(median??'sin medición')+' ms.\n'+
         'La métrica no es latencia física de altavoz ni valida pronunciación.\n'+
         'Interrupciones detectadas: '+c.interruptions+'.')
     }
     if(c.liveTimer)clearTimeout(c.liveTimer)
-    if(c.mode==='natural')emit(c,{type:'session.close',event_id:'lingora_hangup'})
     if(c.reconnectTimeout)clearTimeout(c.reconnectTimeout)
     void c.lock?.release().catch(()=>{})
     c.channel.onmessage=null;c.channel.onopen=null;c.channel.onclose=null
@@ -175,13 +176,13 @@ export function useCall(deps:CallDeps){
     c.clip=[];c.pre=[];c.currentWav=null;c.speechQueue=[]
     }
     // Clear the error screen even if getUserMedia failed before CallRuntime existed.
-    setVideoWanted(false);setRemoteReady(false);setError(null);setListen('off');setPartial('');setSpeakerLevel(0);setLevel(-100);setSpeaking(false);setMuted(false);setPhase('idle')
+    setEngineActive('classic');setVideoWanted(false);setRemoteReady(false);setError(null);setListen('off');setPartial('');setSpeakerLevel(0);setLevel(-100);setSpeaking(false);setMuted(false);setPhase('idle')
   },[avatar.stop])
 
   const start=useCallback(async(video=false,region:SpanishAccent='es-ES',engine:'classic'|'natural'='classic',accessCode?:string)=>{
     if(r.current||opening.current)return
     opening.current=true
-    setVideoWanted(video);setRemoteReady(false);setVoiceRegion(region)
+    setVideoWanted(video);setRemoteReady(false);setVoiceRegion(region);setEngineActive(engine)
     const generation=++startGeneration.current
     const cancelled=()=>generation!==startGeneration.current
     setError(null);setReport(null);setPhase('connecting')
@@ -244,7 +245,13 @@ export function useCall(deps:CallDeps){
             const value=Math.sqrt(sq/buf.length)
             if(c.mode==='natural'){
               // Real output-track energy, not transcript arrival, owns the voice activity UI.
-              if(value>0.016){c.liveSilentTicks=0;if(!c.speaking){c.speaking=true;setSpeaking(true)}}
+              if(value>0.016){
+                c.liveSilentTicks=0
+                if(!c.speaking){
+                  c.speaking=true;setSpeaking(true)
+                  if(c.turnStarts.length>c.voiceStarts.length)c.voiceStarts.push(performance.now())
+                }
+              }
               else if(++c.liveSilentTicks>5&&c.speaking){c.speaking=false;setSpeaking(false)}
             }
             setSpeakerLevel((c.mode==='natural'||c.speaking)?Math.min(1,value*11):0)
@@ -299,7 +306,12 @@ export function useCall(deps:CallDeps){
               setListen('listening');break
             case 'session.input_transcript.delta':
               c.liveText.append(event)
-              avatar.clearOnInterrupt() // barge-in must clear queued avatar frames as Live listens
+              // Clear pending facial frames ONCE on a real barge-in, never on every
+              // transcript fragment (which made the avatar stutter frame-by-frame).
+              if(c.speaking&&!c.interruptedThisTurn){
+                c.interruptedThisTurn=true;c.interruptions++
+                avatar.clearOnInterrupt()
+              }
               if(typeof event.delta==='string')setPartial(t=>(t+event.delta).slice(-350))
               setListen('hearing')
               // New audio after a delegation supersedes outdated backend work.
@@ -311,6 +323,7 @@ export function useCall(deps:CallDeps){
               break
             case 'session.output_transcript.delta':
               if(typeof event.delta==='string')c.heard+=event.delta
+              c.interruptedThisTurn=false
               setListen('listening');break
             case 'session.delegation.created':{
               if(event.delegation?.target!=='client'||typeof event.delegation.id!=='string'||
@@ -514,5 +527,5 @@ export function useCall(deps:CallDeps){
   useEffect(()=>()=>hangUp(),[hangUp])
   const dismissReport=useCallback(()=>setReport(null),[])
   return {phase,active:phase!=='idle'&&phase!=='error',listen,partial,level,error,muted,report,dismissReport,
-    start,hangUp,toggleMute,turnClosed:()=>{},speakerLevel,speaking,avatar,videoWanted,remoteReady,voiceRegion,naturalStatus}
+    start,hangUp,toggleMute,turnClosed:()=>{},speakerLevel,speaking,avatar,videoWanted,remoteReady,voiceRegion,naturalStatus,engineActive}
 }

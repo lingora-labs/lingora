@@ -1,7 +1,7 @@
 // LINGORA · SEEK transition candidate — GPT-Live is an AUDIO surface, not a second Tutor.
 // All teaching, factual answers, evaluation, state and artifacts remain in /api/chat (GPT-6.1).
 export const NATURAL_CALL_MODEL = 'gpt-live-1.1' as const
-export const NATURAL_CALL_CLIENT_CAP_MS = 55_000
+export const NATURAL_CALL_CLIENT_CAP_MS = 250_000
 export type LiveRegion = 'es-ES'|'es-MX'
 export type MentorId = 'sarah'|'nick'|'alex'
 export function liveRegion(v:unknown):LiveRegion{return v==='es-MX'?'es-MX':'es-ES'}
