@@ -104,7 +104,9 @@ export function useCall(deps:CallDeps){
   const startGeneration=useRef(0)
   const opening=useRef(false)
   const startAbort=useRef<AbortController|null>(null)
+  const avatarAccessCode=useRef<string|undefined>(undefined)
   const avatar=useSimliAvatar({
+    getAccessCode:()=>avatarAccessCode.current,
     getTrack:()=>r.current?.remoteAudioTrack??null,
     getMentor:()=>d.current.mentor(),
     callActive:()=>Boolean(r.current&&!r.current.stopped),
@@ -147,6 +149,7 @@ export function useCall(deps:CallDeps){
     startAbort.current?.abort()
     startAbort.current=null
     avatar.stop()
+    avatarAccessCode.current=undefined
     const c=r.current
     r.current=null
     if(c){
@@ -184,6 +187,7 @@ export function useCall(deps:CallDeps){
   const start=useCallback(async(video=false,region:SpanishAccent='es-ES',engine:'classic'|'natural'='classic',accessCode?:string)=>{
     if(r.current||opening.current)return
     opening.current=true
+    avatarAccessCode.current=engine==='natural'?accessCode:undefined
     setVideoWanted(video);setRemoteReady(false);setVoiceRegion(region);setEngineActive(engine)
     const generation=++startGeneration.current
     const cancelled=()=>generation!==startGeneration.current

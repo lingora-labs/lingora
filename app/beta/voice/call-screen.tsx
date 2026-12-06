@@ -104,10 +104,10 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
           justifyContent:'space-between',gap:8,alignItems:'center',pointerEvents:'none'}}>
           <span style={{padding:'6px 10px',borderRadius:20,background:'rgba(3,11,22,.78)',
             fontSize:11,color:'#d7ebed'}}>
-            {isAlex?'Alex · identidad no binaria':mentorName+' · avatar de catálogo'}
+            {isAlex?'Alex · identidad no binaria':mentorName.toLowerCase()==='sarah'?'Sarah · LINGORA':mentorName+' · avatar de catálogo'}
           </span>
           <span style={{padding:'6px 10px',borderRadius:20,background:'rgba(3,11,22,.78)',
-            fontSize:10,color:'#8be3d1'}}>{isVideoLive?(avatar?.audioRoute==='avatar'?'Motor 3D local · personaje provisional':'Vídeo Simli · voz WebRTC directa'):'Vídeo de prueba'}</span>
+            fontSize:10,color:'#8be3d1'}}>{isVideoLive?(avatar?.audioRoute==='avatar'?'Vídeo generativo · voz sincronizada':'Vídeo Simli · voz WebRTC directa'):'Vídeo de prueba'}</span>
         </div>}
       </section>
       <audio ref={avatarAudioRef} muted autoPlay playsInline aria-hidden style={{display:'none'}}/>
@@ -137,7 +137,7 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
             if(avatar.status==='live')avatar.stop()
             else void avatar.start(videoRef.current,avatarAudioRef.current)
           }}
-          title={avatar.status==='live'?t('Detener el avatar'):t('Autorizar el envío de la voz generada por el Tutor a Simli, nunca la del alumno')}
+          title={avatar.status==='live'?t('Detener el avatar'):t('Autorizar el envío de la voz generada por el Tutor al motor audiovisual, nunca la del alumno')}
           style={{height:44,minWidth:98,padding:'0 12px',borderRadius:25,border:'1px solid #00c9a7',
             background:isVideoLive?'rgba(0,201,167,.16)':'transparent',color:'#72e0cb',
             fontSize:12,fontWeight:700,cursor:'pointer',opacity:phase!=='live'||!remoteReady?0.55:1}}>

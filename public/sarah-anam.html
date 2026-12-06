@@ -1,0 +1,38 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,video{margin:0;width:100%;height:100%;overflow:hidden;background:#10263a}video{object-fit:cover;object-position:center}</style></head><body><video id="sarah" autoplay playsinline muted></video><script>
+let client,ctx,source,processor,gain,stopped=false;
+const video=document.getElementById('sarah');
+function signalError(){if(!stopped)parent.postMessage({type:'avatar-error'},location.origin)}
+window.stopSarah=()=>{stopped=true;processor?.disconnect();source?.disconnect();gain?.disconnect();void ctx?.close().catch(()=>{});video.muted=true;void client?.stopStreaming().catch(()=>{});video.srcObject=null}
+window.startSarah=async(token,trackStream)=>{
+ const sdk=await import('https://esm.sh/@anam-ai/js-sdk@4.7.0');
+ if(stopped)throw Error('closed');
+ client=sdk.createClient(token,{disableInputAudio:true});
+ let timer;
+ const ready=new Promise((resolve,reject)=>{timer=setTimeout(()=>reject(Error('ready timeout')),20000);client.addListener('SESSION_READY',resolve);client.addListener('CONNECTION_CLOSED',()=>{reject(Error('closed'));signalError()})});
+ try{await Promise.all([client.streamToVideoElement('sarah'),ready])}finally{clearTimeout(timer)}
+ if(stopped)throw Error('closed');
+ ctx=new AudioContext({sampleRate:24000});await ctx.resume();
+ if(ctx.state!=='running'||stopped)throw Error('audio context');
+ const stream=client.createAgentAudioInputStream({encoding:'pcm_s16le',sampleRate:ctx.sampleRate,channels:1});
+ source=ctx.createMediaStreamSource(trackStream);
+ processor=ctx.createScriptProcessor(1024,1,1);
+ gain=ctx.createGain();gain.gain.value=0;
+ let active=false,quiet=0,pre=[];
+ processor.onaudioprocess=e=>{
+   if(stopped)return;
+   const samples=e.inputBuffer.getChannelData(0);
+   let energy=0;const bytes=new Uint8Array(samples.length*2);const dv=new DataView(bytes.buffer);
+   for(let i=0;i<samples.length;i++){let v=Math.max(-1,Math.min(1,samples[i]));energy+=v*v;dv.setInt16(i*2,Math.round(v*(v<0?32768:32767)),true)}
+   const audible=Math.sqrt(energy/samples.length)>0.003;
+   try{
+    if(audible){if(!active){for(const p of pre)stream.sendAudioChunk(p);pre=[];active=true}quiet=0;stream.sendAudioChunk(bytes)}
+    else if(active){stream.sendAudioChunk(bytes);quiet+=samples.length/ctx.sampleRate;if(quiet>=0.35){stream.endSequence();active=false;quiet=0}}
+    else{pre.push(bytes);if(pre.length>3)pre.shift()}
+   }catch{signalError()}
+ };
+ source.connect(processor);processor.connect(gain);gain.connect(ctx.destination);
+ video.muted=false;await video.play();
+ if(!video.srcObject||!video.srcObject.getAudioTracks().some(t=>t.readyState==='live'))throw Error('no synchronized audio');
+};
+addEventListener('pagehide',window.stopSarah);
+</script></body></html>

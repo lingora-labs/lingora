@@ -4,7 +4,7 @@
 import {useCallback,useEffect,useRef,useState} from 'react'
 type AvatarStatus='off'|'starting'|'live'|'error'
 type AvatarClient={start():Promise<void>;stop():Promise<void>;listenToMediastreamTrack(t:MediaStreamTrack):void;ClearBuffer():void;on(event:string,cb:(value?:unknown)=>void):void}
-interface Deps{getTrack:()=>MediaStreamTrack|null;getMentor:()=>string;callActive:()=>boolean;routeAudio:(useSimli:boolean)=>void}
+interface Deps{getAccessCode:()=>string|undefined;getTrack:()=>MediaStreamTrack|null;getMentor:()=>string;callActive:()=>boolean;routeAudio:(useSimli:boolean)=>void}
 const LIMIT_MS=245_000
 export function useSimliAvatar(deps:Deps){
   const latest=useRef(deps);latest.current=deps
@@ -40,36 +40,46 @@ export function useSimliAvatar(deps:Deps){
     // The user explicitly clicks to authorize sending ONLY the generated Tutor speech to Simli.
     try{
       if(mentor.toLowerCase()==='sarah'){
+        const tokenResponse=await fetch('/api/call/anam',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({accessCode:latest.current.getAccessCode(),consent:true}),cache:'no-store'})
+        if(!tokenResponse.ok)throw new Error('Sarah audiovisual no disponible. La voz del Tutor continúa.')
+        const {sessionToken}=await tokenResponse.json() as {sessionToken?:string}
+        if(!sessionToken||attempt.current!==id||!latest.current.callActive())return
         const host=video.parentElement?.querySelector<HTMLDivElement>('[data-local-avatar]')
-        if(!host)throw new Error('No se encontró el escenario 3D.')
+        if(!host)throw new Error('No se encontró el escenario audiovisual.')
         const frame=document.createElement('iframe')
-        frame.src='/avatar-lab.html'
-        frame.allow='autoplay'
-        frame.title='Motor facial 3D · personaje provisional'
+        frame.src='/sarah-anam.html';frame.allow="autoplay; microphone 'none'";frame.title='Sarah · vídeo generativo'
         frame.style.cssText='width:100%;height:100%;border:0;display:block'
-        host.appendChild(frame)
         let disposed=false
-        let listener:(e:MessageEvent)=>void=()=>{}
+        let rejectPending:(reason:Error)=>void=()=>{}
         let timer:ReturnType<typeof setTimeout>|undefined
-        local.current={dispose:()=>{disposed=true;clearTimeout(timer);window.removeEventListener('message',listener);frame.remove()}}
+        const fail=()=>{
+          if(disposed||attempt.current!==id)return
+          latest.current.routeAudio(false);setAudioRoute('original');setStatus('error')
+          setMessage('El vídeo de Sarah se interrumpió. La voz del Tutor continúa.')
+          local.current?.dispose();local.current=null
+        }
+        const listener=(e:MessageEvent)=>{
+          if(e.origin!==location.origin||e.source!==frame.contentWindow)return
+          if(e.data?.type==='avatar-error')fail()
+        }
+        local.current={dispose:()=>{disposed=true;clearTimeout(timer);window.removeEventListener('message',listener);rejectPending(new Error('Sesión cerrada'));try{(frame.contentWindow as (Window & {stopSarah?:()=>void})|null)?.stopSarah?.()}catch{}frame.remove()}}
+        window.addEventListener('message',listener)
         await new Promise<void>((resolve,reject)=>{
-          timer=setTimeout(()=>reject(new Error('El motor 3D no respondió.')),25000)
-          listener=(e:MessageEvent)=>{
-            if(e.origin!==location.origin||e.source!==frame.contentWindow)return
-            if(e.data?.type==='avatar-ready') {
-              // Same-origin direct stream handoff; no student audio leaves the browser.
-              const target=frame.contentWindow as (Window & {attachTutorAudio?:(s:MediaStream)=>Promise<void>})|null
-              if(!target?.attachTutorAudio){reject(new Error('Motor 3D incompleto.'));return}
-              latest.current.routeAudio(true)
-              target.attachTutorAudio(new MediaStream([track])).then(resolve,reject)
-            }
-            if(e.data?.type==='avatar-error')reject(new Error('No se pudo iniciar el motor 3D.'))
+          rejectPending=reject
+          timer=setTimeout(()=>reject(new Error('El vídeo de Sarah no respondió.')),30000)
+          frame.onload=()=>{
+            if(disposed)return
+            const target=frame.contentWindow as (Window & {startSarah?:(token:string,stream:MediaStream)=>Promise<void>})|null
+            if(!target?.startSarah){reject(new Error('Motor audiovisual no cargado.'));return}
+            target.startSarah(sessionToken,new MediaStream([track])).then(resolve,reject)
           }
-          window.addEventListener('message',listener)
+          host.appendChild(frame)
         })
-        clearTimeout(timer);window.removeEventListener('message',listener)
+        clearTimeout(timer)
         if(disposed||attempt.current!==id||!latest.current.callActive())return
-        setAudioRoute('avatar');setStatus('live');setMessage('Motor 3D local · personaje provisional · sincronía pendiente de validar.')
+        latest.current.routeAudio(true)
+        setAudioRoute('avatar');setStatus('live');setMessage(null)
+        expiry.current=setTimeout(()=>{if(attempt.current===id){local.current?.dispose();local.current=null;latest.current.routeAudio(false);setAudioRoute('original');setStatus('off');setMessage('Sesión de vídeo terminada. La voz continúa.')}},LIMIT_MS)
         return
       }
       const res=await fetch('/api/call/avatar',{method:'POST',headers:{'Content-Type':'application/json'},
