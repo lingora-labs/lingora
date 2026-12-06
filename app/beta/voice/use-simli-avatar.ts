@@ -1,6 +1,6 @@
 'use client'
-// LINGORA 7.7 — optional, video-only SIMLI free-trial overlay.
-// The existing OpenAI CALL audio stays the ONLY audible output. This hook is never a Tutor.
+// Optional renderers consume only the Tutor output. Anam returns synchronized
+// audio/video; the original WebRTC audio remains available as the fallback.
 import {useCallback,useEffect,useRef,useState} from 'react'
 type AvatarStatus='off'|'starting'|'live'|'error'
 type AvatarClient={start():Promise<void>;stop():Promise<void>;listenToMediastreamTrack(t:MediaStreamTrack):void;ClearBuffer():void;on(event:string,cb:(value?:unknown)=>void):void}
@@ -9,7 +9,7 @@ const LIMIT_MS=245_000
 export function useSimliAvatar(deps:Deps){
   const latest=useRef(deps);latest.current=deps
   const client=useRef<AvatarClient|null>(null)
-  const local=useRef<{dispose:()=>void}|null>(null)
+  const local=useRef<{dispose:()=>void;interrupt:()=>boolean}|null>(null)
   const attempt=useRef(0)
   const expiry=useRef<ReturnType<typeof setTimeout>|null>(null)
   const [status,setStatus]=useState<AvatarStatus>('off')
@@ -42,7 +42,8 @@ export function useSimliAvatar(deps:Deps){
       if(mentor.toLowerCase()==='sarah'){
         const tokenResponse=await fetch('/api/call/anam',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({accessCode:latest.current.getAccessCode(),consent:true}),cache:'no-store'})
         if(!tokenResponse.ok)throw new Error('Sarah audiovisual no disponible. La voz del Tutor continúa.')
-        const {sessionToken}=await tokenResponse.json() as {sessionToken?:string}
+        const {sessionToken,maxSeconds}=await tokenResponse.json() as {sessionToken?:string;maxSeconds?:number}
+        const expiresAt=Date.now()+Math.min(170,maxSeconds??170)*1000
         if(!sessionToken||attempt.current!==id||!latest.current.callActive())return
         const host=video.parentElement?.querySelector<HTMLDivElement>('[data-local-avatar]')
         if(!host)throw new Error('No se encontró el escenario audiovisual.')
@@ -54,15 +55,16 @@ export function useSimliAvatar(deps:Deps){
         let timer:ReturnType<typeof setTimeout>|undefined
         const fail=()=>{
           if(disposed||attempt.current!==id)return
+          local.current?.dispose();local.current=null
+          clearExpiry()
           latest.current.routeAudio(false);setAudioRoute('original');setStatus('error')
           setMessage('El vídeo de Sarah se interrumpió. La voz del Tutor continúa.')
-          local.current?.dispose();local.current=null
         }
         const listener=(e:MessageEvent)=>{
           if(e.origin!==location.origin||e.source!==frame.contentWindow)return
           if(e.data?.type==='avatar-error')fail()
         }
-        local.current={dispose:()=>{disposed=true;clearTimeout(timer);window.removeEventListener('message',listener);rejectPending(new Error('Sesión cerrada'));try{(frame.contentWindow as (Window & {stopSarah?:()=>void})|null)?.stopSarah?.()}catch{}frame.remove()}}
+        local.current={interrupt:()=>{try{return (frame.contentWindow as (Window & {interruptSarah?:()=>boolean})|null)?.interruptSarah?.()??false}catch{return false}},dispose:()=>{disposed=true;clearTimeout(timer);window.removeEventListener('message',listener);rejectPending(new Error('Sesión cerrada'));try{(frame.contentWindow as (Window & {stopSarah?:()=>void})|null)?.stopSarah?.()}catch{}frame.remove()}}
         window.addEventListener('message',listener)
         await new Promise<void>((resolve,reject)=>{
           rejectPending=reject
@@ -77,9 +79,12 @@ export function useSimliAvatar(deps:Deps){
         })
         clearTimeout(timer)
         if(disposed||attempt.current!==id||!latest.current.callActive())return
+        // startSarah resolves only at an idle source boundary, with Anam muted.
+        // Switch both outputs in one task, before a new Tutor turn is forwarded.
         latest.current.routeAudio(true)
+        try{(frame.contentWindow as (Window & {activateSarah?:()=>void})|null)?.activateSarah?.()}catch{throw new Error('No se pudo activar la salida audiovisual.')}
         setAudioRoute('avatar');setStatus('live');setMessage(null)
-        expiry.current=setTimeout(()=>{if(attempt.current===id){local.current?.dispose();local.current=null;latest.current.routeAudio(false);setAudioRoute('original');setStatus('off');setMessage('Sesión de vídeo terminada. La voz continúa.')}},LIMIT_MS)
+        expiry.current=setTimeout(()=>{if(attempt.current===id){local.current?.dispose();local.current=null;latest.current.routeAudio(false);setAudioRoute('original');setStatus('off');setMessage('Sesión de vídeo terminada. La voz continúa.')}},Math.max(0,expiresAt-Date.now()))
         return
       }
       const res=await fetch('/api/call/avatar',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -168,6 +173,7 @@ export function useSimliAvatar(deps:Deps){
   },[status])
   const clearOnInterrupt=useCallback(()=>{
     // Preserve the call; clear stale generated video/audio on student interruption.
+    if(local.current)return local.current.interrupt()
     const active=client.current
     if(!active)return false
     try{active.ClearBuffer();return true}catch{return false}
@@ -175,3 +181,4 @@ export function useSimliAvatar(deps:Deps){
   useEffect(()=>()=>{attempt.current++;local.current?.dispose();local.current=null;clearExpiry();latest.current.routeAudio(false);const c=client.current;client.current=null;if(c)void c.stop().catch(()=>{})},[])
   return {status,message,start,stop,clearOnInterrupt,audioRoute}
 }
+

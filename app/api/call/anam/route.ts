@@ -18,10 +18,11 @@ export async function POST(req:NextRequest){
   if(hits.has(ip))return NextResponse.json({error:'rate_limited'},{status:429,headers})
   hits.set(ip,now)
   try{
-    const response=await fetch('https://api.anam.ai/v1/auth/session-token',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({personaConfig:{avatarId,enableAudioPassthrough:true,maxSessionLengthSeconds:255}}),signal:AbortSignal.timeout(10000)})
+    const response=await fetch('https://api.anam.ai/v1/auth/session-token',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},body:JSON.stringify({maxSessions:1,personaConfig:{avatarId,avatarModel:"cara-4",enableAudioPassthrough:true,maxSessionLengthSeconds:180}}),signal:AbortSignal.timeout(10000)})
     if(!response.ok)return NextResponse.json({error:'avatar_unavailable'},{status:503,headers})
     const data=await response.json() as {sessionToken?:unknown}
     if(typeof data.sessionToken!=='string'||!data.sessionToken)return NextResponse.json({error:'avatar_unavailable'},{status:502,headers})
-    return NextResponse.json({sessionToken:data.sessionToken},{headers})
+    return NextResponse.json({sessionToken:data.sessionToken,maxSeconds:170},{headers})
   }catch{return NextResponse.json({error:'avatar_unavailable'},{status:503,headers})}
 }
+

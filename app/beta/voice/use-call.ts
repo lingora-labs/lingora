@@ -110,7 +110,7 @@ export function useCall(deps:CallDeps){
     getTrack:()=>r.current?.remoteAudioTrack??null,
     getMentor:()=>d.current.mentor(),
     callActive:()=>Boolean(r.current&&!r.current.stopped),
-    // One audible track at a time: Simli output only once it actually begins speaking.
+    // Anam owns the synchronized output only after its idle-boundary handover.
     routeAudio:(useAvatarAudio:boolean)=>{const c=r.current;if(c&&!c.stopped)c.audio.muted=useAvatarAudio},
   })
   // Video is an explicit caller choice, not a hidden third-party opt-in.
@@ -533,3 +533,4 @@ export function useCall(deps:CallDeps){
   return {phase,active:phase!=='idle'&&phase!=='error',listen,partial,level,error,muted,report,dismissReport,
     start,hangUp,toggleMute,turnClosed:()=>{},speakerLevel,speaking,avatar,videoWanted,remoteReady,voiceRegion,naturalStatus,engineActive}
 }
+

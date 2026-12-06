@@ -1,38 +1,83 @@
-<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,video{margin:0;width:100%;height:100%;overflow:hidden;background:#10263a}video{object-fit:cover;object-position:center}</style></head><body><video id="sarah" autoplay playsinline muted></video><script>
-let client,ctx,source,processor,gain,stopped=false;
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body,video{margin:0;width:100%;height:100%;overflow:hidden;background:#10263a}video{object-fit:cover;object-position:center}</style>
+</head><body><video id="sarah" autoplay playsinline muted></video><script>
+// Receives only the remote Tutor track. The SDK must never capture a microphone.
+let client,ctx,source,processor,gain,sender,stopped=false,enabled=false;
+let active=false,quiet=0,interrupted=false,resolveIdle,pre=[];
 const video=document.getElementById('sarah');
+video.volume=0;
 function signalError(){if(!stopped)parent.postMessage({type:'avatar-error'},location.origin)}
-window.stopSarah=()=>{stopped=true;processor?.disconnect();source?.disconnect();gain?.disconnect();void ctx?.close().catch(()=>{});video.muted=true;void client?.stopStreaming().catch(()=>{});video.srcObject=null}
+window.stopSarah=()=>{
+  stopped=true;enabled=false;video.muted=true;video.volume=0;
+  processor?.disconnect();source?.disconnect();gain?.disconnect();
+  if(processor)processor.onaudioprocess=null;
+  void ctx?.close().catch(()=>{});void client?.stopStreaming().catch(()=>{});
+  video.srcObject=null;
+};
+window.activateSarah=()=>{if(stopped)throw Error('closed');enabled=true;video.muted=false;video.volume=1};
+window.interruptSarah=()=>{
+  if(stopped||!sender)return false;
+  try{
+    if(active)sender.endSequence();
+    client.interruptPersona();
+    active=false;interrupted=true;quiet=0;pre=[];
+    return true;
+  }catch{signalError();return false}
+};
 window.startSarah=async(token,trackStream)=>{
- const sdk=await import('https://esm.sh/@anam-ai/js-sdk@4.7.0');
- if(stopped)throw Error('closed');
- client=sdk.createClient(token,{disableInputAudio:true});
- let timer;
- const ready=new Promise((resolve,reject)=>{timer=setTimeout(()=>reject(Error('ready timeout')),20000);client.addListener('SESSION_READY',resolve);client.addListener('CONNECTION_CLOSED',()=>{reject(Error('closed'));signalError()})});
- try{await Promise.all([client.streamToVideoElement('sarah'),ready])}finally{clearTimeout(timer)}
- if(stopped)throw Error('closed');
- ctx=new AudioContext({sampleRate:24000});await ctx.resume();
- if(ctx.state!=='running'||stopped)throw Error('audio context');
- const stream=client.createAgentAudioInputStream({encoding:'pcm_s16le',sampleRate:ctx.sampleRate,channels:1});
- source=ctx.createMediaStreamSource(trackStream);
- processor=ctx.createScriptProcessor(1024,1,1);
- gain=ctx.createGain();gain.gain.value=0;
- let active=false,quiet=0,pre=[];
- processor.onaudioprocess=e=>{
-   if(stopped)return;
-   const samples=e.inputBuffer.getChannelData(0);
-   let energy=0;const bytes=new Uint8Array(samples.length*2);const dv=new DataView(bytes.buffer);
-   for(let i=0;i<samples.length;i++){let v=Math.max(-1,Math.min(1,samples[i]));energy+=v*v;dv.setInt16(i*2,Math.round(v*(v<0?32768:32767)),true)}
-   const audible=Math.sqrt(energy/samples.length)>0.003;
-   try{
-    if(audible){if(!active){for(const p of pre)stream.sendAudioChunk(p);pre=[];active=true}quiet=0;stream.sendAudioChunk(bytes)}
-    else if(active){stream.sendAudioChunk(bytes);quiet+=samples.length/ctx.sampleRate;if(quiet>=0.35){stream.endSequence();active=false;quiet=0}}
-    else{pre.push(bytes);if(pre.length>3)pre.shift()}
-   }catch{signalError()}
- };
- source.connect(processor);processor.connect(gain);gain.connect(ctx.destination);
- video.muted=false;await video.play();
- if(!video.srcObject||!video.srcObject.getAudioTracks().some(t=>t.readyState==='live'))throw Error('no synchronized audio');
+  if(trackStream.getAudioTracks().length!==1)throw Error('one Tutor track required');
+  const sdk=await import('https://esm.sh/@anam-ai/js-sdk@4.7.0');
+  if(stopped)throw Error('closed');
+  client=sdk.createClient(token,{disableInputAudio:true});
+  let timer;
+  const ready=new Promise((resolve,reject)=>{
+    timer=setTimeout(()=>reject(Error('ready timeout')),20000);
+    client.addListener('SESSION_READY',resolve);
+    client.addListener('CONNECTION_CLOSED',()=>{reject(Error('closed'));signalError()});
+  });
+  try{await Promise.all([client.streamToVideoElement('sarah'),ready])}finally{clearTimeout(timer)}
+  if(stopped)throw Error('closed');
+  await video.play();
+  if(!video.srcObject||!video.srcObject.getAudioTracks().some(t=>t.readyState==='live'))throw Error('no synchronized audio');
+  ctx=new AudioContext({sampleRate:24000});await ctx.resume();
+  if(ctx.state!=='running'||stopped)throw Error('audio context');
+  sender=client.createAgentAudioInputStream({encoding:'pcm_s16le',sampleRate:ctx.sampleRate,channels:1});
+  source=ctx.createMediaStreamSource(trackStream);
+  processor=ctx.createScriptProcessor(1024,1,1);
+  gain=ctx.createGain();gain.gain.value=0;
+  const idle=new Promise(resolve=>{resolveIdle=resolve});
+  processor.onaudioprocess=e=>{
+    if(stopped)return;
+    const samples=e.inputBuffer.getChannelData(0);
+    let energy=0;
+    const bytes=new Uint8Array(samples.length*2),dv=new DataView(bytes.buffer);
+    for(let i=0;i<samples.length;i++){
+      const v=Math.max(-1,Math.min(1,samples[i]));energy+=v*v;
+      dv.setInt16(i*2,Math.round(v*(v<0?32768:32767)),true);
+    }
+    const audible=Math.sqrt(energy/samples.length)>0.003;
+    quiet=audible?0:quiet+samples.length/ctx.sampleRate;
+    // Start only between responses, with Anam still muted until the parent switches.
+    if(!enabled){if(quiet>=1&&resolveIdle){resolveIdle();resolveIdle=null}return}
+    // Discard the cancelled tail until the remote source also stops.
+    if(interrupted){if(quiet>=0.4)interrupted=false;return}
+    try{
+      if(!active){
+        if(!audible){pre.push(bytes);if(pre.length>6)pre.shift();return}
+        for(const chunk of pre)sender.sendAudioChunk(chunk);
+        pre=[];active=true;
+      }
+      // Keep unvoiced phonemes and pauses; finish once after a sustained silence.
+      sender.sendAudioChunk(bytes);
+      if(quiet>=1){sender.endSequence();active=false}
+    }catch{signalError()}
+  };
+  source.connect(processor);processor.connect(gain);gain.connect(ctx.destination);
+  let idleTimer;
+  try{await Promise.race([idle,new Promise((_,reject)=>{idleTimer=setTimeout(()=>reject(Error('no idle handover')),15000)})])}
+  finally{clearTimeout(idleTimer)}
+  if(stopped)throw Error('closed');
 };
 addEventListener('pagehide',window.stopSarah);
 </script></body></html>
