@@ -67,7 +67,7 @@ assert.match(screen,/showCaptions&&/,'transcript stays hidden by default during 
 assert.match(screen,/El historial se conserva en el chat/)
 assert.match(hook,/instance.on\('speaking'/,'Simli event is video-only status')
 assert.doesNotMatch(hook,/audio.play\(\).then\(/,'no audio handoff during a word')
-assert.doesNotMatch(hook,/routeAudio\(true\)/,'source audio stays continuous; Simli is visual-only')
+assert.match(hook,/attachTutorAudio/,'local 3D engine consumes the Tutor output')
 assert.match(hook,/routeAudio\(false\)/,'only WebRTC source may be audible')
 assert.match(hook,/audioRoute/)
 assert.match(call,/c.audio.muted=useAvatarAudio/,'one audible audio output at a time')

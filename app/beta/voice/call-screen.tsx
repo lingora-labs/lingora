@@ -81,6 +81,7 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
         <video ref={videoRef} muted autoPlay playsInline data-testid="call-simli-video"
           style={{display:'block',width:'100%',height:'100%',objectFit:'cover',objectPosition:'center 20%',
             opacity:isVideoLive?1:0,transition:'opacity .25s ease'}}/>
+        <div data-local-avatar style={{position:'absolute',inset:0,display:mentorName.toLowerCase()==='sarah'&&isVideoLive?'block':'none'}}/>
         {!isVideoLive&&<div style={{position:'absolute',inset:0,display:'flex',flexDirection:'column',
           justifyContent:'center',alignItems:'center',gap:14,padding:18,textAlign:'center'}}>
           {showVideo?<>
@@ -106,7 +107,7 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
             {isAlex?'Alex · identidad no binaria':mentorName+' · avatar de catálogo'}
           </span>
           <span style={{padding:'6px 10px',borderRadius:20,background:'rgba(3,11,22,.78)',
-            fontSize:10,color:'#8be3d1'}}>{isVideoLive?(avatar?.audioRoute==='avatar'?'Imagen y voz desde Simli':'Vídeo Simli · voz WebRTC directa'):'Vídeo de prueba'}</span>
+            fontSize:10,color:'#8be3d1'}}>{isVideoLive?(avatar?.audioRoute==='avatar'?'Motor 3D local · personaje provisional':'Vídeo Simli · voz WebRTC directa'):'Vídeo de prueba'}</span>
         </div>}
       </section>
       <audio ref={avatarAudioRef} muted autoPlay playsInline aria-hidden style={{display:'none'}}/>

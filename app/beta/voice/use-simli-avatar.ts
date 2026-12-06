@@ -9,6 +9,7 @@ const LIMIT_MS=245_000
 export function useSimliAvatar(deps:Deps){
   const latest=useRef(deps);latest.current=deps
   const client=useRef<AvatarClient|null>(null)
+  const local=useRef<{dispose:()=>void}|null>(null)
   const attempt=useRef(0)
   const expiry=useRef<ReturnType<typeof setTimeout>|null>(null)
   const [status,setStatus]=useState<AvatarStatus>('off')
@@ -17,6 +18,7 @@ export function useSimliAvatar(deps:Deps){
   const clearExpiry=()=>{if(expiry.current){clearTimeout(expiry.current);expiry.current=null}}
   const stop=useCallback(()=>{
     attempt.current++
+    local.current?.dispose();local.current=null
     clearExpiry()
     // Restore LINGORA audio FIRST. Closing Simli must never silence the canonical call.
     latest.current.routeAudio(false)
@@ -37,6 +39,39 @@ export function useSimliAvatar(deps:Deps){
     setStatus('starting');setMessage('Conectando vídeo de prueba de '+mentor+'…')
     // The user explicitly clicks to authorize sending ONLY the generated Tutor speech to Simli.
     try{
+      if(mentor.toLowerCase()==='sarah'){
+        const host=video.parentElement?.querySelector<HTMLDivElement>('[data-local-avatar]')
+        if(!host)throw new Error('No se encontró el escenario 3D.')
+        const frame=document.createElement('iframe')
+        frame.src='/avatar-lab.html'
+        frame.allow='autoplay'
+        frame.title='Motor facial 3D · personaje provisional'
+        frame.style.cssText='width:100%;height:100%;border:0;display:block'
+        host.appendChild(frame)
+        let disposed=false
+        let listener:(e:MessageEvent)=>void=()=>{}
+        let timer:ReturnType<typeof setTimeout>|undefined
+        local.current={dispose:()=>{disposed=true;clearTimeout(timer);window.removeEventListener('message',listener);frame.remove()}}
+        await new Promise<void>((resolve,reject)=>{
+          timer=setTimeout(()=>reject(new Error('El motor 3D no respondió.')),25000)
+          listener=(e:MessageEvent)=>{
+            if(e.origin!==location.origin||e.source!==frame.contentWindow)return
+            if(e.data?.type==='avatar-ready') {
+              // Same-origin direct stream handoff; no student audio leaves the browser.
+              const target=frame.contentWindow as (Window & {attachTutorAudio?:(s:MediaStream)=>Promise<void>})|null
+              if(!target?.attachTutorAudio){reject(new Error('Motor 3D incompleto.'));return}
+              latest.current.routeAudio(true)
+              target.attachTutorAudio(new MediaStream([track])).then(resolve,reject)
+            }
+            if(e.data?.type==='avatar-error')reject(new Error('No se pudo iniciar el motor 3D.'))
+          }
+          window.addEventListener('message',listener)
+        })
+        clearTimeout(timer);window.removeEventListener('message',listener)
+        if(disposed||attempt.current!==id||!latest.current.callActive())return
+        setAudioRoute('avatar');setStatus('live');setMessage('Motor 3D local · personaje provisional · sincronía pendiente de validar.')
+        return
+      }
       const res=await fetch('/api/call/avatar',{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({mentor,consent:true}),cache:'no-store'})
       if(!res.ok){
@@ -112,6 +147,7 @@ export function useSimliAvatar(deps:Deps){
       },Math.min(LIMIT_MS,(data.maxSeconds??240)*1000))
     }catch(err){
       if(attempt.current!==id)return
+      local.current?.dispose();local.current=null
       const current=client.current;client.current=null
       latest.current.routeAudio(false)
       setAudioRoute('original')
@@ -126,6 +162,6 @@ export function useSimliAvatar(deps:Deps){
     if(!active)return false
     try{active.ClearBuffer();return true}catch{return false}
   },[])
-  useEffect(()=>()=>{attempt.current++;clearExpiry();latest.current.routeAudio(false);const c=client.current;client.current=null;if(c)void c.stop().catch(()=>{})},[])
+  useEffect(()=>()=>{attempt.current++;local.current?.dispose();local.current=null;clearExpiry();latest.current.routeAudio(false);const c=client.current;client.current=null;if(c)void c.stop().catch(()=>{})},[])
   return {status,message,start,stop,clearOnInterrupt,audioRoute}
 }
