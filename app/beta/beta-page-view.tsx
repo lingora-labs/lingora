@@ -256,7 +256,7 @@ export default function BetaPageView() {
                  call.naturalStatus.voices['es-MX']?.sarah
                   ? <button type="button" data-testid="call-start" disabled={call.active}
                       aria-label="Conversación natural con Sarah, español mexicano"
-                      title="GPT-Live nativo mexicano con Tutor GPT-6.1. El vídeo de catálogo de Simli sigue siendo experimental."
+                      title="GPT-Live nativo mexicano con Tutor GPT-6.1 y Sarah personalizada mediante Anam. Vídeo en evaluación."
                       onClick={()=>{
                         const accepted=window.confirm('Conversación natural de Sarah en español mexicano. La prueba dura hasta 4 minutos y 10 segundos; el servidor solicita su cierre a los 4 minutos y 25 segundos. Se cobra GPT-Live por minutos activos y en espera, más GPT-6.1. ¿Continuar?')
                         if(!accepted)return
@@ -290,7 +290,7 @@ export default function BetaPageView() {
                   </button>}
                 <button type="button" data-testid="call-voice-start" disabled={call.active}
                   aria-label={t('Llamar solo con voz a ')+mm.name}
-                  title={t('Llamada clásica de voz sin Simli')}
+                  title={t('Llamada clásica de voz sin proveedor audiovisual')}
                   onClick={()=>{void call.start(false,voiceRegion)}}
                   style={{height:41,padding:'0 9px',borderRadius:20,border:'1px solid var(--border)',
                     background:'transparent',color:'var(--muted)',fontSize:11,fontWeight:650,
@@ -298,7 +298,7 @@ export default function BetaPageView() {
                   {t('Solo voz clásica')}
                 </button>
               </div>
-              <span style={{fontSize:9,color:'var(--dim)',maxWidth:220}}>{t('Voz regional de México disponible para Sarah; España todavía requiere una voz validada. Avatar de catálogo experimental.')}</span>
+              <span style={{fontSize:9,color:'var(--dim)',maxWidth:220}}>{t('Sarah personalizada con Anam en evaluación. El vídeo gratuito dura menos de tres minutos; la llamada de voz puede continuar.')}</span>
             </div>
             <button onClick={toggleRec} style={{ width:44, height:44, borderRadius:'50%', border:`1px solid ${recording ? 'var(--coral)' : 'var(--border)'}`, background: recording ? 'rgba(255,107,107,.1)' : 'transparent', color: recording ? 'var(--coral)' : 'var(--muted)', cursor:'pointer' }}>{recording ? t('Stop') : t('Mic')}</button>
             <label style={{ width:44, height:44, borderRadius:'50%', border:'1px solid var(--border)', display:'flex', alignItems:'center', justifyContent:'center', cursor:'pointer', color:'var(--muted)' }}>
