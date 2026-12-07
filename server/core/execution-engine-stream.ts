@@ -19,6 +19,7 @@ import { buildContextualActions } from './suggested-actions'
 import type { ArtifactSignal } from '../../lib/artifact-signal'
 import { creditLearningProgress } from '../../lib/progress-tokens'
 import type { ArtifactFailure } from './artifact-side-effect'
+import { ecoPreview, ecoSession, ecoVariant, solCost } from '../mentors/eco-cache'
 
 interface SSEDelta { delta: string }
 /** 7.5 P1-A: what the recognizer heard, sent before the Tutor answers so the student sees it at once. */
@@ -171,7 +172,10 @@ export function executePlanStream(
           const sentence = explainTutorFailure(reason)
           if (sentence) artifactFailures.push({ subject: sentence })
         }
-        if (stream.usage) console.info('[tutor-usage]', JSON.stringify({ model: stream.servedModel ?? null, ...stream.usage }))
+        if (stream.usage) {
+          console.info('[tutor-usage]', JSON.stringify({ model: stream.servedModel ?? null, ...stream.usage }))
+          if(ecoPreview()) console.info('[eco-turn-cost]',JSON.stringify({session:ecoSession(state.sessionId),variant:ecoVariant(),model:stream.servedModel??null,...stream.usage,...(stream.servedModel==='gpt-6.1-sol'?solCost(stream.usage):{costStatus:'unpriced_model',costUSD:null})}))
+        }
 
         // P16 — VOICE CONVERSATION: if this turn started as spoken input,
         // the SAME text response Tutor Core just produced is also spoken by
