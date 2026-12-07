@@ -74,3 +74,24 @@ assert.ok(page.includes('data-testid="call-frozen-anam"'))
 assert.ok(c.includes("issued.error==='lingora_access_denied')notify({accessRejected:true})"))
 assert.ok(screen.includes("phase==='error'?t('GPU no conectada')"))
 console.log('PASS selector entry and protected Sarah access recovery wiring')
+
+// Reproduce the user's 25 unsolicited epoch resets: a missing GPU acknowledgement
+// must not invalidate the renderer, cancel audio, or reject a later stale packet.
+const gpuOut=Object.create(C.prototype),sentBlocks=[]
+const gpuClock={...ctx,currentTime:10}
+Object.assign(gpuOut,{ctx:gpuClock,info:{samples:15360},epoch:3,seq:5,blocks:new Map([[5,{at:1,duration:.96,valid:15360,sent:performance.now()-5000}]]),sources:new Set(),audioQueue:[],audioPendingSeconds:0,next:10,speechAt:Infinity,segments:[],segment:null,frames:[],decodeQueue:[],idleAt:10,metrics:{videoResets:0,lateFrames:0},closed:false,videoFailed:false,samples:15360,fps:25,ws:{readyState:WebSocket.OPEN,send:s=>sentBlocks.push(JSON.parse(s))},status(){}})
+gpuOut.pump()
+assert.equal(gpuOut.epoch,3);assert.equal(gpuOut.metrics.videoResets,0)
+assert.equal(gpuOut.metrics.expiredVideoBlocks,1);assert.equal(gpuOut.blocks.size,0)
+assert.equal(sentBlocks.length,0,'no unsolicited renderer interrupt')
+const staleHeader=Buffer.from(JSON.stringify({type:'block',epoch:3,id:5,fps:25,frameSizes:[1],audioBytes:30720,validSamples:15360}))
+const stalePacket=Buffer.alloc(4+staleHeader.length);stalePacket.writeUInt32LE(staleHeader.length);staleHeader.copy(stalePacket,4)
+gpuOut.receive(stalePacket.buffer.slice(stalePacket.byteOffset,stalePacket.byteOffset+stalePacket.length))
+assert.equal(gpuOut.metrics.staleVideoBlocks,1)
+gpuOut.segments=[{rate:16000,pcm:Array(15360*2).fill(1),at:11,ended:false}]
+gpuOut.pump()
+assert.equal(gpuOut.blocks.size,1);assert.equal(sentBlocks.length,1)
+assert.equal(sentBlocks[0].last,true);assert.equal(sentBlocks[0].index,0)
+gpuOut.pump();assert.equal(sentBlocks.length,1,'one in-flight block')
+assert.ok(c.includes("parsedAcoustic.status==='not_requested'?{status:'inconclusive'"))
+console.log('PASS observed browser regression: overdue block retired without epoch reset, stale response ignored, validated one-block backpressure and complete block framing')

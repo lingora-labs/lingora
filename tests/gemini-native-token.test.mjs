@@ -13,6 +13,7 @@ assert.deepEqual(body.bidiGenerateContentSetup.generationConfig.responseModaliti
 assert.equal(body.bidiGenerateContentSetup.realtimeInputConfig.activityHandling,'START_OF_ACTIVITY_INTERRUPTS')
 assert.ok(!('liveConnectConstraints' in body))
 assert.deepEqual(p.GEMINI_SETUP.tools[0].functionDeclarations[0].parameters.required,['intent','acoustic'])
+assert.deepEqual(p.GEMINI_SETUP.tools[0].functionDeclarations[0].parameters.properties.acoustic.properties.status.enum,['observed','inconclusive'])
 assert.equal(p.parseNativeAcousticEvidence({status:'observed',source:'current',word:'casa',feature:'stress',observation:'Stress is audible on the final syllable.',limitation:'Model-reported, short utterance.'}).status,'observed')
 assert.equal(p.parseNativeAcousticEvidence({status:'observed',source:'current',word:'casa',feature:'grammar',observation:'Wrong spelling',limitation:'none'}).status,'unavailable')
 assert.equal(p.parseNativeAcousticEvidence({status:'observed',source:'current',word:'casa',feature:'vowel',observation:'',limitation:'none'}).status,'inconclusive')
@@ -93,8 +94,8 @@ if(process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF===p.GEM
         if(m.epoch!==epoch)return
         assert.equal(m.id,sent);assert.equal(m.validSamples,info.samples)
         maxDelay=Math.max(maxDelay,Date.now()-firstAudio);received++
-        if(received===2){epoch++;ws.send(JSON.stringify({type:'interrupt',epoch}));sendBlock();return}
-        if(received===3){console.log('PASS Sarah GPU: 3 real PCM-driven blocks, interruption and next epoch; max block round trip '+maxDelay+'ms; '+w+'x'+h);end();return}
+        if(received===6){epoch++;ws.send(JSON.stringify({type:'interrupt',epoch}));sendBlock();return}
+        if(received===12){console.log('PASS Sarah GPU: 12 real consecutive PCM-driven blocks, interruption and next epoch; max block round trip '+maxDelay+'ms; '+w+'x'+h);end();return}
         sendBlock()
       }catch{end(Error('GPU frame verification failed'))}
     })

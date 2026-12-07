@@ -26,7 +26,7 @@ function voiceActivity(r,event){
     r.metrics.activityEnds=(r.metrics.activityEnds||0)+1;r.activityEndedAt=now;
   }
 }
-function finish(r,reason){if(current!==r)return;current=null;clearTimeout(r.connectTimer);const metrics={...r.metrics,...r.gpu?.metrics,sessionMs:Math.round(performance.now()-origin)};void fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.access,metrics}),keepalive:true}).catch(()=>{});cancel(r);if(r.gpu){r.gpu.close();r.gpu=null}else if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect();r.src?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false,gpuVideo:false,report:JSON.stringify({engine:'Gemini Live + GPU',durationMs:metrics.sessionMs,metrics},null,2)});log('session_end',{reason})}
+function finish(r,reason){if(current!==r)return;current=null;clearTimeout(r.connectTimer);const metrics={...r.metrics,...(r.gpu?.snapshotMetrics?.()??r.gpu?.metrics),sessionMs:Math.round(performance.now()-origin)};void fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.access,metrics}),keepalive:true}).catch(()=>{});cancel(r);if(r.gpu){r.gpu.close();r.gpu=null}else if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect();r.src?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false,gpuVideo:false,report:JSON.stringify({engine:'Gemini Live + GPU',durationMs:metrics.sessionMs,metrics},null,2)});log('session_end',{reason})}
 function encode(samples,rate){
   // Integrate over each source interval: basic anti-aliasing for the 16kHz wire.
   const step=rate/16000,n=Math.floor(samples.length/step),bytes=new Uint8Array(n*2),v=new DataView(bytes.buffer);
@@ -48,7 +48,9 @@ async function askSol(r,call){
   const id=call.id,name=call.name,q=call.args?.intent;
   if(typeof id!=='string'||name!=='consultar_sol'||typeof q!=='string'||!q.trim()||q.length>4000){log('invalid_tool_call');return}
   if(r.calls.has(id))return;
-  const acoustic=parseNativeAcousticEvidence(call.args?.acoustic);
+  const parsedAcoustic=parseNativeAcousticEvidence(call.args?.acoustic);
+  // The sensor provides evidence on every spoken turn; Sol alone decides if it is pedagogically relevant.
+  const acoustic=parsedAcoustic.status==='not_requested'?{status:'inconclusive',source:parsedAcoustic.source}:parsedAcoustic;
   const acousticMetric=acoustic.status==='observed'?'acousticObserved':acoustic.status==='inconclusive'?'acousticInconclusive':acoustic.status==='not_requested'?'acousticNotRequested':'acousticUnavailable';r.metrics[acousticMetric]=(r.metrics[acousticMetric]||0)+1;
   if(r.calls.size||(r.gpu?.hasAudio??r.gpu?.sources.size)){cancel(r);clearAudio(r)}
   r.interrupted=false;r.metrics.solCalls++;
