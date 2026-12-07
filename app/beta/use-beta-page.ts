@@ -784,7 +784,7 @@ export function useBetaPage() {
   const sendNativeTurn = useCallback(async (intent: string, signal: AbortSignal) => {
     if (mentorRef.current !== 'sarah' || signal.aborted || !intent.trim()) return undefined
     addMsg({sender:'user',text:intent})
-    const reply = await callAPI({message:intent,clientSpeech:true}, {suppressVoice:true,signal,requireSol:true})
+    const reply = await callAPI({message:intent,clientSpeech:true,callTurn:true,nativeAudioTransport:'gemini-live'}, {suppressVoice:true,signal,requireSol:true})
     return typeof reply==='string' && !signal.aborted && !lastCallFailedRef.current ? reply : undefined
   }, [addMsg,callAPI])
   const call = useCall({

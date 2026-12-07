@@ -89,7 +89,7 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
             <div style={{fontSize:42,opacity:.85}} aria-hidden>{phase==='connecting'?'◌':'◯'}</div>
             <div style={{fontSize:16,fontWeight:700}}>{mentorName}</div>
             <div style={{fontSize:12,maxWidth:340,lineHeight:1.5,color:'#bdd1dc'}}>
-              {engineActive==='gemini'?t('Esperando los primeros fotogramas reales de la GPU…'):avatar?.status==='starting'?t('Conectando el avatar audiovisual…'):
+              {engineActive==='gemini'?(gpuLabel||t('Esperando los primeros fotogramas reales de la GPU…')):avatar?.status==='starting'?t('Conectando el avatar audiovisual…'):
                 avatar?.status==='error'?(avatar.message??t('No se pudo iniciar el vídeo. La llamada de voz continúa.')):
                 isAlex?t('Alex todavía no tiene un avatar de catálogo aprobado. La llamada de voz sigue disponible.'):
                 phase==='connecting'?t('Estableciendo la llamada. El vídeo se conectará después.'):

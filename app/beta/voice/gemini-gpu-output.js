@@ -1,128 +1,155 @@
-// Persistent native audiovisual output: Gemini PCM is the only voice.
-// Preserve the original PCM for playback; downsample only the renderer's input.
+// One WebAudio clock; native PCM and GPU video have independent bounded queues.
+// The GPU NEVER owns the audio clock. No TTS, ASR, or per-reply video clip.
 export class GeminiGpuOutput {
   constructor(ctx,canvas,info,onStatus,onFailure){
     this.ctx=ctx;this.canvas=canvas;this.info=info;this.status=onStatus;this.fail=onFailure
-    this.epoch=0;this.seq=0;this.blocks=new Map();this.sources=new Set();this.frames=[];this.segments=[];this.segment=null;this.next=ctx.currentTime;this.idleAt=ctx.currentTime
-    this.metrics={frames:0,blocks:0,idleBlocks:0,underruns:0,maxFrameGapMs:0,maxGpuBlockMs:0,interruptions:0};this.lastDraw=0;this.spoken=false;this.closed=false;this.failed=false;this.started=false;this.incoming=Promise.resolve();this.samples=0;this.fps=25
+    this.epoch=0;this.seq=0;this.blocks=new Map();this.sources=new Set();this.frames=[];this.segments=[];this.segment=null
+    this.next=ctx.currentTime;this.idleAt=ctx.currentTime;this.speechAt=Infinity;this.metrics={frames:0,blocks:0,idleBlocks:0,underruns:0,maxFrameGapMs:0,maxGpuBlockMs:0,interruptions:0,lateFrames:0,audioChunksPlayed:0,maxGpuDelayMs:0,videoResets:0}
+    this.closed=false;this.started=false;this.samples=0;this.fps=25;this.lastDraw=0;this.visible=false;this.decoding=0;this.decodeQueue=[]
     this.ready=new Promise((resolve,reject)=>{this.resolve=resolve;this.reject=reject})
     this.ws=new WebSocket(info.url);this.ws.binaryType='arraybuffer'
     this.timer=setTimeout(()=>this.error('La GPU no entregó vídeo real.'),18000)
     this.ws.onopen=()=>this.ws.send(JSON.stringify({type:'auth',token:info.token}))
-    this.ws.onmessage=e=>{this.incoming=this.incoming.then(async()=>{
+    this.ws.onmessage=e=>{try{
       if(this.closed)return
       if(typeof e.data==='string'){
         const m=JSON.parse(e.data)
         if(m.type==='error')throw Error('GPU: '+(m.message||'error'))
         if(m.type==='ready'){
-          if(!Number.isSafeInteger(m.samples)||m.samples<=0||m.samples>16000||m.fps!==25||m.samples!==this.info.samples)throw Error('gpu_geometry')
+          if(this.samples||!Number.isSafeInteger(m.samples)||m.samples<=0||m.samples>16000||m.fps!==25||m.samples!==this.info.samples)throw Error('gpu_geometry')
           this.samples=m.samples;this.interval=setInterval(()=>this.pump(),25);this.draw()
         }
-      }else await this.receive(e.data)
-    }).catch(()=>this.error('Se interrumpió la transmisión neuronal de Sarah.'))}
+      }else this.receive(e.data)
+    }catch{this.error('Se interrumpió la transmisión neuronal de Sarah.')}}
     this.ws.onerror=()=>this.error('No se pudo conectar con la GPU de Sarah.')
     this.ws.onclose=()=>{if(!this.closed)this.error('Terminó la sesión de la GPU de Sarah.')}
   }
-  error(message){if(this.closed||this.failed)return;this.failed=true;this.reject(Error(message));this.close();this.fail(message)}
+  error(message){if(this.closed)return;this.reject(Error(message));this.close();this.fail(message)}
+  // A fixed, bounded AV lead allows the persistent renderer to deliver its first block.
+  // No acknowledgement, JPEG decode, or GPU error can gate the next native audio chunk.
   push(data,mime){
     if(this.closed)return
     const raw=atob(data),rate=Number(/rate=(\d+)/.exec(mime||'')?.[1]||24000)
-    if(![16000,24000,48000].includes(rate)||raw.length%2)throw Error('invalid_native_audio')
-    if(!this.segment){this.segment={rate,pcm:[],ended:false};this.segments.push(this.segment)}
-    if(this.segment.rate!==rate)throw Error('native_audio_rate_changed')
-    for(let i=0;i<raw.length;i+=2){let v=raw.charCodeAt(i)|(raw.charCodeAt(i+1)<<8);if(v>=32768)v-=65536;this.segment.pcm.push(v)}
-    if(this.segments.reduce((n,s)=>n+s.pcm.length/s.rate,0)>60)throw Error('gpu_backpressure')
+    if(![16000,24000,48000].includes(rate)||!raw.length||raw.length%2||raw.length>384000)throw Error('invalid_native_audio')
+    const pcm=new Int16Array(raw.length/2),audio=this.ctx.createBuffer(1,pcm.length,rate),out=audio.getChannelData(0)
+    for(let i=0;i<pcm.length;i++){let v=raw.charCodeAt(i*2)|(raw.charCodeAt(i*2+1)<<8);if(v>=32768)v-=65536;pcm[i]=v;out[i]=v/32768}
+    const now=this.ctx.currentTime
+    const fresh=!this.segment||this.segment.rate!==rate||this.next<now+.015
+    if(fresh){
+      if(this.segment){this.segment.ended=true;this.metrics.underruns++}
+      const lead=Math.min(1.25,Math.max(.35,(this.samples||this.info.samples)/16000+.20))
+      const at=Math.max(this.next,now+lead)
+      this.segment={rate,pcm:[],ended:false,at};this.segments.push(this.segment)
+      if(!this.sources.size)this.speechAt=at
+      this.next=at
+    }
+    const at=this.next
+    if(at-now>20)throw Error('native_audio_backpressure')
+    const source=this.ctx.createBufferSource();source.buffer=audio;source.connect(this.ctx.destination)
+    const epoch=this.epoch
+    this.sources.add(source);this.next=at+audio.duration
+    source.onended=()=>{this.sources.delete(source);source.disconnect();if(!this.closed&&!this.sources.size){this.speechAt=Infinity;this.status({phase:'listening',message:'Te escucho…'})}}
+    source.start(at);this.metrics.audioChunksPlayed++;this.status({phase:'speaking',message:'Sarah está hablando · puedes interrumpir'})
+    for(const v of pcm)this.segment.pcm.push(v)
     this.pump()
   }
   endTurn(){if(this.segment){this.segment.ended=true;this.segment=null}this.pump()}
   pump(){
     if(this.closed||!this.samples||this.ws.readyState!==WebSocket.OPEN)return
-    if(this.next-this.ctx.currentTime>Math.max(1.2,2.2*this.samples/16000))return
+    const now=this.ctx.currentTime
+    // Never allow the video lane to accumulate an unbounded queue of obsolete replies.
+    if(this.segments[0]&&this.segments[0].at<now-3){this.resetVideo();return}
     try{
       while(this.blocks.size<2){
         const s=this.segments[0];if(!s)return
+        if(s.at>now+1.8)return
         const need=Math.round(this.samples*s.rate/16000)
         if(!s.pcm.length){if(s.ended){this.segments.shift();continue}return}
         if(s.pcm.length<need&&!s.ended)return
-        const original=Int16Array.from(s.pcm.splice(0,need)),valid=Math.min(this.samples,Math.ceil(original.length*16000/s.rate))
+        const original=Int16Array.from(s.pcm.splice(0,need)),valid=Math.min(this.samples,Math.ceil(original.length*16000/s.rate)),at=s.at
+        s.at+=original.length/s.rate
         const pcm=new Uint8Array(this.samples*2),view=new DataView(pcm.buffer),step=s.rate/16000
         for(let i=0;i<valid;i++){
           const lo=i*step,hi=Math.min((i+1)*step,original.length);let sum=0,weight=0
           for(let j=Math.floor(lo);j<Math.ceil(hi)&&j<original.length;j++){const w=Math.max(0,Math.min(j+1,hi)-Math.max(j,lo));sum+=original[j]*w;weight+=w}
           view.setInt16(i*2,Math.round(sum/(weight||1)),true)
         }
-        const id=++this.seq;this.blocks.set(id,{original,rate:s.rate,valid})
+        const id=++this.seq;this.blocks.set(id,{at,duration:original.length/s.rate,valid,sent:performance.now()})
         this.ws.send(JSON.stringify({type:'audio',epoch:this.epoch,id,index:0,validSamples:valid,last:s.ended&&!s.pcm.length,pcm:btoa(String.fromCharCode(...pcm))}))
       }
     }catch{this.error('La GPU no pudo recibir el audio nativo.')}
   }
   clearFrames(){for(const f of this.frames)f.image.close();this.frames=[];this.idleAt=this.ctx.currentTime}
-  async receive(buffer){
+  resetVideo(){
+    this.metrics.videoResets++;this.epoch++;this.blocks.clear();this.segments=[];this.segment=null;this.decodeQueue=[];this.clearFrames()
+    if(this.ws.readyState===WebSocket.OPEN)this.ws.send(JSON.stringify({type:'interrupt',epoch:this.epoch}))
+  }
+  receive(buffer){
     if(!(buffer instanceof ArrayBuffer)||buffer.byteLength<4||buffer.byteLength>8_000_000)throw Error('invalid_packet')
     const v=new DataView(buffer),n=v.getUint32(0,true)
     if(n>4096||4+n>buffer.byteLength)throw Error('invalid_header')
     const m=JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,4,n)))
     if(m.type!=='block'||m.epoch!==this.epoch)return
     if(m.fps!==this.fps||!Array.isArray(m.frameSizes)||m.frameSizes.length<1||m.frameSizes.length>64||m.audioBytes!==this.samples*2)throw Error('invalid_geometry')
-    if(m.id===0&&(this.sources.size||this.frames.length>=this.fps))return
     const block=m.id===0?null:this.blocks.get(m.id)
     if(m.id!==0&&(!block||m.validSamples!==block.valid))throw Error('unexpected_block')
-    let cursor=4+n+m.audioBytes;const images=[]
-    try{
-      const blobs=[]
-      for(const size of m.frameSizes){
-        if(!Number.isSafeInteger(size)||size<=0||cursor+size>buffer.byteLength)throw Error('invalid_jpeg')
-        blobs.push(new Blob([buffer.slice(cursor,cursor+size)],{type:'image/jpeg'}));cursor+=size
-      }
-      for(let i=0;i<blobs.length;i+=6){
-        const batch=await Promise.allSettled(blobs.slice(i,i+6).map(b=>createImageBitmap(b)))
-        for(const item of batch)if(item.status==='fulfilled')images.push(item.value)
-        if(batch.some(item=>item.status==='rejected'))throw Error('jpeg_decode')
-        if(this.closed||m.epoch!==this.epoch){images.forEach(im=>im.close());return}
-      }
-      if(cursor!==buffer.byteLength)throw Error('packet_trailing_bytes')
-      if(this.closed||m.epoch!==this.epoch){for(const im of images)im.close();return}
-      if(!block&&this.sources.size){for(const im of images)im.close();return}
-      if(!block){
-        this.metrics.idleBlocks++
-        if(this.frames.length>this.fps)this.clearFrames()
-        const at=Math.max(this.ctx.currentTime+.02,this.idleAt)
-        images.forEach((image,i)=>this.frames.push({image,at:at+i/this.fps}));this.idleAt=at+images.length/this.fps;return
-      }
-      this.blocks.delete(m.id)
-      this.metrics.blocks++;if(Number.isFinite(m.modelMs))this.metrics.maxGpuBlockMs=Math.max(this.metrics.maxGpuBlockMs,Math.round(m.modelMs))
-      if(!this.sources.size){this.clearFrames();if(this.spoken&&this.next>0&&this.ctx.currentTime-this.next>.08)this.metrics.underruns++}
-      this.spoken=true
-      const audio=this.ctx.createBuffer(1,block.original.length,block.rate),out=audio.getChannelData(0)
-      for(let i=0;i<out.length;i++)out[i]=block.original[i]/32768
-      const source=this.ctx.createBufferSource();source.buffer=audio;source.connect(this.ctx.destination)
-      const at=Math.max(this.next,this.ctx.currentTime+.04);this.next=at+audio.duration;this.sources.add(source)
-      const epoch=this.epoch
-      source.onended=()=>{this.sources.delete(source);source.disconnect();if(!this.closed&&this.epoch===epoch&&!this.sources.size&&!this.blocks.size&&!this.segments.some(s=>s.pcm.length))this.status({phase:'listening',message:'Te escucho…'})}
-      images.forEach((image,i)=>{if(i/this.fps<audio.duration)this.frames.push({image,at:at+i/this.fps});else image.close()})
-      source.start(at);this.status({phase:'speaking',message:'Sarah está hablando · puedes interrumpir'});this.pump()
-    }catch(e){for(const im of images)try{im.close()}catch{};throw e}
+    const now=this.ctx.currentTime
+    if(block){this.blocks.delete(m.id);this.metrics.blocks++;this.metrics.maxGpuDelayMs=Math.max(this.metrics.maxGpuDelayMs,Math.round(performance.now()-block.sent));if(Number.isFinite(m.modelMs))this.metrics.maxGpuBlockMs=Math.max(this.metrics.maxGpuBlockMs,Math.round(m.modelMs))}
+    else{this.metrics.idleBlocks++;if(this.sources.size&&now>=this.speechAt)return}
+    const at=block?block.at:Math.max(now+.025,this.idleAt)
+    const limit=block?Math.min(m.frameSizes.length,Math.ceil(block.duration*this.fps)):m.frameSizes.length
+    if(!block)this.idleAt=at+limit/this.fps
+    let cursor=4+n+m.audioBytes
+    const tasks=[]
+    for(let i=0;i<m.frameSizes.length;i++){
+      const size=m.frameSizes[i];if(!Number.isSafeInteger(size)||size<=0||cursor+size>buffer.byteLength)throw Error('invalid_jpeg')
+      const time=at+i/this.fps
+      if(i<limit&&time>=now-.12&&(block||time<this.speechAt))tasks.push({blob:new Blob([buffer.slice(cursor,cursor+size)],{type:'image/jpeg'}),at:time,epoch:m.epoch,speech:!!block})
+      else this.metrics.lateFrames++
+      cursor+=size
+    }
+    if(cursor!==buffer.byteLength)throw Error('packet_trailing_bytes')
+    this.decodeQueue.push(...tasks);this.decodeQueue.sort((a,b)=>a.at-b.at)
+    while(this.decodeQueue.length>this.fps*2){this.decodeQueue.shift();this.metrics.lateFrames++}
+    this.decode();this.pump()
+  }
+  decode(){
+    while(!this.closed&&this.decoding<4&&this.decodeQueue.length){
+      const task=this.decodeQueue.shift()
+      if(task.epoch!==this.epoch||task.at<this.ctx.currentTime-.12){this.metrics.lateFrames++;continue}
+      this.decoding++
+      Promise.resolve(createImageBitmap(task.blob)).then(image=>{
+        if(this.closed||task.epoch!==this.epoch||task.at<this.ctx.currentTime-.12||(!task.speech&&task.at>=this.speechAt)){image.close();this.metrics.lateFrames++;return}
+        this.frames.push({image,at:task.at,speech:task.speech});this.frames.sort((a,b)=>a.at-b.at)
+        while(this.frames.length>this.fps*2){this.frames.shift().image.close();this.metrics.lateFrames++}
+      }).catch(()=>{this.metrics.lateFrames++}).finally(()=>{this.decoding--;this.decode()})
+    }
   }
   draw=()=>{
     if(this.closed)return
     let frame;const now=this.ctx.currentTime
-    while(this.frames.length&&this.frames[0].at<=now){frame?.image.close();frame=this.frames.shift()}
+    while(this.frames.length&&this.frames[0].at<=now){
+      const candidate=this.frames.shift()
+      if((this.sources.size&&now>=this.speechAt&&!candidate.speech)||now-candidate.at>.15){candidate.image.close();this.metrics.lateFrames++;continue}
+      frame?.image.close();frame=candidate
+    }
+    const wall=performance.now()
     if(frame){
       const im=frame.image
       if(this.canvas.width!==im.width||this.canvas.height!==im.height){this.canvas.width=im.width;this.canvas.height=im.height}
       const c=this.canvas.getContext('2d');if(!c){im.close();this.error('Canvas no disponible');return}
-      c.drawImage(im,0,0);im.close();this.metrics.frames++;const wall=performance.now();if(this.lastDraw)this.metrics.maxFrameGapMs=Math.max(this.metrics.maxFrameGapMs,Math.round(wall-this.lastDraw));this.lastDraw=wall
-      if(!this.started){this.started=true;clearTimeout(this.timer);this.status({gpuVideo:true,gpuLabel:this.canvas.width+' × '+this.canvas.height+' · GPU FlashHead persistente'});this.resolve()}
-    }
+      c.drawImage(im,0,0);im.close();this.metrics.frames++
+      if(this.lastDraw)this.metrics.maxFrameGapMs=Math.max(this.metrics.maxFrameGapMs,Math.round(wall-this.lastDraw))
+      this.lastDraw=wall
+      if(!this.visible){this.visible=true;this.status({gpuVideo:true,gpuLabel:this.canvas.width+' × '+this.canvas.height+' · GPU FlashHead persistente'})}
+      if(!this.started){this.started=true;clearTimeout(this.timer);this.resolve()}
+    }else if(this.visible&&wall-this.lastDraw>650){this.visible=false;this.status({gpuVideo:false,gpuLabel:'Vídeo retrasado · audio nativo activo'})}
     this.raf=requestAnimationFrame(this.draw)
   }
   interrupt(){
-    const n=this.sources.size
-    this.metrics.interruptions++;this.spoken=false;this.epoch++
+    const n=this.sources.size;this.metrics.interruptions++
     for(const source of this.sources){try{source.stop()}catch{};source.disconnect()}
-    this.sources.clear();this.blocks.clear();this.segments=[];this.segment=null;this.clearFrames();this.next=this.ctx.currentTime
-    if(this.ws.readyState===WebSocket.OPEN)this.ws.send(JSON.stringify({type:'interrupt',epoch:this.epoch}))
-    return n
+    this.sources.clear();this.next=this.ctx.currentTime;this.speechAt=Infinity;this.resetVideo();return n
   }
-  close(){if(this.closed)return;this.closed=true;clearTimeout(this.timer);clearInterval(this.interval);cancelAnimationFrame(this.raf);for(const s of this.sources){try{s.stop()}catch{};s.disconnect()}this.sources.clear();this.blocks.clear();this.segments=[];this.clearFrames();try{if(this.ws.readyState===WebSocket.OPEN)this.ws.send(JSON.stringify({type:'close'}));this.ws.close()}catch{};this.reject(Error('closed'))}
+  close(){if(this.closed)return;this.closed=true;clearTimeout(this.timer);clearInterval(this.interval);cancelAnimationFrame(this.raf);for(const s of this.sources){try{s.stop()}catch{};s.disconnect()}this.sources.clear();this.blocks.clear();this.segments=[];this.decodeQueue=[];this.clearFrames();try{if(this.ws.readyState===WebSocket.OPEN)this.ws.send(JSON.stringify({type:'close'}));this.ws.close()}catch{};this.reject(Error('closed'))}
 }

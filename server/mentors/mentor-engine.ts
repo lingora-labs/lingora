@@ -498,7 +498,7 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
  const acousticSamples=params.request?.voice?.speechSamples
  const speechAvailability=acousticSamples
    ? '\n[CALL ACOUSTIC INPUT] Actual audio is available for ' + [acousticSamples.current?'current':'',acousticSamples.previous?'previous':''].filter(Boolean).join(' and ') + '. When pronunciation is requested, call inspect_speech_audio BEFORE claiming to have heard it. The instrument observes; only you teach. Ordinary conversation needs no audio analysis.'
-   : params.request?.voice ? '\n[CALL ACOUSTIC INPUT] Only ASR text is available; never present it as acoustic evidence.' : ''
+   : params.request?.voice?.asrModel==='gemini-native-delegation' ? '\n[CALL ACOUSTIC INPUT] The learner is speaking in a native audio call. The acoustic interface delegates the understood words/intention and speaks the Tutor response. The Tutor receives delegated text, not raw acoustic samples. Do not claim to assess pronunciation without evidence or describe the call as text-only.' : params.request?.voice ? '\n[CALL ACOUSTIC INPUT] Only ASR text is available; never present it as acoustic evidence.' : ''
  const signals:ArtifactSignal[]=[]
  const deliveries:TextDelivery[]=[]
  const pack=resolveTurnContextPack(n.message,n.state,n.plan,voiceFacts)

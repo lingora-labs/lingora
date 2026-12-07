@@ -50,10 +50,10 @@ function handle(r,m){
   if(current!==r)return;
   if(m.error){log('provider_error',{code:m.error.code,status:m.error.status});finish(r,'Error de Gemini');return}
   if(m.setupComplete!==undefined){clearTimeout(r.connectTimer);r.ready=true;notify({phase:'listening',message:'Te escucho…'});log('setup_complete',{model:MODEL,mode:r.mode});return}
-  if(m.toolCallCancellation){const ids=m.toolCallCancellation.ids||[];const active=ids.some(id=>r.calls.has(id)||r.approvedCall===id);cancel(r,ids);if(active){r.approved=false;clearAudio(r)}log('tool_cancellation',{ids})}
+  if(m.toolCallCancellation){const ids=m.toolCallCancellation.ids||[];const active=ids.some(id=>r.calls.has(id)||r.approvedCall===id);cancel(r,ids);if(active){r.approved=false;if(!r.interrupted){r.interrupted=true;clearAudio(r)}notify({phase:'listening',message:'Te escucho…'})}log('tool_cancellation',{ids})}
   const c=m.serverContent;
   if(c){
-    if(c.interrupted){r.metrics.nativeInterruptions++;r.interrupted=true;const n=clearAudio(r);cancel(r);r.approved=false;notify({phase:'listening',message:'Te escucho…'});log('native_interruption',{clearedAudioSources:n})}
+    if(c.interrupted){r.metrics.nativeInterruptions++;const n=r.interrupted?0:clearAudio(r);r.interrupted=true;cancel(r);r.approved=false;notify({phase:'listening',message:'Te escucho…'});log('native_interruption',{clearedAudioSources:n})}
     if(!r.interrupted)for(const p of c.modelTurn?.parts||[]){if(p.inlineData?.data&&p.inlineData.mimeType?.startsWith('audio/pcm'))play(r,p.inlineData.data,p.inlineData.mimeType)}
     if(c.turnComplete){r.gpu?.endTurn();r.interrupted=false;r.approved=false;r.approvedCall=null;log('turn_complete')}
     if(c.waitingForInput)log('waiting_for_input');
@@ -77,14 +77,14 @@ async function start(access){
     await r.ctx.audioWorklet.addModule('/eco-native-capture.js');
     if(current!==r)return;
     r.worklet=new AudioWorkletNode(r.ctx,'eco-native-capture');const src=r.ctx.createMediaStreamSource(r.stream),mute=r.ctx.createGain();r.src=src;mute.gain.value=0;src.connect(r.worklet);r.worklet.connect(mute);mute.connect(r.ctx.destination);
-    r.worklet.port.onmessage=e=>{if(current!==r)return;const a=e.data;let sq=0;for(const x of a)sq+=x*x;const now=performance.now();if(!r.lastMeter||now-r.lastMeter>80){r.lastMeter=now;notify({level:Math.min(1,Math.sqrt(sq/a.length)*5)})}if(r.ready){r.metrics.micChunks++;r.metrics.micSamples+=a.length;if(r.ws.bufferedAmount>512000){finish(r,'Red saturada');return}send(r,{realtimeInput:{audio:{data:encode(a,r.ctx.sampleRate),mimeType:'audio/pcm;rate=16000'}}})}};
+    r.worklet.port.onmessage=e=>{if(current!==r)return;const a=e.data;let sq=0;for(const x of a)sq+=x*x;const now=performance.now();if(!r.lastMeter||now-r.lastMeter>250){r.lastMeter=now;notify({level:Math.min(1,Math.sqrt(sq/a.length)*5)})}if(r.ready){r.metrics.micChunks++;r.metrics.micSamples+=a.length;if(sq/a.length>0.0001)r.metrics.voicedChunks=(r.metrics.voicedChunks||0)+1;r.metrics.maxCaptureGapMs=Math.max(r.metrics.maxCaptureGapMs||0,r.captureAt?Math.round(now-r.captureAt):0);r.captureAt=now;if(r.ws.bufferedAmount>512000){finish(r,'Red saturada');return}send(r,{realtimeInput:{audio:{data:encode(a,r.ctx.sampleRate),mimeType:'audio/pcm;rate=16000'}}})}};
     const provisioning=await fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:access,freeProject:true}),cache:'no-store'});
     const issued=await provisioning.json();if(current!==r)return;
     if(!provisioning.ok||typeof issued.token!=='string'||!issued.token.startsWith('auth_tokens/')){log('token_failure',{status:provisioning.status,providerStatus:issued.providerStatus??null,error:issued.error??'invalid_token'});finish(r,'Sarah no pudo conectar ('+(issued.error||provisioning.status)+(issued.providerStatus?' · Google '+issued.providerStatus:'')+').');return}
     log('token_issued',{model:MODEL});
     const canvas=getCanvas();if(!canvas||!issued.gpu)throw Error('gpu_canvas_unavailable');
     r.gpu=new GeminiGpuOutput(r.ctx,canvas,issued.gpu,patch=>{if(current===r)notify(patch)},reason=>finish(r,reason));
-    await r.gpu.ready;if(current!==r)return;log('gpu_first_frame',{width:canvas.width,height:canvas.height});
+    r.gpu.ready.then(()=>{if(current===r)log('gpu_first_frame',{width:canvas.width,height:canvas.height})}).catch(()=>{});
     r.connectTimer=setTimeout(()=>finish(r,'Gemini no confirmó la sesión.'),18000);r.ws=new WebSocket(ENDPOINT+'?access_token='+encodeURIComponent(issued.token));r.ws.binaryType='arraybuffer';let order=Promise.resolve();
     r.ws.onopen=()=>{
       const setup=GEMINI_SETUP;

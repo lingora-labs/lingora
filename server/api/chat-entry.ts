@@ -295,7 +295,7 @@ export async function POST(req: NextRequest): Promise<NextResponse | Response> {
       // never persisted, and never injected as a fake acoustic assessment into the Tutor prompt.
       const { sanitizeSpeechSamples } = await import('../tools/speech-perception');
       const speechSamples = sanitizeSpeechSamples(body.callSpeech);
-      voiceTurn = { transcript: message.trim(), uncertain: [], asrModel: 'live-transcribe', asrMs, interruptedTutor: heard ? { heard } : null, clientSpeech: true,
+      voiceTurn = { transcript: message.trim(), uncertain: [], asrModel: process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF==='ae/7-7-sol-6-1-evaluation-gemini-native-lab'&&(body as {nativeAudioTransport?:unknown}).nativeAudioTransport==='gemini-live'?'gemini-native-delegation':'live-transcribe', asrMs, interruptedTutor: heard ? { heard } : null, clientSpeech: true,
         ...(speechSamples ? { speechSamples } : {}) };
     }
 

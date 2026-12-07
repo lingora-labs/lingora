@@ -59,22 +59,32 @@ function jpegSize(b){
 if(process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF===p.GEMINI_BRANCH){
   const info=await G.openSarahGpu()
   await new Promise((resolve,reject)=>{
-    const started=Date.now(),ws=new WebSocket(info.url,{handshakeTimeout:10000});let ended=false,ready=false
+    const started=Date.now(),ws=new WebSocket(info.url,{handshakeTimeout:10000});let ended=false,ready=false,first=false,received=0,epoch=0,sent=0,firstAudio=0,maxDelay=0
     const timer=setTimeout(()=>end(Error('GPU first frame timeout')),20000)
     function end(error){
       if(ended)return;ended=true;clearTimeout(timer)
       if(ws.readyState===WebSocket.OPEN){ws.send(JSON.stringify({type:'close'}));ws.close()}else if(ws.readyState===WebSocket.CONNECTING)ws.terminate()
       if(error)reject(error);else resolve()
     }
+    function sendBlock(){const pcm=Buffer.alloc(info.samples*2);for(let i=0;i<info.samples;i++)pcm.writeInt16LE(Math.round(3500*Math.sin(2*Math.PI*180*i/16000)),i*2);firstAudio=Date.now();sent++;ws.send(JSON.stringify({type:'audio',epoch,id:sent,index:0,validSamples:info.samples,last:true,pcm:pcm.toString('base64')}))}
     ws.on('open',()=>ws.send(JSON.stringify({type:'auth',token:info.token})))
     ws.on('message',(raw,binary)=>{
       try{
         if(!binary){const m=JSON.parse(String(raw));if(m.type==='error')throw Error('GPU auth rejected');if(m.type==='ready'){assert.equal(m.fps,25);assert.equal(m.samples,info.samples);ready=true}return}
         assert.ok(ready);const b=Buffer.from(raw),n=b.readUInt32LE(0),m=JSON.parse(b.subarray(4,4+n).toString())
-        assert.equal(m.type,'block');assert.equal(m.id,0);assert.equal(m.fps,25);assert.ok(m.frameSizes.length>0)
+        assert.equal(m.type,'block');assert.equal(m.fps,25);assert.ok(m.frameSizes.length>0)
         const start=4+n+m.audioBytes;const [w,h]=jpegSize(b.subarray(start,start+m.frameSizes[0]));assert.ok(w>=256&&h>=256)
-        console.log('PASS Sarah GPU: first real idle frame '+w+'x'+h+', '+m.fps+' FPS protocol, '+(Date.now()-started)+'ms; session closed')
-        end()
+        if(m.id===0){
+          if(first)return;first=true
+          console.log('PASS Sarah GPU: first real idle frame '+w+'x'+h+', '+m.fps+' FPS protocol, '+(Date.now()-started)+'ms')
+          sendBlock();return
+        }
+        if(m.epoch!==epoch)return
+        assert.equal(m.id,sent);assert.equal(m.validSamples,info.samples)
+        maxDelay=Math.max(maxDelay,Date.now()-firstAudio);received++
+        if(received===2){epoch++;ws.send(JSON.stringify({type:'interrupt',epoch}));sendBlock();return}
+        if(received===3){console.log('PASS Sarah GPU: 3 real PCM-driven blocks, interruption and next epoch; max block round trip '+maxDelay+'ms; '+w+'x'+h);end();return}
+        sendBlock()
       }catch{end(Error('GPU frame verification failed'))}
     })
     ws.on('error',()=>end(Error('GPU WebSocket handshake failed')))
