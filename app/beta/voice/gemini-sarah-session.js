@@ -47,7 +47,7 @@ async function askSol(r,call){
     if(typeof answer!=='string'||!answer.trim())throw Error('sol_identity_or_completion_unverified');
     const delivered=send(r,{toolResponse:{functionResponses:[{id,name,response:{result:answer}}]}});
     if(!delivered)return;
-    r.approved=true;log('sol_result',{id,model:done.servedModel,chars:answer.length})
+    r.approved=true;log('sol_result',{id,model:'gpt-6.1-sol',chars:answer.length})
   }catch(e){if(!ctrl.signal.aborted&&current===r){log('sol_failure',{id,error:e.message});finish(r,'Sol no entregó una respuesta verificada. Inténtalo nuevamente.')}}
   finally{if(r.calls.get(id)===ctrl)r.calls.delete(id)}
 }
