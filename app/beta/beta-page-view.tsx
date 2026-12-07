@@ -13,6 +13,7 @@ import { CHAT_CSS } from '../../lib/content/markdown'
 import type { SpanishAccent } from '../../lib/voice/call/realtime-protocol'
 
 export default function BetaPageView() {
+  React.useEffect(()=>{const access=new URLSearchParams(location.hash.slice(1)).get('access');if(access){try{sessionStorage.setItem('lingora.sarah.native.access',access)}catch{};history.replaceState(null,'',location.pathname+location.search)}},[])
   const [exportStatus, setExportStatus] = React.useState<string | null>(null)
   const [showSpace, setShowSpace] = React.useState(false)
   // The region is a REAL call/TTS preference, but this Realtime model has no certified
@@ -239,6 +240,7 @@ export default function BetaPageView() {
           <VoiceBar voiceMode={voiceMode} micStatus={voiceStatus} micError={voiceError} level={voiceLevel} loading={loading} player={player} state={playerState} mentorName={mm.name} />
           <div style={{ borderTop:'1px solid var(--border)', padding:'9px 12px 13px', display:'flex', alignItems:'flex-end', gap:8 }}>
             <div style={{display:'flex',flexDirection:'column',gap:5,maxWidth:250}}>
+              {mentor==='sarah'?<a data-testid="call-start" href="/beta/sarah-live" style={{minHeight:48,padding:'13px 16px',borderRadius:22,border:'1px solid var(--teal)',background:'rgba(0,201,167,.13)',color:'var(--teal)',fontWeight:800,fontSize:13,textDecoration:'none',textAlign:'center'}}>{t('Llamar a Sarah')}</a>:<>
               <label htmlFor="call-accent-region" style={{display:'flex',alignItems:'center',gap:7,fontSize:11,color:'var(--muted)',whiteSpace:'nowrap'}}>
                 <span>{t('Acento de voz clásica:')}</span>
                 <select id="call-accent-region" data-testid="call-accent-region"
@@ -252,7 +254,7 @@ export default function BetaPageView() {
                 </select>
               </label>
               <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
-                {call.naturalStatus.enabled && mentor==='sarah' &&
+                {call.naturalStatus.enabled && String(mentor)==='sarah' &&
                  call.naturalStatus.voices['es-MX']?.sarah
                   ? <button type="button" data-testid="call-start" disabled={call.active}
                       aria-label="Conversación natural con Sarah, español mexicano"
@@ -299,6 +301,7 @@ export default function BetaPageView() {
                 </button>
               </div>
               <span style={{fontSize:9,color:'var(--dim)',maxWidth:220}}>{t('Sarah personalizada con Anam en evaluación. El vídeo gratuito dura menos de tres minutos; la llamada de voz puede continuar. España todavía requiere una voz validada.')}</span>
+              </>}
             </div>
             <button onClick={toggleRec} style={{ width:44, height:44, borderRadius:'50%', border:`1px solid ${recording ? 'var(--coral)' : 'var(--border)'}`, background: recording ? 'rgba(255,107,107,.1)' : 'transparent', color: recording ? 'var(--coral)' : 'var(--muted)', cursor:'pointer' }}>{recording ? t('Stop') : t('Mic')}</button>
             <label style={{ width:44, height:44, borderRadius:'50%', border:'1px solid var(--border)', display:'flex', alignItems:'center', justifyContent:'center', cursor:'pointer', color:'var(--muted)' }}>
