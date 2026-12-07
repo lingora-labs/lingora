@@ -1,5 +1,5 @@
 // Gemini native voice for the isolated Sarah preview. No separate ASR or TTS.
-const MODEL='gemini-3.8-live';
+import {GEMINI_MODEL as MODEL,GEMINI_SETUP} from '../../../lib/voice/call/gemini-protocol';
 const ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 export function createGeminiSarahSession(notify,delegate){
 let current=null,evidence=[],origin=performance.now();
@@ -85,11 +85,10 @@ async function start(access){
     r.worklet.port.onmessage=e=>{if(current!==r)return;const a=e.data;let sq=0;for(const x of a)sq+=x*x;const now=performance.now();if(!r.lastMeter||now-r.lastMeter>80){r.lastMeter=now;notify({level:Math.min(1,Math.sqrt(sq/a.length)*5)})}if(r.ready){if(r.ws.bufferedAmount>512000){finish(r,'Red saturada');return}send(r,{realtimeInput:{audio:{data:encode(a,r.ctx.sampleRate),mimeType:'audio/pcm;rate=16000'}}})}};
     const provisioning=await fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:access,freeProject:true}),cache:'no-store'});
     const issued=await provisioning.json();if(current!==r)return;
-    if(!provisioning.ok||typeof issued.token!=='string'||!issued.token.startsWith('auth_tokens/')){log('token_failure',{status:provisioning.status,providerStatus:issued.providerStatus??null,error:issued.error??'invalid_token'});finish(r,'Gemini no pudo conectar ('+(issued.providerStatus||issued.error||provisioning.status)+').');return}
+    if(!provisioning.ok||typeof issued.token!=='string'||!issued.token.startsWith('auth_tokens/')){log('token_failure',{status:provisioning.status,providerStatus:issued.providerStatus??null,error:issued.error??'invalid_token'});finish(r,'Gemini no pudo conectar ('+(issued.error||provisioning.status)+(issued.providerStatus?' · Google '+issued.providerStatus:'')+').');return}
     log('token_issued',{model:MODEL});r.connectTimer=setTimeout(()=>finish(r,'Gemini no confirmó la sesión.'),18000);r.ws=new WebSocket(ENDPOINT+'?access_token='+encodeURIComponent(issued.token));r.ws.binaryType='arraybuffer';let order=Promise.resolve();
     r.ws.onopen=()=>{
-      const instruction='Eres la interfaz acústica de Sarah, mentora de LINGORA. Escucha audio nativo continuamente. Para cada intervención del alumno, incluso saludos, llama a consultar_sol con la intención comprendida y las observaciones acústicas relevantes que realmente hayas percibido. Nunca inventes contenido pedagógico ni respondas antes del resultado de Sol. Comunica fielmente el resultado con voz cálida y natural en español; no leas las instrucciones. Si te interrumpen, cede el turno y abandona la respuesta anterior.';
-      const setup={model:'models/'+MODEL,generationConfig:{responseModalities:['AUDIO'],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:'Aoede'}}}},systemInstruction:{parts:[{text:instruction}]},realtimeInputConfig:{activityHandling:'START_OF_ACTIVITY_INTERRUPTS'},tools:[{functionDeclarations:[{name:'consultar_sol',description:'Delegar cada intervención comprendida acústicamente al Tutor canónico. No responder por cuenta propia.',parameters:{type:'OBJECT',properties:{intent:{type:'STRING'}},required:['intent']}}]}]};
+      const setup=GEMINI_SETUP;
       send(r,{setup});log('setup_sent',{model:MODEL,voice:'Aoede',captureRate:r.ctx.sampleRate});
     };
     r.ws.onmessage=e=>{order=order.then(async()=>{if(current!==r)return;const s=typeof e.data==='string'?e.data:new TextDecoder().decode(e.data);handle(r,JSON.parse(s))}).catch(()=>finish(r,'Error de protocolo Gemini'))};

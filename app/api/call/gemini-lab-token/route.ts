@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { timingSafeEqual, createHash } from 'node:crypto'
+import { GEMINI_BRANCH, GEMINI_MODEL, mintGeminiToken } from '../../../../lib/voice/call/gemini-protocol'
 export const runtime='nodejs'
 export const dynamic='force-dynamic'
-const BRANCH='ae/7-7-sol-6-1-evaluation-gemini-native-lab'
-const MODEL='gemini-3.8-live'
+const BRANCH=GEMINI_BRANCH
+const MODEL=GEMINI_MODEL
 const headers={'Cache-Control':'private, no-store, max-age=0','Referrer-Policy':'no-referrer'}
 const reply=(body:Record<string,unknown>,status=200)=>NextResponse.json(body,{status,headers})
 const enabled=()=>process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF===BRANCH
@@ -46,23 +47,12 @@ export async function POST(req:NextRequest){
     recent.set(client,now)
   }else{return reply({error:'gemini_not_configured'},503)}
   try{
-    const now=Date.now()
-    const response=await fetch('https://generativelanguage.googleapis.com/v1beta/auth_tokens',{
-      method:'POST',headers:{'x-goog-api-key':key,'Content-Type':'application/json'},
-      body:JSON.stringify({uses:1,expireTime:new Date(now+10*60_000).toISOString(),
-        newSessionExpireTime:new Date(now+60_000).toISOString(),
-        liveConnectConstraints:{model:'models/'+MODEL,config:{responseModalities:['AUDIO']}}}),
-      cache:'no-store',signal:AbortSignal.timeout(15_000)
-    })
-    if(!response.ok){
-      // Never forward Google's raw error body: it may contain credential metadata.
-      console.warn('[eco-native-token]',JSON.stringify({providerStatus:response.status}))
-      return reply({error:'google_token_rejected',providerStatus:response.status},502)
+    const result=await mintGeminiToken(key)
+    if(!result.ok){
+      console.warn('[eco-native-token]',JSON.stringify({providerStatus:result.status,reason:result.reason}))
+      return reply({error:result.reason,providerStatus:result.status},502)
     }
-    const token=await response.json() as {name?:unknown}
-    if(typeof token.name!=='string'||!token.name.startsWith('auth_tokens/')||token.name.length>4096)
-      return reply({error:'invalid_google_token_response'},502)
     console.info('[eco-native-token]',JSON.stringify({model:MODEL,issued:true}))
-    return reply({token:token.name,model:MODEL})
+    return reply({token:result.token,model:MODEL})
   }catch{return reply({error:'google_token_unavailable'},502)}
 }
