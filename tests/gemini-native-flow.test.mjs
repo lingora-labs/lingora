@@ -26,3 +26,19 @@ assert.ok(c.includes('r.approved=true;r.approvedCall=id;r.interrupted=false'))
 assert.ok(!c.includes('await r.gpu.ready'))
 assert.ok(source('server/api/chat-entry.ts').includes("?'gemini-native-delegation':'live-transcribe'"))
 console.log('PASS native AV independent clocks: GPU unavailable, continuous PCM, video reset, interrupt and next turn; native delegation contract')
+
+ // Real controller lifecycle exercised with simulated provider activity; no billed audio.
+ const controllerSource=source('app/beta/voice/gemini-sarah-session.js').replace(/^import .*;$/gm,'').replace('export function','function').replace('return {start,stop,toggleMute,evidence:()=>evidence.slice()}','return {start,stop,toggleMute,evidence:()=>evidence.slice(),inject:(r,m)=>{current=r;handle(r,m)}}')
+ const makeController=new Function('MODEL','GEMINI_SETUP',controllerSource+'\nreturn createGeminiSarahSession')('test',{})
+ const ui=[],controller=makeController(p=>ui.push(p),async()=>'',()=>null)
+ let cuts=0
+ const state={metrics:{nativeInterruptions:0},approved:false,interrupted:false,calls:new Map(),gpu:{sources:new Set([1]),interrupt(){cuts++;this.sources.clear();return 1}}}
+ controller.inject(state,{voiceActivity:{type:'ACTIVITY_START'}})
+ assert.equal(cuts,1,'provider speech start must stop even audio buffered after provider turnComplete')
+ assert.equal(state.interrupted,true);assert.equal(state.metrics.activityCutoffs,1)
+ controller.inject(state,{serverContent:{interrupted:true}})
+ assert.equal(cuts,1,'duplicate provider interruption must not increment GPU epoch twice')
+ controller.inject(state,{voiceActivity:{type:'ACTIVITY_END'}})
+ assert.ok(Number.isFinite(state.activityEndedAt))
+ assert.equal(state.metrics.activityEnds,1)
+ console.log('PASS Sarah activity lifecycle: native VAD cuts queued playback after turn completion; duplicate interruption idempotent; timing instrumentation')

@@ -49,7 +49,7 @@ export class GeminiGpuOutput {
     const epoch=this.epoch
     this.sources.add(source);this.next=at+audio.duration
     source.onended=()=>{this.sources.delete(source);source.disconnect();if(!this.closed&&!this.sources.size){this.speechAt=Infinity;this.status({phase:'listening',message:'Te escucho…'})}}
-    source.start(at);this.metrics.audioChunksPlayed++;this.status({phase:'speaking',message:'Sarah está hablando · puedes interrumpir'})
+    source.start(at);this.metrics.maxPlaybackLeadMs=Math.max(this.metrics.maxPlaybackLeadMs||0,Math.round((at-now)*1000));this.metrics.audioChunksPlayed++;this.status({phase:'speaking',message:'Sarah está hablando · puedes interrumpir'})
     for(const v of pcm)this.segment.pcm.push(v)
     this.pump()
   }

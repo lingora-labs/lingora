@@ -9,6 +9,23 @@ function status(message){notify({message})}
 function send(r,msg){if(current===r&&r.ws?.readyState===WebSocket.OPEN){r.ws.send(JSON.stringify(msg));return true}return false}
 function clearAudio(r){if(r.gpu)return r.gpu.interrupt();const n=r.sources.size;for(const s of r.sources){try{s.stop()}catch{}}r.sources.clear();r.next=r.ctx.currentTime;return n}
 function cancel(r,ids=null){for(const [id,c] of r.calls){if(ids===null||ids.includes(id)){c.abort();r.calls.delete(id);log('sol_cancelled',{id})}}}
+function metricMax(r,key,ms){if(Number.isFinite(ms)&&ms>=0)r.metrics[key]=Math.max(r.metrics[key]||0,Math.round(ms))}
+function cutForSpeech(r){
+  if(r.interrupted)return false;
+  if(!r.calls.size&&!r.approved&&!r.gpu?.sources.size)return false;
+  r.interrupted=true;r.approved=false;r.approvedCall=null;
+  clearAudio(r);cancel(r);r.metrics.activityCutoffs=(r.metrics.activityCutoffs||0)+1;
+  notify({phase:'listening',message:'Te escucho…'});return true
+}
+function voiceActivity(r,event){
+  const now=performance.now();
+  if(event.type==='ACTIVITY_START'){
+    r.metrics.activityStarts=(r.metrics.activityStarts||0)+1;
+    r.activityEndedAt=null;r.turnTiming=null;cutForSpeech(r);
+  }else if(event.type==='ACTIVITY_END'){
+    r.metrics.activityEnds=(r.metrics.activityEnds||0)+1;r.activityEndedAt=now;
+  }
+}
 function finish(r,reason){if(current!==r)return;current=null;clearTimeout(r.connectTimer);const metrics={...r.metrics,...r.gpu?.metrics,sessionMs:Math.round(performance.now()-origin)};void fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.access,metrics}),keepalive:true}).catch(()=>{});cancel(r);if(r.gpu){r.gpu.close();r.gpu=null}else if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect();r.src?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false,gpuVideo:false});log('session_end',{reason})}
 function encode(samples,rate){
   // Integrate over each source interval: basic anti-aliasing for the 16kHz wire.
@@ -23,14 +40,18 @@ function play(r,data,mime){
   if(current!==r)return;
   if(r.interrupted||!r.approved){r.metrics.discardedAudio++;log('unapproved_audio_discarded');return}
   r.metrics.audioChunks++;
-  if(!r.gpu)throw Error('gpu_missing');r.gpu.push(data,mime);
+  if(!r.gpu)throw Error('gpu_missing');
+  if(r.turnTiming&&!r.turnTiming.firstAudio){r.turnTiming.firstAudio=performance.now();metricMax(r,'maxGeminiAfterSolMs',r.turnTiming.firstAudio-r.turnTiming.solDone);if(r.turnTiming.activityEnd!==null)metricMax(r,'maxEndToNativeAudioMs',r.turnTiming.firstAudio-r.turnTiming.activityEnd);r.metrics.timedAudioTurns=(r.metrics.timedAudioTurns||0)+1;}
+  r.gpu.push(data,mime);
 }
 async function askSol(r,call){
   const id=call.id,name=call.name,q=call.args?.intent;
   if(typeof id!=='string'||name!=='consultar_sol'||typeof q!=='string'||!q.trim()||q.length>4000){log('invalid_tool_call');return}
   if(r.calls.has(id))return;
-  if(r.calls.size){cancel(r);clearAudio(r)}
+  if(r.calls.size||r.gpu?.sources.size){cancel(r);clearAudio(r)}
   r.interrupted=false;r.metrics.solCalls++;
+  const started=performance.now();const timing={activityEnd:r.activityEndedAt??null,solStart:started,solDone:0,firstAudio:0};r.turnTiming=timing;
+  if(timing.activityEnd!==null){metricMax(r,'maxEndToSolMs',started-timing.activityEnd);r.metrics.timedInputTurns=(r.metrics.timedInputTurns||0)+1;}
   const ctrl=new AbortController();r.calls.set(id,ctrl);r.approved=false;notify({phase:'thinking',message:'Sarah está pensando…'});log('sol_start',{id});
   try{
     // Wait for an earlier cancelled Tutor request to finish its canonical cleanup.
@@ -40,6 +61,7 @@ async function askSol(r,call){
     const answer=await work;
     if(current!==r||ctrl.signal.aborted||r.calls.get(id)!==ctrl)return;
     if(typeof answer!=='string'||!answer.trim())throw Error('sol_identity_or_completion_unverified');
+    timing.solDone=performance.now();metricMax(r,'maxSolMs',timing.solDone-timing.solStart);
     const delivered=send(r,{toolResponse:{functionResponses:[{id,name,response:{result:answer}}]}});
     if(!delivered)return;
     r.approved=true;r.approvedCall=id;r.interrupted=false;r.metrics.solResults++;log('sol_result',{id,model:'gpt-6.1-sol',chars:answer.length})
@@ -50,17 +72,18 @@ function handle(r,m){
   if(current!==r)return;
   if(m.error){log('provider_error',{code:m.error.code,status:m.error.status});finish(r,'Error de Gemini');return}
   if(m.setupComplete!==undefined){clearTimeout(r.connectTimer);r.ready=true;notify({phase:'listening',message:'Te escucho…'});log('setup_complete',{model:MODEL,mode:r.mode});return}
+  if(m.voiceActivity)voiceActivity(r,m.voiceActivity);
   if(m.toolCallCancellation){const ids=m.toolCallCancellation.ids||[];const active=ids.some(id=>r.calls.has(id)||r.approvedCall===id);cancel(r,ids);if(active){r.approved=false;if(!r.interrupted){r.interrupted=true;clearAudio(r)}notify({phase:'listening',message:'Te escucho…'})}log('tool_cancellation',{ids})}
   const c=m.serverContent;
   if(c){
-    if(c.interrupted){r.metrics.nativeInterruptions++;const n=r.interrupted?0:clearAudio(r);r.interrupted=true;cancel(r);r.approved=false;notify({phase:'listening',message:'Te escucho…'});log('native_interruption',{clearedAudioSources:n})}
+    if(c.interrupted){r.metrics.nativeInterruptions++;const n=r.interrupted?0:clearAudio(r);r.interrupted=true;cancel(r);r.approved=false;r.approvedCall=null;notify({phase:'listening',message:'Te escucho…'});log('native_interruption',{clearedAudioSources:n})}
     if(!r.interrupted)for(const p of c.modelTurn?.parts||[]){if(p.inlineData?.data&&p.inlineData.mimeType?.startsWith('audio/pcm'))play(r,p.inlineData.data,p.inlineData.mimeType)}
     if(c.turnComplete){r.gpu?.endTurn();r.interrupted=false;r.approved=false;r.approvedCall=null;log('turn_complete')}
     if(c.waitingForInput)log('waiting_for_input');
     if(c.generationComplete){r.gpu?.endTurn();log('generation_complete')}
   }
   if(m.toolCall){for(const fc of m.toolCall.functionCalls||[])void askSol(r,fc)}
-  if(m.usageMetadata)log('usage',m.usageMetadata);
+  if(m.usageMetadata){log('usage',m.usageMetadata);for(const [from,to] of [['promptTokenCount','geminiPromptTokens'],['responseTokenCount','geminiResponseTokens'],['totalTokenCount','geminiTotalTokens']]){const value=m.usageMetadata[from];if(Number.isSafeInteger(value)&&value>=0)r.metrics[to]=Math.max(r.metrics[to]||0,value)}}
   if(m.goAway)log('provider_go_away',{timeLeft:m.goAway.timeLeft})
 }
 
