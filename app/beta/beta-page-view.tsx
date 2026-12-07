@@ -235,7 +235,7 @@ export default function BetaPageView() {
             <div ref={msgsEndRef} />
           </div>
           <div style={{ textAlign:'center', fontSize:11, color:'var(--dim)' }}>{copy.hint}</div>
-          <CallScreen phase={call.phase} listen={call.listen} partial={call.partial} level={call.level} speakerLevel={call.speakerLevel} realSpeaking={call.speaking} muted={call.muted} avatar={call.avatar} videoWanted={call.videoWanted} remoteReady={call.remoteReady} voiceRegion={call.voiceRegion} engineActive={call.engineActive} loading={loading} state={playerState} mentorName={mm.name} error={call.error} onHangUp={call.hangUp} onMute={call.toggleMute} report={call.report} onDismissReport={call.dismissReport} t={t} />
+          <CallScreen phase={call.phase} listen={call.listen} partial={call.partial} level={call.level} speakerLevel={call.speakerLevel} realSpeaking={call.visualEngine==='flashhead'?call.avatar.playing:call.speaking} muted={call.muted} avatar={call.avatar} videoWanted={call.videoWanted} remoteReady={call.remoteReady} voiceRegion={call.voiceRegion} engineActive={call.engineActive} visualEngine={call.visualEngine} loading={loading} state={playerState} mentorName={mm.name} error={call.error} onHangUp={call.hangUp} onMute={call.toggleMute} report={call.report} onDismissReport={call.dismissReport} t={t} />
           <VoiceBar voiceMode={voiceMode} micStatus={voiceStatus} micError={voiceError} level={voiceLevel} loading={loading} player={player} state={playerState} mentorName={mm.name} />
           <div style={{ borderTop:'1px solid var(--border)', padding:'9px 12px 13px', display:'flex', alignItems:'flex-end', gap:8 }}>
             <div style={{display:'flex',flexDirection:'column',gap:5,maxWidth:250}}>
@@ -252,15 +252,18 @@ export default function BetaPageView() {
                 </select>
               </label>
               <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
+                {mentor==='sarah'&&<a data-testid="call-frozen-anam" href="https://lingora-kr5jm52u2-adolfobalaguer7-1860s-projects.vercel.app/beta" target="_blank" rel="noreferrer" style={{width:'100%',minHeight:44,display:'grid',placeItems:'center',padding:'8px 12px',borderRadius:18,border:'1px solid var(--teal)',color:'var(--teal)',fontSize:13,fontWeight:800,textDecoration:'none'}}>Sarah · llamada original (Anam)</a>}
                 {call.naturalStatus.enabled && mentor==='sarah' &&
                  call.naturalStatus.voices['es-MX']?.sarah
                   ? <button type="button" data-testid="call-start" disabled={call.active}
-                      aria-label="Conversación natural con Sarah, español mexicano"
-                      title="GPT-Live nativo mexicano con Tutor GPT-6.1 y Sarah personalizada mediante Anam. Vídeo en evaluación."
+                      aria-label="Videollamada Sarah FlashHead Lite, español mexicano"
+                      title="GPT-Live mexicano y Sol con vídeo FlashHead Lite gratuito por turnos."
                       onClick={()=>{
-                        const accepted=window.confirm('Conversación natural de Sarah en español mexicano. La prueba dura hasta 4 minutos y 10 segundos; el servidor solicita su cierre a los 4 minutos y 25 segundos. Se cobra GPT-Live por minutos activos y en espera, más GPT-6.1. ¿Continuar?')
+                        const accepted=window.confirm('Prueba FlashHead Lite por turnos (hasta tres clips). Usa datos ficticios: la voz generada por Sarah se enviará al demo público de Hugging Face; nunca la pista de tu micrófono. GPT-Live y Sol conservan su coste habitual. No se alquila GPU. ¿Continuar?')
                         if(!accepted)return
-                        const code=window.prompt('Código privado de la demo de Sarah:')
+                        const trialCode=new URLSearchParams(location.hash.slice(1)).get('flashhead')
+                        const code=trialCode||window.prompt('Código privado de la prueba FlashHead:')
+                        if(trialCode)history.replaceState(null,'',location.pathname+location.search)
                         if(!code?.trim())return
                         setVoiceRegion('es-MX')
                         void call.start(true,'es-MX','natural',code.trim())
@@ -269,7 +272,7 @@ export default function BetaPageView() {
                         border:'1px solid var(--teal)',background:'rgba(0,201,167,.19)',
                         color:'var(--teal)',fontSize:13,fontWeight:800,cursor:call.active?'default':'pointer',
                         opacity:call.active?.5:1}}>
-                      {t('Hablar con Sarah · voz natural (México)')}
+                      {t('Videollamada Sarah · FlashHead Lite')}
                     </button>
                   : <button type="button" data-testid="call-start" disabled={call.active}
                       aria-label={t('Videollamada clásica con ')+mm.name}
@@ -298,7 +301,7 @@ export default function BetaPageView() {
                   {t('Solo voz clásica')}
                 </button>
               </div>
-              <span style={{fontSize:9,color:'var(--dim)',maxWidth:220}}>{t('Sarah personalizada con Anam en evaluación. El vídeo gratuito dura menos de tres minutos; la llamada de voz puede continuar. España todavía requiere una voz validada.')}</span>
+              <span style={{fontSize:9,color:'var(--dim)',maxWidth:220}}>{t('FlashHead Lite: prueba de tres clips con voz natural mexicana, vídeo generado por turnos y sin alquiler GPU. España todavía requiere una voz validada.')}</span>
             </div>
             <button onClick={toggleRec} style={{ width:44, height:44, borderRadius:'50%', border:`1px solid ${recording ? 'var(--coral)' : 'var(--border)'}`, background: recording ? 'rgba(255,107,107,.1)' : 'transparent', color: recording ? 'var(--coral)' : 'var(--muted)', cursor:'pointer' }}>{recording ? t('Stop') : t('Mic')}</button>
             <label style={{ width:44, height:44, borderRadius:'50%', border:'1px solid var(--border)', display:'flex', alignItems:'center', justifyContent:'center', cursor:'pointer', color:'var(--muted)' }}>

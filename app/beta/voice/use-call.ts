@@ -105,13 +105,16 @@ export function useCall(deps:CallDeps){
   const opening=useRef(false)
   const startAbort=useRef<AbortController|null>(null)
   const avatarAccessCode=useRef<string|undefined>(undefined)
+  const flashMode=useRef(false)
+  const [visualEngine,setVisualEngine]=useState<'legacy'|'flashhead'>('legacy')
   const avatar=useSimliAvatar({
+    flashhead:()=>flashMode.current,
     getAccessCode:()=>avatarAccessCode.current,
     getTrack:()=>r.current?.remoteAudioTrack??null,
     getMentor:()=>d.current.mentor(),
     callActive:()=>Boolean(r.current&&!r.current.stopped),
     // Anam owns the synchronized output only after its idle-boundary handover.
-    routeAudio:(useAvatarAudio:boolean)=>{const c=r.current;if(c&&!c.stopped)c.audio.muted=useAvatarAudio},
+    routeAudio:(useAvatarAudio:boolean)=>{const c=r.current;if(c&&!c.stopped)c.audio.muted=flashMode.current||useAvatarAudio},
   })
   // Video is an explicit caller choice, not a hidden third-party opt-in.
   const [engineActive,setEngineActive]=useState<'classic'|'natural'>('classic')
@@ -148,6 +151,7 @@ export function useCall(deps:CallDeps){
     opening.current=false
     startAbort.current?.abort()
     startAbort.current=null
+    const visualReport=avatar.flashReport()
     avatar.stop()
     avatarAccessCode.current=undefined
     const c=r.current
@@ -163,7 +167,7 @@ export function useCall(deps:CallDeps){
         'Mediana desde petición del Tutor hasta evento de voz: '+(median??'sin medición')+' ms.\n'+
         'La métrica no es latencia física de altavoz ni valida pronunciación.\n'+
         'Interrupciones detectadas: '+c.interruptions+'.\n'+
-        'Vaciados efectivos del búfer del avatar: '+c.avatarClears+'.')
+        'Vaciados efectivos del búfer del avatar: '+c.avatarClears+'.'+(visualReport?'\n'+visualReport:''))
     }
     if(c.liveTimer)clearTimeout(c.liveTimer)
     if(c.reconnectTimeout)clearTimeout(c.reconnectTimeout)
@@ -181,13 +185,14 @@ export function useCall(deps:CallDeps){
     c.clip=[];c.pre=[];c.currentWav=null;c.speechQueue=[]
     }
     // Clear the error screen even if getUserMedia failed before CallRuntime existed.
-    setEngineActive('classic');setVideoWanted(false);setRemoteReady(false);setError(null);setListen('off');setPartial('');setSpeakerLevel(0);setLevel(-100);setSpeaking(false);setMuted(false);setPhase('idle')
+    flashMode.current=false;setVisualEngine('legacy');setEngineActive('classic');setVideoWanted(false);setRemoteReady(false);setError(null);setListen('off');setPartial('');setSpeakerLevel(0);setLevel(-100);setSpeaking(false);setMuted(false);setPhase('idle')
   },[avatar.stop])
 
   const start=useCallback(async(video=false,region:SpanishAccent='es-ES',engine:'classic'|'natural'='classic',accessCode?:string)=>{
     if(r.current||opening.current)return
     opening.current=true
     avatarAccessCode.current=engine==='natural'?accessCode:undefined
+    flashMode.current=video&&engine==='natural';setVisualEngine(flashMode.current?'flashhead':'legacy')
     setVideoWanted(video);setRemoteReady(false);setVoiceRegion(region);setEngineActive(engine)
     const generation=++startGeneration.current
     const cancelled=()=>generation!==startGeneration.current
@@ -213,7 +218,7 @@ export function useCall(deps:CallDeps){
       pc=new RTCPeerConnection()
       pc.addTrack(mic.getAudioTracks()[0],mic)
       const channel=pc.createDataChannel('oai-events')
-      const audio=document.createElement('audio');audio.autoplay=true;audio.setAttribute('playsinline','true')
+      const audio=document.createElement('audio');audio.autoplay=true;audio.muted=flashMode.current;audio.setAttribute('playsinline','true')
       audio.style.display='none';document.body.appendChild(audio)
       const c:CallRuntime={pc,mode:engine,liveText:new LiveTranscriptWindow(),liveUsedSeconds:0,liveDelegationOffsetMs:-1,liveSilentTicks:0,avatarClears:0,liveTimer:null,liveStartedAt:0,channel,mic,audio,voiceRegion:region,remoteAudioTrack:null,micCtx:null,micSource:null,micProcessor:null,micGain:null,
         speakerCtx:null,speakerSource:null,analyser:null,silentGain:null,meter:null,reconnectTimeout:null,lock:null,turn:null,sequence:0,stopped:false,
@@ -268,6 +273,7 @@ export function useCall(deps:CallDeps){
       pc.ontrack=e=>{
         if(c.stopped)return
         const stream=e.streams[0]??new MediaStream([e.track]);c.remoteAudioTrack=stream.getAudioTracks()[0]??null;audio.srcObject=stream
+        if(flashMode.current&&c.remoteAudioTrack)avatar.primeFlashHead(c.remoteAudioTrack)
         setRemoteReady(Boolean(c.remoteAudioTrack))
         void audio.play().catch(()=>setError('La reproducción está bloqueada. Toca la pantalla para activar el sonido.'))
         startMeter(stream)
@@ -315,6 +321,9 @@ export function useCall(deps:CallDeps){
               // Clear pending facial frames ONCE on a real barge-in, never on every
               // transcript fragment (which made the avatar stutter frame-by-frame).
               if(c.speaking&&!c.interruptedThisTurn){
+                c.interruptedThisTurn=true;c.interruptions++
+                if(avatar.clearOnInterrupt())c.avatarClears++
+              }else if(flashMode.current&&avatar.flashBusy()&&!c.interruptedThisTurn){
                 c.interruptedThisTurn=true;c.interruptions++
                 if(avatar.clearOnInterrupt())c.avatarClears++
               }
@@ -529,8 +538,9 @@ export function useCall(deps:CallDeps){
     return ()=>document.removeEventListener('visibilitychange',onVis)
   },[])
   useEffect(()=>()=>hangUp(),[hangUp])
+  useEffect(()=>{if(flashMode.current&&avatar.status==='error'&&phase!=='idle'&&phase!=='error'){const why=avatar.message||'El vídeo FlashHead se interrumpió.';hangUp();setError(why);setPhase('error')}},[avatar.status,avatar.message,phase,hangUp])
   const dismissReport=useCallback(()=>setReport(null),[])
   return {phase,active:phase!=='idle'&&phase!=='error',listen,partial,level,error,muted,report,dismissReport,
-    start,hangUp,toggleMute,turnClosed:()=>{},speakerLevel,speaking,avatar,videoWanted,remoteReady,voiceRegion,naturalStatus,engineActive}
+    start,hangUp,toggleMute,turnClosed:()=>{},speakerLevel,speaking,avatar,videoWanted,remoteReady,voiceRegion,naturalStatus,engineActive,visualEngine}
 }
 

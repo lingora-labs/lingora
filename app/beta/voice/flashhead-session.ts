@@ -1,0 +1,149 @@
+'use client'
+// FlashHead consumes the remote Tutor output only. Experimental turn-buffered video,
+// never a second Tutor, never the learner's microphone, never a silent voice fallback.
+import Hls from 'hls.js'
+import {CALL_SAMPLE_RATE,floatToPcm16,resampleLinear,pcm16ChunksToWavBase64} from '../../../lib/voice/call/protocol'
+type Status='off'|'starting'|'live'|'error'
+type Callbacks={status:(s:Status,m:string|null)=>void;playing:(v:boolean)=>void}
+const MAX=3, RATE=CALL_SAMPLE_RATE, CHUNK=RATE*10, TAIL=RATE*.42
+export class FlashHeadSession {
+ private ctx:AudioContext
+ private source:MediaStreamAudioSourceNode
+ private processor:ScriptProcessorNode
+ private gain:GainNode
+ private video:HTMLVideoElement|null=null
+ private hls:Hls|null=null
+ private ctl:AbortController|null=null
+ private queue:string[]=[]
+ private chunks:Int16Array[]=[]
+ private count=0
+ private silence=0
+ private pre:Int16Array[]=[]
+ private preCount=0
+ private discard=false
+ private stopped=false
+ private epoch=0
+ private rendered=0
+ private played=0
+ private firstMs:number[]=[]
+ private hadVideo=false
+ private currentPlaying=false
+ constructor(track:MediaStreamTrack,private pin:string,private cb:Callbacks){
+  if(track.kind!=='audio'||track.readyState!=='live')throw Error('No hay una pista de voz del Tutor.')
+  this.ctx=new AudioContext({sampleRate:RATE})
+  this.source=this.ctx.createMediaStreamSource(new MediaStream([track]))
+  this.processor=this.ctx.createScriptProcessor(2048,1,1)
+  this.gain=this.ctx.createGain();this.gain.gain.value=0
+  this.processor.onaudioprocess=e=>this.capture(e.inputBuffer.getChannelData(0))
+  this.source.connect(this.processor);this.processor.connect(this.gain);this.gain.connect(this.ctx.destination)
+  void this.ctx.resume().catch(()=>this.fail('No se pudo capturar la voz generada del Tutor.'))
+ }
+ get busy(){return !!this.ctl||this.count>0||this.queue.length>0||this.currentPlaying}
+ report(){return 'FlashHead Lite: '+this.rendered+' peticiones de vídeo, '+this.played+' clips reproducidos. Primera disponibilidad del vídeo (ms): '+(this.firstMs.join(', ')||'sin medición')+'.'}
+ attach(video:HTMLVideoElement){
+  if(this.stopped)throw Error('Sesión de vídeo cerrada.')
+  this.video=video;video.muted=false;video.playsInline=true;video.controls=false
+  this.cb.status(this.hadVideo?'live':'starting','FlashHead Lite · esperando voz del Tutor para generar vídeo.')
+  void this.pump()
+ }
+ private capture(raw:Float32Array){
+  if(this.stopped)return
+  let sum=0;for(const n of raw)sum+=n*n
+  const voiced=Math.sqrt(sum/raw.length)>.012
+  const pcm=floatToPcm16(resampleLinear(raw,this.ctx.sampleRate,RATE))
+  if(this.discard){this.silence=voiced?0:this.silence+pcm.length;if(this.silence>=TAIL){this.discard=false;this.silence=0}return}
+  if(this.count===0&&!voiced){
+   this.pre.push(pcm);this.preCount+=pcm.length
+   while(this.preCount>RATE*.18&&this.pre.length>1)this.preCount-=this.pre.shift()!.length
+   return
+  }
+  if(this.count===0){this.chunks=this.pre;this.count=this.preCount;this.pre=[];this.preCount=0}
+  this.chunks.push(pcm);this.count+=pcm.length
+  this.silence=voiced?0:this.silence+pcm.length
+  if(this.count>=CHUNK||this.silence>=TAIL)this.flush()
+ }
+ private flush(){
+  const chunks=this.chunks,n=this.count,voiced=n-this.silence
+  this.chunks=[];this.count=0;this.silence=0;this.pre=[];this.preCount=0
+  if(voiced<RATE*.16||n<RATE*.25||this.rendered+this.queue.length>=MAX)return
+  const wav=pcm16ChunksToWavBase64(chunks)
+  if(wav){this.queue.push(wav);void this.pump()}
+ }
+ private setPlaying(v:boolean){this.currentPlaying=v;this.cb.playing(v)}
+ private releasePlayer(clear:boolean){
+  if(this.hls){this.hls.destroy();this.hls=null}
+  if(this.video){this.video.pause();this.video.onplaying=null;this.video.onended=null;this.video.onerror=null;if(clear){this.video.removeAttribute('src');this.video.load()}}
+  this.setPlaying(false)
+ }
+ private play(src:string,ctl:AbortController,revision:number):Promise<void>{
+  const video=this.video;if(!video)return Promise.reject(Error('No hay pantalla de vídeo.'))
+  this.releasePlayer(true)
+  video.muted=false;video.playsInline=true;video.controls=false
+  return new Promise<void>((resolve,reject)=>{
+   let settled=false
+   const finish=(e?:Error)=>{if(settled)return;settled=true;clearTimeout(timer);ctl.signal.removeEventListener('abort',cancel);this.setPlaying(false);if(e)reject(e);else resolve()}
+   const cancel=()=>finish(Error('interrupted'))
+   const timer=setTimeout(()=>finish(Error('El vídeo no llegó a reproducirse a tiempo.')),65000)
+   ctl.signal.addEventListener('abort',cancel,{once:true})
+   video.onplaying=()=>{if(this.stopped||revision!==this.epoch)return;this.hadVideo=true;this.setPlaying(true);this.cb.status('live','Sarah está hablando · FlashHead Lite.')}
+   video.onended=()=>finish()
+   video.onerror=()=>finish(Error('Error al reproducir el vídeo generado.'))
+   const start=()=>{if(ctl.signal.aborted||revision!==this.epoch)return;void video.play().catch(()=>{video.controls=true;this.cb.status('live','Toca el vídeo para activar sonido y reproducir la respuesta.')})}
+   if(video.canPlayType('application/vnd.apple.mpegurl')){video.src=src;start()}
+   else if(Hls.isSupported()){
+    const hls=new Hls({enableWorker:false,lowLatencyMode:false,startPosition:0,liveSyncDurationCount:1,liveMaxLatencyDurationCount:5,maxBufferLength:12})
+    this.hls=hls
+    hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal)finish(Error('FlashHead: error en el flujo de vídeo.'))})
+    hls.on(Hls.Events.MEDIA_ATTACHED,()=>hls.loadSource(src))
+    hls.on(Hls.Events.MANIFEST_PARSED,start)
+    hls.attachMedia(video)
+   }else finish(Error('Este navegador no puede reproducir el vídeo HLS.'))
+  })
+ }
+ private async pump(){
+  if(this.stopped||this.ctl||!this.video||!this.queue.length)return
+  const wav=this.queue.shift()!,ctl=new AbortController(),revision=this.epoch
+  this.ctl=ctl;this.rendered++
+  this.cb.status(this.hadVideo?'live':'starting','Generando el vídeo de la respuesta…')
+  let playback:Promise<void>|undefined,complete=false
+  try{
+   const response=await fetch('/api/call/flashhead',{method:'POST',signal:ctl.signal,headers:{'content-type':'application/json'},body:JSON.stringify({accessCode:this.pin,consent:true,wav})})
+   if(!response.ok||!response.body)throw Error('Vídeo gratuito no disponible ('+response.status+').')
+   const reader=response.body.getReader(),dec=new TextDecoder();let buffer=''
+   while(true){
+    const {done,value}=await reader.read();if(done)break
+    buffer+=dec.decode(value,{stream:true})
+    const lines=buffer.split('\n');buffer=lines.pop()||''
+    for(const line of lines){
+     if(!line)continue
+     const event=JSON.parse(line)
+     if(event.type==='error')throw Error(event.error||'No se pudo generar el vídeo.')
+     if(event.type==='video'&&!playback){
+      if(typeof event.src!=='string'||!event.src.startsWith('/api/call/flashhead?'))throw Error('Origen de vídeo no válido.')
+      if(typeof event.firstMs==='number')this.firstMs.push(event.firstMs)
+      playback=this.play(event.src,ctl,revision);void playback.catch(()=>{})
+     }
+     if(event.type==='done')complete=true
+    }
+   }
+   if(!complete||!playback)throw Error('El vídeo no se completó.')
+   await playback
+   if(this.stopped||revision!==this.epoch)return
+   this.played++;this.ctl=null
+   if(this.rendered>=MAX){this.fail('Fin de la prueba gratuita de tres clips. Puedes iniciar otra llamada cuando haya cuota.');return}
+   this.cb.status('live','Te escucho · vídeo por turnos.')
+   void this.pump()
+  }catch(e){if(this.stopped||revision!==this.epoch)return;ctl.abort();this.ctl=null;this.fail(e instanceof Error?e.message:'Error audiovisual.')}
+ }
+ interrupt(){
+  if(this.stopped||!this.busy)return false
+  this.epoch++;this.ctl?.abort();this.ctl=null;this.queue=[];this.chunks=[];this.count=0;this.pre=[];this.preCount=0;this.silence=0;this.discard=true
+  this.releasePlayer(true);this.cb.status('starting','Interrupción recibida · esperando la nueva respuesta.')
+  return true
+ }
+ private fail(message:string){if(this.stopped)return;this.dispose();this.cb.status('error',message)}
+ dispose(){
+  if(this.stopped)return;this.stopped=true;this.epoch++;this.ctl?.abort();this.ctl=null;this.queue=[];this.chunks=[];this.pre=[];this.processor.onaudioprocess=null
+  this.processor.disconnect();this.source.disconnect();this.gain.disconnect();void this.ctx.close().catch(()=>{});this.releasePlayer(true)
+ }
+}

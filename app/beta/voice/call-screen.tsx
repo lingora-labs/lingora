@@ -26,9 +26,9 @@ function CallAvatar({mentorName,speakerLevel,speaking}:{mentorName:string;speake
   </div>
 }
 
-export function CallScreen({ phase, listen, partial, level, speakerLevel=0, realSpeaking=false, muted, loading, state, mentorName, avatar, videoWanted=false, remoteReady=false, voiceRegion='es-ES', engineActive='classic', error, onHangUp, onMute, report, onDismissReport, t }: {
+export function CallScreen({ phase, listen, partial, level, speakerLevel=0, realSpeaking=false, muted, loading, state, mentorName, avatar, videoWanted=false, remoteReady=false, voiceRegion='es-ES', engineActive='classic', visualEngine='legacy', error, onHangUp, onMute, report, onDismissReport, t }: {
   phase: CallPhase; listen: ListenStatus; partial: string; level: number; speakerLevel?: number; realSpeaking?: boolean; muted: boolean; loading: boolean
-  state: PlayerState | null; mentorName: string; avatar?: AvatarControls; videoWanted?: boolean; remoteReady?: boolean; voiceRegion?: 'es-ES'|'es-MX'; engineActive?: 'classic'|'natural'; error: string | null; onHangUp: () => void; onMute: () => void; report?: string | null; onDismissReport?: () => void; t: (s: string) => string
+  state: PlayerState | null; mentorName: string; avatar?: AvatarControls; videoWanted?: boolean; remoteReady?: boolean; voiceRegion?: 'es-ES'|'es-MX'; engineActive?: 'classic'|'natural'; visualEngine?:'legacy'|'flashhead'; error: string | null; onHangUp: () => void; onMute: () => void; report?: string | null; onDismissReport?: () => void; t: (s: string) => string
 }) {
   const videoRef=useRef<HTMLVideoElement>(null)
   const avatarAudioRef=useRef<HTMLAudioElement>(null)
@@ -69,7 +69,7 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
         background:'#071120',color:'#f3f8fb',height:'100dvh',overflow:'hidden'}}>
       <header style={{flexShrink:0,display:'flex',alignItems:'center',justifyContent:'space-between',
         gap:10,padding:'max(12px, env(safe-area-inset-top)) 16px 12px',borderBottom:'1px solid rgba(255,255,255,.09)'}}>
-        <div style={{fontSize:14,fontWeight:800,letterSpacing:'.04em'}}>LINGORA <span style={{color:'#8ca9b5',fontWeight:500}}>· {engineActive==='natural'?'LIVE':'CALL clásico'}</span></div>
+        <div style={{fontSize:14,fontWeight:800,letterSpacing:'.04em'}}>LINGORA <span style={{color:'#8ca9b5',fontWeight:500}}>· {visualEngine==='flashhead'?'FLASHHEAD · por turnos':engineActive==='natural'?'LIVE':'CALL clásico'}</span></div>
         <span style={{fontSize:12,color:'#e6f5f4'}}>{mentorName}{isAlex?' · identidad no binaria':''}<span style={{fontSize:11,color:'#8de0d5',marginLeft:8}}>{voiceRegion==='es-MX'?'México':'España'} · prueba</span></span>
         <span style={{fontSize:11,color:phase==='live'?'#00c9a7':'#adc2ce'}}>{phase==='live'?'● En llamada':phase==='connecting'?'Conectando':'Llamada'}</span>
       </header>
@@ -78,10 +78,10 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
         style={{height:'50dvh',flexShrink:0,position:'relative',width:'100%',maxWidth:780,
           margin:'0 auto',overflow:'hidden',background:'radial-gradient(circle at 50% 35%, #17354e 0%, #0c1d32 50%, #07111e 100%)',
           borderBottom:'1px solid rgba(0,201,167,.24)'}}>
-        <video ref={videoRef} muted autoPlay playsInline data-testid="call-simli-video"
-          style={{display:'block',width:'100%',height:'100%',objectFit:'cover',objectPosition:'center 20%',
+        <video ref={videoRef} muted={visualEngine!=='flashhead'} autoPlay playsInline data-testid="call-simli-video"
+          style={{display:'block',width:'100%',height:'100%',objectFit:visualEngine==='flashhead'?'contain':'cover',objectPosition:'center 20%',
             opacity:isVideoLive?1:0,transition:'opacity .25s ease'}}/>
-        <div data-local-avatar style={{position:'absolute',inset:0,display:mentorName.toLowerCase()==='sarah'&&isVideoLive?'block':'none'}}/>
+        <div data-local-avatar style={{position:'absolute',inset:0,display:visualEngine!=='flashhead'&&mentorName.toLowerCase()==='sarah'&&isVideoLive?'block':'none'}}/>
         {!isVideoLive&&<div style={{position:'absolute',inset:0,display:'flex',flexDirection:'column',
           justifyContent:'center',alignItems:'center',gap:14,padding:18,textAlign:'center'}}>
           {showVideo?<>
@@ -107,7 +107,7 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
             {isAlex?'Alex · identidad no binaria':mentorName.toLowerCase()==='sarah'?'Sarah · LINGORA':mentorName+' · avatar de catálogo'}
           </span>
           <span style={{padding:'6px 10px',borderRadius:20,background:'rgba(3,11,22,.78)',
-            fontSize:10,color:'#8be3d1'}}>{isVideoLive?(avatar?.audioRoute==='avatar'?'Audio y vídeo de Anam':'Vídeo Simli · voz WebRTC directa'):'Vídeo de prueba'}</span>
+            fontSize:10,color:'#8be3d1'}}>{isVideoLive?(visualEngine==='flashhead'?'Audio y vídeo FlashHead':avatar?.audioRoute==='avatar'?'Audio y vídeo de Anam':'Vídeo Simli · voz WebRTC directa'):'Vídeo de prueba'}</span>
         </div>}
       </section>
       <audio ref={avatarAudioRef} muted autoPlay playsInline aria-hidden style={{display:'none'}}/>
@@ -131,7 +131,7 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
       <footer style={{flexShrink:0,padding:'10px 12px max(12px, env(safe-area-inset-bottom))',
         borderTop:'1px solid rgba(255,255,255,.1)',background:'#101d30',display:'flex',
         flexWrap:'wrap',gap:8,justifyContent:'center',alignItems:'center'}}>
-        {avatar&&<button type="button" data-testid="call-avatar-toggle"
+        {avatar&&visualEngine!=='flashhead'&&<button type="button" data-testid="call-avatar-toggle"
           disabled={phase!=='live'||!remoteReady||avatar.status==='starting'}
           onClick={()=>{
             if(avatar.status==='live')avatar.stop()

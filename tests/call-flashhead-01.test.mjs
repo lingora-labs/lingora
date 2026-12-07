@@ -1,0 +1,17 @@
+import fs from 'node:fs'
+import assert from 'node:assert/strict'
+const read=p=>fs.readFileSync(new URL('../'+p,import.meta.url),'utf8')
+const route=read('app/api/call/flashhead/route.ts'),session=read('app/beta/voice/flashhead-session.ts'),call=read('app/beta/voice/use-call.ts'),view=read('app/beta/beta-page-view.tsx')
+assert.match(route,/VERCEL_ENV==='preview'/)
+assert.match(route,/VERCEL_GIT_COMMIT_REF===BRANCH/)
+assert.match(route,/timingSafeEqual/)
+assert.match(route,/createHmac/)
+assert.match(route,/'lite',file\(paths\[0\]\),file\(paths\[1\]\)/)
+assert.match(session,/createMediaStreamSource\(new MediaStream\(\[track\]\)\)/)
+assert.doesNotMatch(session,/getUserMedia/)
+assert.match(call,/avatar\.primeFlashHead\(c.remoteAudioTrack\)/)
+assert.match(call,/audio\.muted=flashMode\.current/)
+assert.match(view,/call-frozen-anam/)
+assert.match(view,/40b8916|lingora-kr5jm52u2/)
+assert.match(session,/this\.ctl\?\.abort\(\)/)
+console.log('PASS FlashHead isolated trial: only Tutor output, signed HLS, original frozen link, bounded trial')

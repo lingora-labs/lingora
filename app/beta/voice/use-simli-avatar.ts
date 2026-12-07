@@ -2,13 +2,16 @@
 // Optional renderers consume only the Tutor output. Anam returns synchronized
 // audio/video; the original WebRTC audio remains available as the fallback.
 import {useCallback,useEffect,useRef,useState} from 'react'
+import {FlashHeadSession} from './flashhead-session'
 type AvatarStatus='off'|'starting'|'live'|'error'
 type AvatarClient={start():Promise<void>;stop():Promise<void>;listenToMediastreamTrack(t:MediaStreamTrack):void;ClearBuffer():void;on(event:string,cb:(value?:unknown)=>void):void}
-interface Deps{getAccessCode:()=>string|undefined;getTrack:()=>MediaStreamTrack|null;getMentor:()=>string;callActive:()=>boolean;routeAudio:(useSimli:boolean)=>void}
+interface Deps{flashhead?:()=>boolean;getAccessCode:()=>string|undefined;getTrack:()=>MediaStreamTrack|null;getMentor:()=>string;callActive:()=>boolean;routeAudio:(useSimli:boolean)=>void}
 const LIMIT_MS=245_000
 export function useSimliAvatar(deps:Deps){
   const latest=useRef(deps);latest.current=deps
   const client=useRef<AvatarClient|null>(null)
+  const flash=useRef<FlashHeadSession|null>(null)
+  const [playing,setPlaying]=useState(false)
   const local=useRef<{dispose:()=>void;interrupt:()=>boolean}|null>(null)
   const attempt=useRef(0)
   const expiry=useRef<ReturnType<typeof setTimeout>|null>(null)
@@ -18,6 +21,7 @@ export function useSimliAvatar(deps:Deps){
   const clearExpiry=()=>{if(expiry.current){clearTimeout(expiry.current);expiry.current=null}}
   const stop=useCallback(()=>{
     attempt.current++
+    flash.current?.dispose();flash.current=null;setPlaying(false)
     local.current?.dispose();local.current=null
     clearExpiry()
     // Restore LINGORA audio FIRST. Closing Simli must never silence the canonical call.
@@ -27,7 +31,17 @@ export function useSimliAvatar(deps:Deps){
     if(active){try{active.ClearBuffer()}catch{}void active.stop().catch(()=>{})}
     setStatus('off');setMessage(null)
   },[])
+  const primeFlashHead=useCallback((track:MediaStreamTrack)=>{
+    if(!latest.current.flashhead?.()||flash.current)return
+    const pin=latest.current.getAccessCode();if(!pin){setStatus('error');setMessage('Falta autorización de la prueba FlashHead.');return}
+    try{flash.current=new FlashHeadSession(track,pin,{status:(s,m)=>{setStatus(s);setMessage(m)},playing:setPlaying})}
+    catch(e){setStatus('error');setMessage(e instanceof Error?e.message:'No se pudo capturar la voz del Tutor.')}
+  },[])
   const start=useCallback(async(video:HTMLVideoElement|null,audio:HTMLAudioElement|null)=>{
+    if(latest.current.flashhead?.()){
+      if(!video||!flash.current){setStatus('error');setMessage('No hay pista de voz para FlashHead.');return}
+      latest.current.routeAudio(true);setAudioRoute('avatar');try{flash.current.attach(video)}catch(e){setStatus('error');setMessage(e instanceof Error?e.message:'FlashHead no disponible.')};return
+    }
     if(status==='starting'||status==='live')return
     const track=latest.current.getTrack()
     if(!video||!audio||!track||track.readyState!=='live'||!latest.current.callActive()){
@@ -173,12 +187,13 @@ export function useSimliAvatar(deps:Deps){
   },[status])
   const clearOnInterrupt=useCallback(()=>{
     // Preserve the call; clear stale generated video/audio on student interruption.
+    if(flash.current)return flash.current.interrupt()
     if(local.current)return local.current.interrupt()
     const active=client.current
     if(!active)return false
     try{active.ClearBuffer();return true}catch{return false}
   },[])
-  useEffect(()=>()=>{attempt.current++;local.current?.dispose();local.current=null;clearExpiry();latest.current.routeAudio(false);const c=client.current;client.current=null;if(c)void c.stop().catch(()=>{})},[])
-  return {status,message,start,stop,clearOnInterrupt,audioRoute}
+  useEffect(()=>()=>{attempt.current++;flash.current?.dispose();flash.current=null;local.current?.dispose();local.current=null;clearExpiry();latest.current.routeAudio(false);const c=client.current;client.current=null;if(c)void c.stop().catch(()=>{})},[])
+  return {status,message,start,stop,clearOnInterrupt,audioRoute,primeFlashHead,playing,flashBusy:()=>flash.current?.busy??false,flashReport:()=>flash.current?.report()??''}
 }
 
