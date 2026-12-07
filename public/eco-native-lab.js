@@ -88,7 +88,7 @@ $('start').onclick=async()=>{
     r.ws.onopen=()=>{
       const native='Eres una interlocutora para una prueba de audio en español. Conversa de forma cálida y espontánea, escucha pausas y cede el turno si te interrumpen. No corrijas pronunciación sin evidencia.';
       const delegated='Eres exclusivamente la superficie de escucha y voz de LINGORA. Para toda pregunta sustantiva o enseñanza llama a consultar_sol con la intención comprendida del audio; no transcribas como mecanismo de escucha. No inventes ni enseñes por tu cuenta. Comunica fielmente el resultado de Sol con voz natural; si falla, dilo. Si el alumno cambia de intención, abandona la respuesta anterior.';
-      const setup={model:'models/'+MODEL,responseModalities:['AUDIO'],systemInstruction:{parts:[{text:mode==='sol'?delegated:native}]},realtimeInputConfig:{activityHandling:'START_OF_ACTIVITY_INTERRUPTS'},speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:'Aoede'}}}};
+      const setup={model:'models/'+MODEL,generationConfig:{responseModalities:['AUDIO'],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:'Aoede'}}}},systemInstruction:{parts:[{text:mode==='sol'?delegated:native}]},realtimeInputConfig:{activityHandling:'START_OF_ACTIVITY_INTERRUPTS'}};
       if(mode==='sol')setup.tools=[{functionDeclarations:[{name:'consultar_sol',description:'Delegar una petición pedagógica o pregunta sustantiva al Tutor canónico. La intención proviene de la comprensión del audio nativo, no de un ASR separado.',parameters:{type:'OBJECT',properties:{intent:{type:'STRING'}},required:['intent']}}]}];
       send(r,{setup});log('setup_sent',{model:MODEL,mode,voice:'Aoede',captureRate:r.ctx.sampleRate,echoCancellation:r.stream.getAudioTracks()[0]?.getSettings().echoCancellation??null})
     };
