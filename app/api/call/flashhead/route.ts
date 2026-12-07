@@ -95,7 +95,7 @@ export async function GET(req:NextRequest){
  if(!validPath(p)||!Number.isInteger(n)||n<now||n>now+245||!equal(sig,sign(p,exp)))return new Response(null,{status:403,headers})
  try{
   const r=await fetch(ROOT+p,{signal:AbortSignal.timeout(12000),cache:'no-store',redirect:'error'})
-  if(!r.ok)return new Response(null,{status:502,headers})
+  if(!r.ok){console.warn('[flashhead-media]',JSON.stringify({kind:p.endsWith('.ts')?'segment':'playlist',status:r.status}));return new Response(null,{status:502,headers})}
   if(p.endsWith('.ts'))return new Response(r.body,{headers:{...headers,'Content-Type':'video/mp2t'}})
   const list=await r.text();if(list.length>30000||!list.startsWith('#EXTM3U'))throw Error()
   const rewritten=list.split(/\r?\n/).map(line=>{
@@ -103,6 +103,9 @@ export async function GET(req:NextRequest){
    if(!/^[a-f0-9-]{36}\.ts$/.test(line))throw Error()
    return url(directory(p)+line,exp)
   }).join('\n')
-  return new Response(rewritten,{headers:{...headers,'Content-Type':'application/vnd.apple.mpegurl'}})
- }catch{return new Response(null,{status:502,headers})}
+  const complete=rewritten.includes('#EXT-X-ENDLIST')
+  const manifest=complete?rewritten.replace('#EXT-X-PLAYLIST-TYPE:EVENT','#EXT-X-PLAYLIST-TYPE:VOD').replace(/#EXT-X-DISCONTINUITY\r?\n(?=#EXT-X-ENDLIST)/,''):rewritten
+  console.info('[flashhead-media]',JSON.stringify({kind:'playlist',complete,segments:manifest.split('\n').filter(l=>l.startsWith('/api/call/flashhead?')).length}))
+  return new Response(manifest,{headers:{...headers,'Content-Type':'application/vnd.apple.mpegurl'}})
+ }catch{console.warn('[flashhead-media]',JSON.stringify({kind:p.endsWith('.ts')?'segment':'playlist',error:'fetch_or_manifest'}));return new Response(null,{status:502,headers})}
 }

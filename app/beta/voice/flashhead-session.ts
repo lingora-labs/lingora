@@ -31,6 +31,7 @@ export class FlashHeadSession {
  private playedSeconds=0
  private clipProgress=0
  private firstMs:number[]=[]
+ private playerFailures:string[]=[]
  private playbackMs:number[]=[]
  private sizes=new Set<string>()
  private renderedAudioMs=0
@@ -48,7 +49,7 @@ export class FlashHeadSession {
   void this.ctx.resume().catch(()=>this.fail('No se pudo capturar la voz generada del Tutor.'))
  }
  get busy(){return !!this.ctl||this.count>0||this.queue.length>0||this.currentPlaying}
- report(){return 'FlashHead Lite · duración de sesión: '+Math.round((performance.now()-this.startedAt)/1000)+' s; '+this.rendered+' peticiones, '+this.played+' clips reproducidos; '+this.failures+' fallos de vídeo; '+this.playedSeconds.toFixed(1)+' s de vídeo reproducido completo; audio enviado '+Math.round(this.renderedAudioMs/1000)+' s. Primera disponibilidad (ms): '+(this.firstMs.join(', ')||'sin medición')+'. Inicio real de reproducción (ms): '+(this.playbackMs.join(', ')||'sin medición')+'. Resolución recibida: '+([...this.sizes].join(', ')||'sin medición')+'.'}
+ report(){return 'FlashHead Lite · duración de sesión: '+Math.round((performance.now()-this.startedAt)/1000)+' s; '+this.rendered+' peticiones, '+this.played+' clips reproducidos; '+this.failures+' fallos de vídeo; '+this.playedSeconds.toFixed(1)+' s de vídeo reproducido completo; errores del reproductor: '+(this.playerFailures.join(', ')||'ninguno')+'; audio enviado '+Math.round(this.renderedAudioMs/1000)+' s. Primera disponibilidad (ms): '+(this.firstMs.join(', ')||'sin medición')+'. Inicio real de reproducción (ms): '+(this.playbackMs.join(', ')||'sin medición')+'. Resolución recibida: '+([...this.sizes].join(', ')||'sin medición')+'.'}
  attach(video:HTMLVideoElement){
   if(this.stopped)throw Error('Sesión de vídeo cerrada.')
   this.video=video;video.muted=false;video.playsInline=true;video.controls=false
@@ -81,8 +82,9 @@ export class FlashHeadSession {
  }
  private setPlaying(v:boolean){this.currentPlaying=v;this.cb.playing(v)}
  private releasePlayer(clear:boolean){
+  if(this.video){this.video.onplaying=null;this.video.onended=null;this.video.onerror=null;this.video.pause()}
   if(this.hls){this.hls.destroy();this.hls=null}
-  if(this.video){this.video.pause();this.video.onplaying=null;this.video.onended=null;this.video.onerror=null;if(clear){this.video.removeAttribute('src');this.video.load()}}
+  if(clear&&this.video){this.video.removeAttribute('src');this.video.load()}
   this.setPlaying(false)
  }
  private play(src:string,ctl:AbortController,revision:number,requestedAt:number):Promise<void>{
@@ -98,17 +100,18 @@ export class FlashHeadSession {
    let started=false
    video.onplaying=()=>{if(this.stopped||revision!==this.epoch)return;this.hadVideo=true;this.setPlaying(true);if(!started){started=true;this.playbackMs.push(Math.round(performance.now()-requestedAt));if(video.videoWidth&&video.videoHeight)this.sizes.add(video.videoWidth+' × '+video.videoHeight)}this.cb.status('live','Sarah está hablando · '+(video.videoWidth&&video.videoHeight?video.videoWidth+' × '+video.videoHeight+' px':'FlashHead Lite'))}
    video.onended=()=>{this.clipProgress=video.currentTime;finish()}
-   video.onerror=()=>finish(Error('Error al reproducir el vídeo generado.'))
-   const start=()=>{if(ctl.signal.aborted||revision!==this.epoch)return;void video.play().catch(()=>{video.controls=true;this.cb.status('live','Toca el vídeo para activar sonido y reproducir la respuesta.')})}
-   if(video.canPlayType('application/vnd.apple.mpegurl')){video.src=src;start()}
-   else if(Hls.isSupported()){
+   video.onerror=()=>{if(this.stopped||revision!==this.epoch||!video.error)return;const code='MEDIA_'+video.error.code;this.playerFailures.push(code);finish(Error('Error de reproducción '+code+'.'))}
+   const start=()=>{if(ctl.signal.aborted||revision!==this.epoch)return;void video.play().catch(e=>{if(ctl.signal.aborted||revision!==this.epoch)return;if(e?.name==='NotAllowedError'){video.controls=true;this.cb.status('live','Toca el vídeo para activar sonido y reproducir la respuesta.')}else if(e?.name!=='AbortError'){const code='PLAY_'+String(e?.name||'ERROR');this.playerFailures.push(code);finish(Error('No se pudo iniciar la reproducción: '+code))}})}
+   // Prefer tested MSE rather than an ambiguous native HLS capability response.
+   if(Hls.isSupported()){
     const hls=new Hls({enableWorker:false,lowLatencyMode:false,startPosition:0,liveSyncDurationCount:3,maxBufferLength:24})
     this.hls=hls
-    hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal)finish(Error('FlashHead: error en el flujo de vídeo.'))})
+    hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal&&revision===this.epoch&&!this.stopped){const code='HLS_'+String(data.details);this.playerFailures.push(code);finish(Error('Error de reproducción '+code+'.'))}})
     hls.on(Hls.Events.MEDIA_ATTACHED,()=>hls.loadSource(src))
     hls.on(Hls.Events.MANIFEST_PARSED,start)
     hls.attachMedia(video)
-   }else finish(Error('Este navegador no puede reproducir el vídeo HLS.'))
+   }else if(video.canPlayType('application/vnd.apple.mpegurl')){video.src=src;start()}
+   else finish(Error('Este navegador no puede reproducir el vídeo HLS.'))
   })
  }
  private async pump(){
@@ -116,7 +119,7 @@ export class FlashHeadSession {
   const wav=this.queue.shift()!,ctl=new AbortController(),revision=this.epoch
   this.ctl=ctl;this.clipProgress=0;this.rendered++;const requestedAt=performance.now();this.renderedAudioMs+=Math.max(0,(Math.floor(wav.length*3/4)-44)/48)
   this.cb.status(this.hadVideo?'live':'starting','Generando el vídeo de la respuesta…')
-  let playback:Promise<void>|undefined,complete=false
+  let source:string|undefined,complete=false
   try{
    const response=await fetch('/api/call/flashhead',{method:'POST',signal:ctl.signal,headers:{'content-type':'application/json'},body:JSON.stringify({accessCode:this.pin,consent:true,wav})})
    if(!response.ok||!response.body)throw Error(response.status===429?'Límite de peticiones de la prueba gratuita alcanzado.':'Vídeo gratuito no disponible ('+response.status+').')
@@ -129,16 +132,17 @@ export class FlashHeadSession {
      if(!line)continue
      const event=JSON.parse(line)
      if(event.type==='error')throw Error(event.quota?'Cuota gratuita agotada.':event.error||'No se pudo generar el vídeo.')
-     if(event.type==='video'&&!playback){
+     if(event.type==='video'&&!source){
       if(typeof event.src!=='string'||!event.src.startsWith('/api/call/flashhead?'))throw Error('Origen de vídeo no válido.')
       if(typeof event.firstMs==='number')this.firstMs.push(event.firstMs)
-      playback=this.play(event.src,ctl,revision,requestedAt);void playback.catch(()=>{})
+      source=event.src
      }
      if(event.type==='done')complete=true
     }
    }
-   if(!complete||!playback)throw Error('El vídeo no se completó.')
-   await playback
+   if(!complete||!source)throw Error('El vídeo no se completó.')
+   // The upstream EVENT manifest changes during generation; consume finalized VOD.
+   await this.play(source,ctl,revision,requestedAt)
    if(this.stopped||revision!==this.epoch)return
    this.played++;this.playedSeconds+=this.clipProgress;this.ctl=null
    if(!this.count&&!this.queue.length){this.cb.turnLock(false);this.cb.status('live','Tu turno · te escucho.')}
