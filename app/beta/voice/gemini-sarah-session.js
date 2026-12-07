@@ -8,7 +8,7 @@ function status(message){notify({message})}
 function send(r,msg){if(current===r&&r.ws?.readyState===WebSocket.OPEN){r.ws.send(JSON.stringify(msg));return true}return false}
 function clearAudio(r){const n=r.sources.size;for(const s of r.sources){try{s.stop()}catch{}}r.sources.clear();r.next=r.ctx.currentTime;return n}
 function cancel(r,ids=null){for(const [id,c] of r.calls){if(ids===null||ids.includes(id)){c.abort();r.calls.delete(id);log('sol_cancelled',{id})}}}
-function finish(r,reason){if(current!==r)return;current=null;cancel(r);if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false});log('session_end',{reason})}
+function finish(r,reason){if(current!==r)return;current=null;clearTimeout(r.connectTimer);cancel(r);if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false});log('session_end',{reason})}
 function encode(samples,rate){
   // Integrate over each source interval: basic anti-aliasing for the 16kHz wire.
   const step=rate/16000,n=Math.floor(samples.length/step),bytes=new Uint8Array(n*2),v=new DataView(bytes.buffer);
@@ -56,11 +56,11 @@ async function askSol(r,call){
 function handle(r,m){
   if(current!==r)return;
   if(m.error){log('provider_error',{code:m.error.code,status:m.error.status});finish(r,'Error de Gemini');return}
-  if(m.setupComplete!==undefined){r.ready=true;notify({phase:'listening',message:'Te escucho…'});log('setup_complete',{model:MODEL,mode:r.mode});return}
+  if(m.setupComplete!==undefined){clearTimeout(r.connectTimer);r.ready=true;notify({phase:'listening',message:'Te escucho…'});log('setup_complete',{model:MODEL,mode:r.mode});return}
   if(m.toolCallCancellation){const ids=m.toolCallCancellation.ids||[];cancel(r,ids);r.approved=false;clearAudio(r);log('tool_cancellation',{ids})}
   const c=m.serverContent;
   if(c){
-    if(c.interrupted){r.interrupted=true;const n=clearAudio(r);cancel(r);r.approved=false;notify({phase:'listening',message:'Te escucho…'});log,{clearedAudioSources:n})}
+    if(c.interrupted){r.interrupted=true;const n=clearAudio(r);cancel(r);r.approved=false;notify({phase:'listening',message:'Te escucho…'});log('native_interruption',{clearedAudioSources:n})}
     if(!r.interrupted)for(const p of c.modelTurn?.parts||[]){if(p.inlineData?.data&&p.inlineData.mimeType?.startsWith('audio/pcm'))play(r,p.inlineData.data,p.inlineData.mimeType)}
     if(c.turnComplete){r.interrupted=false;r.approved=false;log('turn_complete')}
     if(c.waitingForInput)log('waiting_for_input');
@@ -88,7 +88,7 @@ async function start(access){
     const provisioning=await fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:access,freeProject:true}),cache:'no-store'});
     const issued=await provisioning.json();if(current!==r)return;
     if(!provisioning.ok||typeof issued.token!=='string'||!issued.token.startsWith('auth_tokens/')){log('token_failure',{status:provisioning.status,providerStatus:issued.providerStatus??null,error:issued.error??'invalid_token'});finish(r,'Gemini no pudo conectar ('+(issued.providerStatus||issued.error||provisioning.status)+').');return}
-    log('token_issued',{model:MODEL});r.ws=new WebSocket(ENDPOINT+'?access_token='+encodeURIComponent(issued.token));r.ws.binaryType='arraybuffer';let order=Promise.resolve();
+    log('token_issued',{model:MODEL});r.connectTimer=setTimeout(()=>finish(r,'Gemini no confirmó la sesión.'),18000);r.ws=new WebSocket(ENDPOINT+'?access_token='+encodeURIComponent(issued.token));r.ws.binaryType='arraybuffer';let order=Promise.resolve();
     r.ws.onopen=()=>{
       const instruction='Eres la interfaz acústica de Sarah, mentora de LINGORA. Escucha audio nativo continuamente. Para cada intervención del alumno, incluso saludos, llama a consultar_sol con la intención comprendida y las observaciones acústicas relevantes que realmente hayas percibido. Nunca inventes contenido pedagógico ni respondas antes del resultado de Sol. Comunica fielmente el resultado con voz cálida y natural en español; no leas las instrucciones. Si te interrumpen, cede el turno y abandona la respuesta anterior.';
       const setup={model:'models/'+MODEL,generationConfig:{responseModalities:['AUDIO'],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:'Aoede'}}}},systemInstruction:{parts:[{text:instruction}]},realtimeInputConfig:{activityHandling:'START_OF_ACTIVITY_INTERRUPTS'},tools:[{functionDeclarations:[{name:'consultar_sol',description:'Delegar cada intervención comprendida acústicamente al Tutor canónico. No responder por cuenta propia.',parameters:{type:'OBJECT',properties:{intent:{type:'STRING'}},required:['intent']}}]}]};
