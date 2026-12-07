@@ -20,12 +20,14 @@ import type { ArtifactSignal } from '../../lib/artifact-signal'
 import { creditLearningProgress } from '../../lib/progress-tokens'
 import type { ArtifactFailure } from './artifact-side-effect'
 import { ecoPreview, ecoSession, ecoVariant, solCost } from '../mentors/eco-cache'
+import {labPreview,labContext} from '../mentors/eco-lab-context'
 
 interface SSEDelta { delta: string }
 /** 7.5 P1-A: what the recognizer heard, sent before the Tutor answers so the student sees it at once. */
 interface SSEVoice { voice: { transcript: string; uncertain: string[]; asrModel: string; asrMs: number } }
 interface SSEDone {
   done: true
+  labUsage?: unknown
   turnState?: 'complete' | 'complete_with_failures' | 'failed'
   servedModel?: string
   voice?: SSEVoice['voice']
@@ -303,6 +305,7 @@ export function executePlanStream(
         emit({
           done: true,
           servedModel: stream.servedModel,
+          ...(labPreview()&&labContext.getStore()&&stream.usage?{labUsage:{...stream.usage,...solCost(stream.usage),variant:ecoVariant()}}:{}),
           ...(voiceFacts ? { voice: voiceFacts } : {}),
           state: wireState,
           ...(artifact ? { artifact } : {}),

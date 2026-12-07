@@ -1,13 +1,15 @@
 // ECO-01: transport experiment only; no additional cognitive authority.
 import { createHash } from 'node:crypto'
+import {labContext,labPreview} from './eco-lab-context'
 export type EcoVariant = 'A' | 'B' | 'C'
 export const ECO_BRANCH = 'ae/7-7-sol-6-1-evaluation-eco-01'
 export function ecoVariant(env: NodeJS.ProcessEnv = process.env): EcoVariant {
+  if(labPreview(env))return labContext.getStore()?.variant??'A'
   if (env.VERCEL_ENV !== 'preview' || env.VERCEL_GIT_COMMIT_REF !== ECO_BRANCH) return 'A'
   return env.LINGORA_ECO_VARIANT === 'A' || env.LINGORA_ECO_VARIANT === 'B' ? env.LINGORA_ECO_VARIANT : 'C'
 }
 export function ecoPreview(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.VERCEL_ENV === 'preview' && env.VERCEL_GIT_COMMIT_REF === ECO_BRANCH
+  return labPreview(env)||(env.VERCEL_ENV === 'preview' && env.VERCEL_GIT_COMMIT_REF === ECO_BRANCH)
 }
 export function ecoSystemMessages(variant: EcoVariant, legacy: string, stable: string, dynamic: string) {
   if (variant === 'A') return [{role:'system',content:legacy}]
