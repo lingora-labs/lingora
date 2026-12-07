@@ -280,7 +280,7 @@ export default function BetaPageView() {
                         background:'rgba(0,201,167,.13)',color:'var(--teal)',fontWeight:800,fontSize:12}}>
                       {t('Videollamada clásica')}
                     </button>}
-                {call.naturalStatus.enabled && mentor==='sarah' &&
+                {call.naturalStatus.enabled && String(mentor)==='sarah' &&
                  call.naturalStatus.voices['es-MX']?.sarah &&
                   <button type="button" data-testid="call-classic-start" disabled={call.active}
                     title={t('Versión anterior: voz sintetizada por fragmentos y acento experimental')}
