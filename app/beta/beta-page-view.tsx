@@ -14,9 +14,17 @@ import { CHAT_CSS } from '../../lib/content/markdown'
 import type { SpanishAccent } from '../../lib/voice/call/realtime-protocol'
 
 export default function BetaPageView() {
-  React.useEffect(()=>{const access=new URLSearchParams(location.hash.slice(1)).get('access');if(access){try{sessionStorage.setItem('lingora.sarah.native.access',access)}catch{};history.replaceState(null,'',location.pathname+location.search)}},[])
   const [exportStatus, setExportStatus] = React.useState<string | null>(null)
   const [showSpace, setShowSpace] = React.useState(false)
+  const [accessPrompt, setAccessPrompt] = React.useState(false)
+  const [accessInput, setAccessInput] = React.useState('')
+  const [accessRejected, setAccessRejected] = React.useState(false)
+  const accessRef = React.useRef('')
+  React.useEffect(()=>{
+    const access=new URLSearchParams(location.hash.slice(1)).get('access')
+    if(access){accessRef.current=access;try{sessionStorage.setItem('lingora.sarah.native.access',access)}catch{};history.replaceState(null,'',location.pathname+location.search)}
+    else {try{accessRef.current=sessionStorage.getItem('lingora.sarah.native.access')||''}catch{}}
+  },[])
   // The region is a REAL call/TTS preference, but this Realtime model has no certified
   // region-native voice. Do not label the current output as a native voice.
   const [voiceRegion,setVoiceRegion]=React.useState<SpanishAccent>('es-ES')
@@ -39,16 +47,28 @@ export default function BetaPageView() {
   const nativeDelegate=React.useRef(sendNativeTurn)
   nativeDelegate.current=sendNativeTurn
   React.useEffect(()=>{
-    nativeController.current=createGeminiSarahSession((patch:Partial<NativeView>)=>setNative(prev=>({...prev,...patch})),(intent:string,signal:AbortSignal,acoustic?:unknown)=>nativeDelegate.current(intent,signal,acoustic),()=>nativeCanvas.current)
+    nativeController.current=createGeminiSarahSession((patch:Partial<NativeView>&{accessRejected?:boolean})=>{
+      if(patch.accessRejected){
+        accessRef.current='';try{sessionStorage.removeItem('lingora.sarah.native.access')}catch{}
+        setAccessRejected(true)
+      }
+      setNative(prev=>({...prev,...patch}))
+    },(intent:string,signal:AbortSignal,acoustic?:unknown)=>nativeDelegate.current(intent,signal,acoustic),()=>nativeCanvas.current)
     return()=>{nativeController.current?.stop();nativeController.current=null}
   },[])
-  const startNative=()=>{
-    if(native.phase!=='idle'||loading||recording||call.active)return
-    let access=''
-    try{access=sessionStorage.getItem('lingora.sarah.native.access')||''}catch{}
+  const startNativeWithAccess=(access:string)=>{
+    if(native.phase!=='idle'||loading||recording||call.active||!access)return
+    accessRef.current=access
+    try{sessionStorage.setItem('lingora.sarah.native.access',access)}catch{}
+    setAccessPrompt(false);setAccessInput('');setAccessRejected(false)
     void setVoiceMode(false)
     player?.stop()
     setNative(prev=>({...prev,report:undefined}));void nativeController.current?.start(access)
+  }
+  const startNative=()=>{
+    if(native.phase!=='idle'||loading||recording||call.active)return
+    if(!accessRef.current){setAccessPrompt(true);return}
+    startNativeWithAccess(accessRef.current)
   }
   const hangNative=()=>{nativeController.current?.stop();setNative(prev=>({...prev,phase:'idle',message:'',muted:false,level:0,gpuVideo:false}))}
   const uiLang = (session.explanatoryLanguage && ['student_request', 'student_turn', 'tutor_detected'].includes(session.explanatoryLanguageSource ?? ''))
@@ -77,6 +97,20 @@ export default function BetaPageView() {
         ${CHAT_CSS}
         .ln-user .ln-md strong, .ln-user .ln-md a, .ln-user .ln-md h1, .ln-user .ln-md h2, .ln-user .ln-md h3, .ln-user .ln-md h4 { color:inherit }
       `}</style>
+      {accessPrompt && (
+        <div role="dialog" aria-modal="true" aria-label={t('Acceso privado de Sarah')} data-testid="sarah-access-dialog"
+          style={{position:'fixed',inset:0,zIndex:90,display:'flex',alignItems:'center',justifyContent:'center',padding:20,background:'rgba(3,11,22,.85)'}}>
+          <form onSubmit={e=>{e.preventDefault();startNativeWithAccess(accessInput)}} style={{width:'100%',maxWidth:420,background:'var(--navy2)',border:'1px solid var(--border)',borderRadius:20,padding:24,display:'flex',flexDirection:'column',gap:16}}>
+            <strong style={{fontSize:18,color:'#fff'}}>{t('Sarah · acceso privado')}</strong>
+            <p style={{fontSize:13,color:'var(--muted)'}}>{accessRejected?t('El acceso anterior no fue aceptado. Introduce tu clave habitual.'):t('Utiliza la misma clave privada de LINGORA. No necesitas una clave de Google.')}</p>
+            <label htmlFor="sarah-private-access">{t('Clave habitual de LINGORA')}</label>
+            <input id="sarah-private-access" type="password" autoComplete="current-password" autoFocus required maxLength={256} value={accessInput}
+              onChange={e=>setAccessInput(e.target.value)} style={{minHeight:48,padding:12,borderRadius:10,border:'1px solid var(--border)',background:'var(--navy)',color:'#fff'}}/>
+            <button type="submit" disabled={!accessInput} style={{minHeight:48,borderRadius:999,border:0,background:'var(--teal)',color:'var(--navy)',fontWeight:800,cursor:'pointer'}}>{t('Conectar con Sarah')}</button>
+            <button type="button" onClick={()=>{setAccessPrompt(false);setAccessInput('')}} style={{minHeight:44,borderRadius:999,border:'1px solid var(--border)',background:'none',color:'var(--muted)',cursor:'pointer'}}>{t('Cancelar')}</button>
+          </form>
+        </div>
+      )}
       {showSpace && space && (
         <SpacePanel space={space} activeConversationId={activeConversationId} notice={spaceNotice} busy={loading} actions={spaceActions}
           onClose={() => setShowSpace(false)}

@@ -195,9 +195,21 @@ export function useBetaPage() {
       if (mounted) setSpaceNotice('Este navegador no permite guardar tu espacio: todo se perderá al cerrar la página.')
       return storeRef.current.open(async () => null, fresh)
     })
-    void opened.then(({ space: sp, conversation, migrated }) => {
+    void opened.then(async ({ space: sp, conversation, migrated }) => {
       if (!mounted) return
       if (migrated) void clearLegacySession()
+      // A deliberate tutor-entry link starts an empty conversation, not a reset of the saved one.
+      if (new URLSearchParams(window.location.search).get('entry') === 'tutors' &&
+          (conversation.ui.phase !== 'onboarding' || conversation.msgs.length > 0)) {
+        try {
+          const next = await storeRef.current.newConversation(sp, fresh())
+          if (!mounted) return
+          sp = next.space; conversation = next.conversation
+        } catch {
+          if (!mounted) return
+          setSpaceNotice('No se pudo abrir una nueva conversación. Tu historial se conserva.')
+        }
+      }
       spaceRef.current = sp; setSpace(sp)
       if (!migrated && conversation.msgs.length === 0 && conversation.ui.phase === 'onboarding') {
         try {

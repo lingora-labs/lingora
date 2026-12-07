@@ -62,3 +62,15 @@ assert.ok(source('server/mentors/mentor-engine.ts').includes('formatNativeAcoust
 assert.ok(source('lib/context-pack.ts').includes("v.transport==='gemini-native'"))
 assert.ok(source('app/beta/beta-page-view.tsx').includes('report={native.report}'))
 console.log('PASS native acoustic evidence route and end-of-call report wiring')
+
+// Explicit tutor entry and private-access recovery must preserve existing conversations and the frozen Anam route.
+const page=source('app/beta/beta-page-view.tsx'), hook=source('app/beta/use-beta-page.ts'), screen=source('app/beta/voice/call-screen.tsx')
+assert.ok(hook.includes("get('entry') === 'tutors'"))
+assert.ok(hook.includes('newConversation(sp, fresh())'))
+assert.ok(page.includes('data-testid="sarah-access-dialog"'))
+assert.ok(page.includes('type="password"'))
+assert.ok(page.includes("if(!accessRef.current){setAccessPrompt(true);return}"))
+assert.ok(page.includes('data-testid="call-frozen-anam"'))
+assert.ok(c.includes("issued.error==='lingora_access_denied')notify({accessRejected:true})"))
+assert.ok(screen.includes("phase==='error'?t('GPU no conectada')"))
+console.log('PASS selector entry and protected Sarah access recovery wiring')

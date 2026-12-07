@@ -89,7 +89,7 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
             <div style={{fontSize:42,opacity:.85}} aria-hidden>{phase==='connecting'?'◌':'◯'}</div>
             <div style={{fontSize:16,fontWeight:700}}>{mentorName}</div>
             <div style={{fontSize:12,maxWidth:340,lineHeight:1.5,color:'#bdd1dc'}}>
-              {engineActive==='gemini'?(gpuLabel||t('Esperando los primeros fotogramas reales de la GPU…')):avatar?.status==='starting'?t('Conectando el avatar audiovisual…'):
+              {engineActive==='gemini'?(phase==='error'?t('Vídeo no disponible'):gpuLabel||t('Esperando los primeros fotogramas reales de la GPU…')):avatar?.status==='starting'?t('Conectando el avatar audiovisual…'):
                 avatar?.status==='error'?(avatar.message??t('No se pudo iniciar el vídeo. La llamada de voz continúa.')):
                 isAlex?t('Alex todavía no tiene un avatar de catálogo aprobado. La llamada de voz sigue disponible.'):
                 phase==='connecting'?t('Estableciendo la llamada. El vídeo se conectará después.'):
@@ -108,7 +108,7 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
             {isAlex?'Alex · identidad no binaria':mentorName.toLowerCase()==='sarah'?'Sarah · LINGORA':mentorName+' · avatar de catálogo'}
           </span>
           <span style={{padding:'6px 10px',borderRadius:20,background:'rgba(3,11,22,.78)',
-            fontSize:10,color:'#8be3d1'}}>{engineActive==='gemini'?(gpuLabel||'GPU conectando'):isVideoLive?(avatar?.audioRoute==='avatar'?'Audio y vídeo de Anam':'Vídeo Simli · voz WebRTC directa'):'Vídeo de prueba'}</span>
+            fontSize:10,color:'#8be3d1'}}>{engineActive==='gemini'?(phase==='error'?t('GPU no conectada'):gpuLabel||'GPU conectando'):isVideoLive?(avatar?.audioRoute==='avatar'?'Audio y vídeo de Anam':'Vídeo Simli · voz WebRTC directa'):'Vídeo de prueba'}</span>
         </div>}
       </section>
       <audio ref={avatarAudioRef} muted autoPlay playsInline aria-hidden style={{display:'none'}}/>
