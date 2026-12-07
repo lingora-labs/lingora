@@ -40,3 +40,44 @@ if(process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF===p.GEM
   })
   console.log('PASS Gemini 3.8 Live: real constrained WebSocket setupComplete in '+(Date.now()-elapsed)+'ms; session closed without inference')
 }
+
+// Check the EXISTING renderer, not a screenshot. Open one idle session, inspect the first JPEG, close.
+const G=load('lib/voice/call/sarah-gpu.ts')
+function jpegSize(b){
+  for(let i=2;i+8<b.length;){
+    if(b[i++]!==255)throw Error('invalid JPEG')
+    while(b[i]===255)i++
+    const m=b[i++]
+    if(m===216||m===217)continue
+    const n=b.readUInt16BE(i)
+    if([192,193,194,195,197,198,199,201,202,203,205,206,207].includes(m))return [b.readUInt16BE(i+5),b.readUInt16BE(i+3)]
+    if(n<2||i+n>b.length)throw Error('invalid JPEG segment')
+    i+=n
+  }
+  throw Error('JPEG dimensions unavailable')
+}
+if(process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF===p.GEMINI_BRANCH){
+  const info=await G.openSarahGpu()
+  await new Promise((resolve,reject)=>{
+    const started=Date.now(),ws=new WebSocket(info.url,{handshakeTimeout:10000});let ended=false,ready=false
+    const timer=setTimeout(()=>end(Error('GPU first frame timeout')),20000)
+    function end(error){
+      if(ended)return;ended=true;clearTimeout(timer)
+      if(ws.readyState===WebSocket.OPEN){ws.send(JSON.stringify({type:'close'}));ws.close()}else if(ws.readyState===WebSocket.CONNECTING)ws.terminate()
+      if(error)reject(error);else resolve()
+    }
+    ws.on('open',()=>ws.send(JSON.stringify({type:'auth',token:info.token})))
+    ws.on('message',(raw,binary)=>{
+      try{
+        if(!binary){const m=JSON.parse(String(raw));if(m.type==='error')throw Error('GPU auth rejected');if(m.type==='ready'){assert.equal(m.fps,25);assert.equal(m.samples,info.samples);ready=true}return}
+        assert.ok(ready);const b=Buffer.from(raw),n=b.readUInt32LE(0),m=JSON.parse(b.subarray(4,4+n).toString())
+        assert.equal(m.type,'block');assert.equal(m.id,0);assert.equal(m.fps,25);assert.ok(m.frameSizes.length>0)
+        const start=4+n+m.audioBytes;const [w,h]=jpegSize(b.subarray(start,start+m.frameSizes[0]));assert.ok(w>=256&&h>=256)
+        console.log('PASS Sarah GPU: first real idle frame '+w+'x'+h+', '+m.fps+' FPS protocol, '+(Date.now()-started)+'ms; session closed')
+        end()
+      }catch{end(Error('GPU frame verification failed'))}
+    })
+    ws.on('error',()=>end(Error('GPU WebSocket handshake failed')))
+    ws.on('close',code=>{if(!ended)end(Error('GPU closed before video: '+code))})
+  })
+}

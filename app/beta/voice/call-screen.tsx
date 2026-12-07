@@ -26,16 +26,16 @@ function CallAvatar({mentorName,speakerLevel,speaking}:{mentorName:string;speake
   </div>
 }
 
-export function CallScreen({ phase, listen, partial, level, speakerLevel=0, realSpeaking=false, muted, loading, state, mentorName, avatar, videoWanted=false, remoteReady=false, voiceRegion='es-ES', engineActive='classic', error, onHangUp, onMute, report, onDismissReport, t }: {
+export function CallScreen({ phase, listen, partial, level, speakerLevel=0, realSpeaking=false, muted, loading, state, mentorName, avatar, videoWanted=false, remoteReady=false, voiceRegion='es-ES', engineActive='classic', error, onHangUp, onMute, report, onDismissReport, gpuCanvasRef, gpuVideo=false, gpuLabel='', t }: {
   phase: CallPhase; listen: ListenStatus; partial: string; level: number; speakerLevel?: number; realSpeaking?: boolean; muted: boolean; loading: boolean
-  state: PlayerState | null; mentorName: string; avatar?: AvatarControls; videoWanted?: boolean; remoteReady?: boolean; voiceRegion?: 'es-ES'|'es-MX'; engineActive?: 'classic'|'natural'|'gemini'; error: string | null; onHangUp: () => void; onMute: () => void; report?: string | null; onDismissReport?: () => void; t: (s: string) => string
+  state: PlayerState | null; mentorName: string; avatar?: AvatarControls; videoWanted?: boolean; remoteReady?: boolean; voiceRegion?: 'es-ES'|'es-MX'; engineActive?: 'classic'|'natural'|'gemini'; gpuCanvasRef?: import('react').Ref<HTMLCanvasElement>; gpuVideo?: boolean; gpuLabel?: string; error: string | null; onHangUp: () => void; onMute: () => void; report?: string | null; onDismissReport?: () => void; t: (s: string) => string
 }) {
   const videoRef=useRef<HTMLVideoElement>(null)
   const avatarAudioRef=useRef<HTMLAudioElement>(null)
   const autoStarted=useRef(false)
   const [showCaptions,setShowCaptions]=useState(false)
   const videoActive=avatar?.status==='starting'||avatar?.status==='live'
-  const showVideo=videoWanted||videoActive
+  const showVideo=videoWanted||videoActive||engineActive==='gemini'
   // A single click on "Videollamada" starts CALL, then automatically attaches the
   // authorized Tutor output track to Simli. It never captures the learner's mic for Simli.
   useEffect(()=>{
@@ -60,7 +60,7 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
     :listen==='transcribing'?t('Estoy escuchando tu respuesta…')
     :t('Habla naturalmente; te escucho')
   const isAlex=mentorName.toLowerCase()==='alex'
-  const isVideoLive=avatar?.status==='live'
+  const isVideoLive=avatar?.status==='live'||(engineActive==='gemini'&&gpuVideo)
   const bars=Math.max(0,Math.min(5,Math.round((level+60)/8)))
   return (
     <div role="dialog" aria-modal="true" aria-label={t('Llamada con ')+mentorName}
@@ -80,15 +80,16 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
           borderBottom:'1px solid rgba(0,201,167,.24)'}}>
         <video ref={videoRef} muted autoPlay playsInline data-testid="call-simli-video"
           style={{display:'block',width:'100%',height:'100%',objectFit:'cover',objectPosition:'center 20%',
-            opacity:isVideoLive?1:0,transition:'opacity .25s ease'}}/>
-        <div data-local-avatar style={{position:'absolute',inset:0,display:mentorName.toLowerCase()==='sarah'&&isVideoLive?'block':'none'}}/>
+            opacity:engineActive!=='gemini'&&isVideoLive?1:0,transition:'opacity .25s ease'}}/>
+        {engineActive==='gemini'&&<canvas ref={gpuCanvasRef} data-testid="sarah-gpu-canvas" aria-label="Vídeo neuronal de Sarah" style={{position:'absolute',inset:0,width:'100%',height:'100%',objectFit:'contain',opacity:gpuVideo?1:0}}/>}
+        <div data-local-avatar style={{position:'absolute',inset:0,display:engineActive!=='gemini'&&mentorName.toLowerCase()==='sarah'&&isVideoLive?'block':'none'}}/>
         {!isVideoLive&&<div style={{position:'absolute',inset:0,display:'flex',flexDirection:'column',
           justifyContent:'center',alignItems:'center',gap:14,padding:18,textAlign:'center'}}>
           {showVideo?<>
             <div style={{fontSize:42,opacity:.85}} aria-hidden>{phase==='connecting'?'◌':'◯'}</div>
             <div style={{fontSize:16,fontWeight:700}}>{mentorName}</div>
             <div style={{fontSize:12,maxWidth:340,lineHeight:1.5,color:'#bdd1dc'}}>
-              {avatar?.status==='starting'?t('Conectando el avatar audiovisual…'):
+              {engineActive==='gemini'?t('Esperando los primeros fotogramas reales de la GPU…'):avatar?.status==='starting'?t('Conectando el avatar audiovisual…'):
                 avatar?.status==='error'?(avatar.message??t('No se pudo iniciar el vídeo. La llamada de voz continúa.')):
                 isAlex?t('Alex todavía no tiene un avatar de catálogo aprobado. La llamada de voz sigue disponible.'):
                 phase==='connecting'?t('Estableciendo la llamada. El vídeo se conectará después.'):
@@ -107,7 +108,7 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
             {isAlex?'Alex · identidad no binaria':mentorName.toLowerCase()==='sarah'?'Sarah · LINGORA':mentorName+' · avatar de catálogo'}
           </span>
           <span style={{padding:'6px 10px',borderRadius:20,background:'rgba(3,11,22,.78)',
-            fontSize:10,color:'#8be3d1'}}>{isVideoLive?(avatar?.audioRoute==='avatar'?'Audio y vídeo de Anam':'Vídeo Simli · voz WebRTC directa'):'Vídeo de prueba'}</span>
+            fontSize:10,color:'#8be3d1'}}>{engineActive==='gemini'?(gpuVideo?gpuLabel:'GPU conectando'):isVideoLive?(avatar?.audioRoute==='avatar'?'Audio y vídeo de Anam':'Vídeo Simli · voz WebRTC directa'):'Vídeo de prueba'}</span>
         </div>}
       </section>
       <audio ref={avatarAudioRef} muted autoPlay playsInline aria-hidden style={{display:'none'}}/>

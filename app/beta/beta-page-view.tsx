@@ -32,13 +32,14 @@ export default function BetaPageView() {
     pendingAudioBlob, pendingAudioUrl, pendingFiles, setPendingFiles, setPendingAudioUrl, setPendingAudioBlob,
     fileInputRef, session, msgsEndRef, taRef, mm, copy, sendComposer, startChat, selectMode, toggleRec, handleFile,
   } = useBetaPage()
-  type NativeView={phase:'idle'|'connecting'|'listening'|'thinking'|'speaking'|'ended';message:string;muted:boolean;level:number}
+  type NativeView={phase:'idle'|'connecting'|'listening'|'thinking'|'speaking'|'ended';message:string;muted:boolean;level:number;gpuVideo?:boolean;gpuLabel?:string}
   const [native,setNative]=React.useState<NativeView>({phase:'idle',message:'',muted:false,level:0})
+  const nativeCanvas=React.useRef<HTMLCanvasElement>(null)
   const nativeController=React.useRef<ReturnType<typeof createGeminiSarahSession>|null>(null)
   const nativeDelegate=React.useRef(sendNativeTurn)
   nativeDelegate.current=sendNativeTurn
   React.useEffect(()=>{
-    nativeController.current=createGeminiSarahSession((patch:Partial<NativeView>)=>setNative(prev=>({...prev,...patch})),(intent:string,signal:AbortSignal)=>nativeDelegate.current(intent,signal))
+    nativeController.current=createGeminiSarahSession((patch:Partial<NativeView>)=>setNative(prev=>({...prev,...patch})),(intent:string,signal:AbortSignal)=>nativeDelegate.current(intent,signal),()=>nativeCanvas.current)
     return()=>{nativeController.current?.stop();nativeController.current=null}
   },[])
   const startNative=()=>{
@@ -256,7 +257,7 @@ export default function BetaPageView() {
           </div>
           <div style={{ textAlign:'center', fontSize:11, color:'var(--dim)' }}>{copy.hint}</div>
           <CallScreen phase={call.phase} listen={call.listen} partial={call.partial} level={call.level} speakerLevel={call.speakerLevel} realSpeaking={call.speaking} muted={call.muted} avatar={call.avatar} videoWanted={call.videoWanted} remoteReady={call.remoteReady} voiceRegion={call.voiceRegion} engineActive={call.engineActive} loading={loading} state={playerState} mentorName={mm.name} error={call.error} onHangUp={call.hangUp} onMute={call.toggleMute} report={call.report} onDismissReport={call.dismissReport} t={t} />
-          {native.phase!=='idle'&&<CallScreen phase={native.phase==='ended'?'error':native.phase==='connecting'?'connecting':'live'} listen={native.phase==='listening'?'listening':'hearing'} partial="" level={native.level>0?20*Math.log10(native.level):-100} realSpeaking={native.phase==='speaking'} muted={native.muted} loading={native.phase==='thinking'} state={null} mentorName="Sarah" engineActive="gemini" error={native.message} onHangUp={hangNative} onMute={()=>nativeController.current?.toggleMute()} t={t}/>}
+          {native.phase!=='idle'&&<CallScreen phase={native.phase==='ended'?'error':native.phase==='connecting'?'connecting':'live'} listen={native.phase==='listening'?'listening':'hearing'} partial="" level={native.level>0?20*Math.log10(native.level):-100} realSpeaking={native.phase==='speaking'} muted={native.muted} loading={native.phase==='thinking'} state={null} mentorName="Sarah" engineActive="gemini" gpuCanvasRef={nativeCanvas} gpuVideo={native.gpuVideo} gpuLabel={native.gpuLabel} error={native.message} onHangUp={hangNative} onMute={()=>nativeController.current?.toggleMute()} t={t}/>}
           <VoiceBar voiceMode={voiceMode} micStatus={voiceStatus} micError={voiceError} level={voiceLevel} loading={loading} player={player} state={playerState} mentorName={mm.name} />
           <div style={{ borderTop:'1px solid var(--border)', padding:'9px 12px 13px', display:'flex', alignItems:'flex-end', gap:8 }}>
             <div style={{display:'flex',flexDirection:'column',gap:5,maxWidth:250}}>
@@ -266,7 +267,7 @@ export default function BetaPageView() {
                   style={{display:call.active||voiceMode||native.phase!=='idle'?'none':'flex',alignItems:'center',justifyContent:'center',width:'100%',minHeight:48,padding:'8px 12px',borderRadius:18,border:'1px solid var(--teal)',background:'rgba(0,201,167,.19)',color:'var(--teal)',fontWeight:800,fontSize:13,textDecoration:'none'}}>
                   Hablar con Sarah · voz natural (Anam)
                 </a>}
-              {String(mentor)==='sarah'?<button type="button" data-testid="call-start" disabled={native.phase!=='idle'||loading||recording||call.active} onClick={startNative} style={{minHeight:48,padding:'13px 16px',borderRadius:22,border:'1px solid var(--teal)',background:'rgba(0,201,167,.13)',color:'var(--teal)',fontWeight:800,fontSize:13,textAlign:'center'}}>{t('Sarah · Gemini (experimental)')}</button>:<>
+              {String(mentor)==='sarah'?<button type="button" data-testid="call-start" disabled={native.phase!=='idle'||loading||recording||call.active} onClick={startNative} style={{minHeight:48,padding:'13px 16px',borderRadius:22,border:'1px solid var(--teal)',background:'rgba(0,201,167,.13)',color:'var(--teal)',fontWeight:800,fontSize:13,textAlign:'center'}}>{t('Sarah · Gemini + GPU (experimental)')}</button>:<>
               <label htmlFor="call-accent-region" style={{display:'flex',alignItems:'center',gap:7,fontSize:11,color:'var(--muted)',whiteSpace:'nowrap'}}>
                 <span>{t('Acento de voz clásica:')}</span>
                 <select id="call-accent-region" data-testid="call-accent-region"

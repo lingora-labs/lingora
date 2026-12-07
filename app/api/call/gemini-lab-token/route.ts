@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { timingSafeEqual, createHash } from 'node:crypto'
+import { openSarahGpu } from '../../../../lib/voice/call/sarah-gpu'
 import { GEMINI_BRANCH, GEMINI_MODEL, mintGeminiToken } from '../../../../lib/voice/call/gemini-protocol'
 export const runtime='nodejs'
 export const dynamic='force-dynamic'
@@ -47,12 +48,14 @@ export async function POST(req:NextRequest){
     recent.set(client,now)
   }else{return reply({error:'gemini_not_configured'},503)}
   try{
+    const gpu=await openSarahGpu().catch((e:unknown)=>{console.warn('[sarah-gpu]',JSON.stringify({reason:e instanceof Error&&/^gpu_[a-z0-9_]+$/.test(e.message)?e.message:'gpu_unreachable'}));return null})
+    if(!gpu)return reply({error:'gpu_unavailable'},503)
     const result=await mintGeminiToken(key)
     if(!result.ok){
       console.warn('[eco-native-token]',JSON.stringify({providerStatus:result.status,reason:result.reason}))
       return reply({error:result.reason,providerStatus:result.status},502)
     }
     console.info('[eco-native-token]',JSON.stringify({model:MODEL,issued:true}))
-    return reply({token:result.token,model:MODEL})
+    return reply({token:result.token,model:MODEL,gpu})
   }catch{return reply({error:'google_token_unavailable'},502)}
 }

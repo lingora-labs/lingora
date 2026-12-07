@@ -1,14 +1,15 @@
 // Gemini native voice for the isolated Sarah preview. No separate ASR or TTS.
+import {GeminiGpuOutput} from './gemini-gpu-output';
 import {GEMINI_MODEL as MODEL,GEMINI_SETUP} from '../../../lib/voice/call/gemini-protocol';
 const ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
-export function createGeminiSarahSession(notify,delegate){
+export function createGeminiSarahSession(notify,delegate,getCanvas){
 let current=null,evidence=[],origin=performance.now();
 function log(event,details={}){evidence.push({ms:Math.round(performance.now()-origin),event,...details})}
 function status(message){notify({message})}
 function send(r,msg){if(current===r&&r.ws?.readyState===WebSocket.OPEN){r.ws.send(JSON.stringify(msg));return true}return false}
-function clearAudio(r){const n=r.sources.size;for(const s of r.sources){try{s.stop()}catch{}}r.sources.clear();r.next=r.ctx.currentTime;return n}
+function clearAudio(r){if(r.gpu)return r.gpu.interrupt();const n=r.sources.size;for(const s of r.sources){try{s.stop()}catch{}}r.sources.clear();r.next=r.ctx.currentTime;return n}
 function cancel(r,ids=null){for(const [id,c] of r.calls){if(ids===null||ids.includes(id)){c.abort();r.calls.delete(id);log('sol_cancelled',{id})}}}
-function finish(r,reason){if(current!==r)return;current=null;clearTimeout(r.connectTimer);cancel(r);if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false});log('session_end',{reason})}
+function finish(r,reason){if(current!==r)return;current=null;clearTimeout(r.connectTimer);cancel(r);if(r.gpu){r.gpu.close();r.gpu=null}else if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false,gpuVideo:false});log('session_end',{reason})}
 function encode(samples,rate){
   // Integrate over each source interval: basic anti-aliasing for the 16kHz wire.
   const step=rate/16000,n=Math.floor(samples.length/step),bytes=new Uint8Array(n*2),v=new DataView(bytes.buffer);
@@ -21,15 +22,7 @@ function encode(samples,rate){
 function play(r,data,mime){
   if(current!==r||r.interrupted)return;
   if(!r.approved){log('unapproved_audio_discarded');return}
-  const raw=atob(data);if(raw.length%2||!raw.length)return;
-  const rate=Number(/rate=(\d+)/.exec(mime||'')?.[1]||24000);
-  if(!Number.isFinite(rate)||rate<8000||rate>48000)return;
-  const b=r.ctx.createBuffer(1,raw.length/2,rate),out=b.getChannelData(0);
-  for(let i=0;i<out.length;i++){let v=raw.charCodeAt(i*2)|(raw.charCodeAt(i*2+1)<<8);if(v>=32768)v-=65536;out[i]=v/32768}
-  const s=r.ctx.createBufferSource();s.buffer=b;s.connect(r.ctx.destination);
-  const t=Math.max(r.next,r.ctx.currentTime+.025);
-  if(r.sources.size===0)log('audio_playback_scheduled',{delayMs:Math.round((t-r.ctx.currentTime)*1000),solApproved:r.approved});
-  s.start(t);r.next=t+b.duration;r.sources.add(s);notify({phase:'speaking',message:'Sarah está hablando · puedes interrumpir'});s.onended=()=>{r.sources.delete(s);if(current===r&&r.sources.size===0)notify({phase:'listening',message:'Te escucho…'})}
+  if(!r.gpu)throw Error('gpu_missing');r.gpu.push(data,mime);
 }
 async function askSol(r,call){
   const id=call.id,name=call.name,q=call.args?.intent;
@@ -60,9 +53,9 @@ function handle(r,m){
   if(c){
     if(c.interrupted){r.interrupted=true;const n=clearAudio(r);cancel(r);r.approved=false;notify({phase:'listening',message:'Te escucho…'});log('native_interruption',{clearedAudioSources:n})}
     if(!r.interrupted)for(const p of c.modelTurn?.parts||[]){if(p.inlineData?.data&&p.inlineData.mimeType?.startsWith('audio/pcm'))play(r,p.inlineData.data,p.inlineData.mimeType)}
-    if(c.turnComplete){r.interrupted=false;r.approved=false;log('turn_complete')}
+    if(c.turnComplete){r.gpu?.endTurn();r.interrupted=false;r.approved=false;log('turn_complete')}
     if(c.waitingForInput)log('waiting_for_input');
-    if(c.generationComplete)log('generation_complete');
+    if(c.generationComplete){r.gpu?.endTurn();log('generation_complete')}
   }
   if(m.toolCall){for(const fc of m.toolCall.functionCalls||[])void askSol(r,fc)}
   if(m.usageMetadata)log('usage',m.usageMetadata);
@@ -73,10 +66,10 @@ async function start(access){
   if(current)return;
   if(!access){notify({phase:'ended',message:'Acceso privado no disponible.'});return}
   evidence=[];origin=performance.now();
-  const r={mode:'sol',ready:false,interrupted:false,approved:false,sources:new Set(),calls:new Map(),next:0};
-  current=r;notify({phase:'connecting',message:'Conectando con Sarah…',muted:false,level:0});
+  const r={mode:'sol-gpu',ready:false,interrupted:false,approved:false,sources:new Set(),calls:new Map(),next:0};
+  current=r;notify({phase:'connecting',message:'Conectando audio y GPU de Sarah…',muted:false,level:0,gpuVideo:false,gpuLabel:''});
   try{
-    r.ctx=new AudioContext({sampleRate:16000});await r.ctx.resume();
+    r.ctx=new AudioContext();await r.ctx.resume();
     r.stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
     if(current!==r){r.stream.getTracks().forEach(t=>t.stop());return}
     await r.ctx.audioWorklet.addModule('/eco-native-capture.js');
@@ -85,8 +78,12 @@ async function start(access){
     r.worklet.port.onmessage=e=>{if(current!==r)return;const a=e.data;let sq=0;for(const x of a)sq+=x*x;const now=performance.now();if(!r.lastMeter||now-r.lastMeter>80){r.lastMeter=now;notify({level:Math.min(1,Math.sqrt(sq/a.length)*5)})}if(r.ready){if(r.ws.bufferedAmount>512000){finish(r,'Red saturada');return}send(r,{realtimeInput:{audio:{data:encode(a,r.ctx.sampleRate),mimeType:'audio/pcm;rate=16000'}}})}};
     const provisioning=await fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:access,freeProject:true}),cache:'no-store'});
     const issued=await provisioning.json();if(current!==r)return;
-    if(!provisioning.ok||typeof issued.token!=='string'||!issued.token.startsWith('auth_tokens/')){log('token_failure',{status:provisioning.status,providerStatus:issued.providerStatus??null,error:issued.error??'invalid_token'});finish(r,'Gemini no pudo conectar ('+(issued.error||provisioning.status)+(issued.providerStatus?' · Google '+issued.providerStatus:'')+').');return}
-    log('token_issued',{model:MODEL});r.connectTimer=setTimeout(()=>finish(r,'Gemini no confirmó la sesión.'),18000);r.ws=new WebSocket(ENDPOINT+'?access_token='+encodeURIComponent(issued.token));r.ws.binaryType='arraybuffer';let order=Promise.resolve();
+    if(!provisioning.ok||typeof issued.token!=='string'||!issued.token.startsWith('auth_tokens/')){log('token_failure',{status:provisioning.status,providerStatus:issued.providerStatus??null,error:issued.error??'invalid_token'});finish(r,'Sarah no pudo conectar ('+(issued.error||provisioning.status)+(issued.providerStatus?' · Google '+issued.providerStatus:'')+').');return}
+    log('token_issued',{model:MODEL});
+    const canvas=getCanvas();if(!canvas||!issued.gpu)throw Error('gpu_canvas_unavailable');
+    r.gpu=new GeminiGpuOutput(r.ctx,canvas,issued.gpu,patch=>{if(current===r)notify(patch)},reason=>finish(r,reason));
+    await r.gpu.ready;if(current!==r)return;log('gpu_first_frame',{width:canvas.width,height:canvas.height});
+    r.connectTimer=setTimeout(()=>finish(r,'Gemini no confirmó la sesión.'),18000);r.ws=new WebSocket(ENDPOINT+'?access_token='+encodeURIComponent(issued.token));r.ws.binaryType='arraybuffer';let order=Promise.resolve();
     r.ws.onopen=()=>{
       const setup=GEMINI_SETUP;
       send(r,{setup});log('setup_sent',{model:MODEL,voice:'Aoede',captureRate:r.ctx.sampleRate});
