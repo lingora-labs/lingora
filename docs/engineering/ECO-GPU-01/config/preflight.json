@@ -1,0 +1,19 @@
+{
+  "gpu": "NVIDIA GeForce RTX 4090",
+  "gpu_count": 1,
+  "gpu_hourly_usd": 0.34,
+  "max_billable_seconds": 3600,
+  "capacity_available": false,
+  "balance_usd": 0,
+  "minimum_credit_purchase_usd": 10,
+  "lease_started_epoch": 0,
+  "persistent_volumes": [],
+  "watchdog": {
+    "armed": false,
+    "independent_verified": false,
+    "survives_work_and_container_failure": false,
+    "verification_reference": null,
+    "terminate_at_epoch": 0,
+    "action": "terminate"
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "date": "2026-12-07",
+  "source": "Consola RunPod autenticada, observación UI por agente; transcripción resumida, no respuesta API",
+  "balance_usd": 0,
+  "minimum_credit_load_usd": 10,
+  "community_4090": {
+    "usd_per_hour": 0.34,
+    "status": "Out of capacity",
+    "translation": "Sin capacidad"
+  },
+  "secure_4090": {
+    "usd_per_hour": 0.89,
+    "status": "Out of capacity"
+  },
+  "final_check_community": "Out of capacity",
+  "created_resources": [],
+  "termination": "No se creó instancia; no hubo eliminación que ejecutar",
+  "inventory_caveat": "Storage mostró pantalla introductoria Create volume; /pods abrió formulario Deploy. No sustituye inventario API certificado. No se afirma eliminación de recursos ajenos preexistentes."
+}

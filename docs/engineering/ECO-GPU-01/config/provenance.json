@@ -1,0 +1,7 @@
+{
+  "upstream": "Soul-AILab/SoulX-FlashHead",
+  "commit": "95eb6daa3fef29601cd72ac57b5dbc25dbc59f8b",
+  "weights_downloaded": false,
+  "gpu_executed": false,
+  "date": "2026-12-07"
+}

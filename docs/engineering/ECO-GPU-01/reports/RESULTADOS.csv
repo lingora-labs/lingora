@@ -1,0 +1,12 @@
+Prueba,Resultado,Evidencia
+Precondiciones de alquiler,FAIL,"Sin capacidad, saldo ni corte independiente verificado"
+Seguridad/cola/economía CPU,PASS,9 unit tests; logs/unit_tests.log
+A Rendimiento,NO VALIDADO,No hubo ejecución neuronal
+B Tres sesiones,NO VALIDADO,No hubo ejecución neuronal
+C Continuidad 3 minutos,NO VALIDADO,No hubo ejecución neuronal
+D Escucha expresiva,NO VALIDADO,No hubo ejecución neuronal
+E Interrupciones físicas,NO VALIDADO,No hubo ejecución neuronal
+F Economía audiovisual medida,NO VALIDADO,No hubo ejecución neuronal
+Comparación Anam/Praktika,NO VALIDADO,No hubo ejecución neuronal
+SEEK,NO VALIDADO,No hubo ejecución neuronal
+Gasto incremental,PASS,$0; ningún alquiler iniciado

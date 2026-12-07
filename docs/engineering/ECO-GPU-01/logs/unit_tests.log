@@ -1,0 +1,14 @@
+test_armed_fixture_only (test_safety.Safety.test_armed_fixture_only) ... ok
+test_cannot_expand_gpu_or_time (test_safety.Safety.test_cannot_expand_gpu_or_time) ... ok
+test_exact_resource_deletion (test_safety.Safety.test_exact_resource_deletion) ... ok
+test_expired_and_no_balance_and_capacity (test_safety.Safety.test_expired_and_no_balance_and_capacity) ... ok
+test_interrupt_discards_old_epoch (test_safety.Safety.test_interrupt_discards_old_epoch) ... ok
+test_no_video_cost_is_undefined (test_safety.Safety.test_no_video_cost_is_undefined) ... ok
+test_queue_is_bounded (test_safety.Safety.test_queue_is_bounded) ... ok
+test_scenarios_are_not_measurements (test_safety.Safety.test_scenarios_are_not_measurements) ... ok
+test_unarmed_blocks (test_safety.Safety.test_unarmed_blocks) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 0.000s
+
+OK

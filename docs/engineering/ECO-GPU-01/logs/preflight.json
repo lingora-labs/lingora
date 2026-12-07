@@ -1,0 +1,14 @@
+{
+  "observed_at_epoch": 1796653415.1809773,
+  "event": "preflight_executed",
+  "allowed": false,
+  "reasons": [
+    "no_capacity",
+    "no_balance",
+    "independent_termination_not_verified",
+    "deadline_missing_expired_or_over_budget"
+  ],
+  "gpu_created": false,
+  "billable_seconds": 0,
+  "reason_source": "observed_RunPod_console_and_unarmed_watchdog"
+}
