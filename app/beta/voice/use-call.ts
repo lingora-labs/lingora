@@ -323,9 +323,11 @@ export function useCall(deps:CallDeps){
               c.liveText.append(event)
               // Clear pending facial frames ONCE on a real barge-in, never on every
               // transcript fragment (which made the avatar stutter frame-by-frame).
-              if(!flashMode.current&&c.speaking&&!c.interruptedThisTurn){
-                c.interruptedThisTurn=true;c.interruptions++
-                if(avatar.clearOnInterrupt())c.avatarClears++
+              if(!flashMode.current){
+                if(c.speaking&&!c.interruptedThisTurn){
+                  c.interruptedThisTurn=true;c.interruptions++
+                  if(avatar.clearOnInterrupt())c.avatarClears++
+                }
               }
               if(typeof event.delta==='string')setPartial(t=>(t+event.delta).slice(-350))
               setListen('hearing')
