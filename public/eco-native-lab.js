@@ -2,7 +2,9 @@
 const $=id=>document.getElementById(id);
 const MODEL='gemini-3.8-live';
 const ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
-let current=null, evidence=[],origin=performance.now();
+let current=null, evidence=[],origin=performance.now(),credentialMode=null;
+$('start').disabled=true;
+void fetch('/api/call/gemini-lab-token',{cache:'no-store'}).then(async res=>{const data=await res.json();if(!res.ok||!['existing_lingora_pin','single_request_google_key'].includes(data.mode))throw Error('config_unavailable');credentialMode=data.mode;const saved=data.mode==='existing_lingora_pin';$('credential-label').textContent=saved?'Clave habitual de LINGORA':'Clave existente del proyecto gratuito Gemini';$('credential-help').textContent=saved?'El servidor genera el token automáticamente.':'Pega la clave directamente desde Google AI Studio. Se usa en una única solicitud HTTPS a tu laboratorio para generar el token; no se guarda ni se devuelve. No la compartas en el chat.';$('start').disabled=false}).catch(()=>status('Emisor de tokens no disponible'));
 function log(event,details={}){const item={ms:Math.round(performance.now()-origin),event,...details};evidence.push(item);$('log').textContent=evidence.map(x=>JSON.stringify(x)).join('\n');$('log').scrollTop=$('log').scrollHeight}
 function status(s){$('state').textContent=s}
 function send(r,msg){if(current===r&&r.ws?.readyState===WebSocket.OPEN){r.ws.send(JSON.stringify(msg));return true}return false}
@@ -71,8 +73,10 @@ function handle(r,m){
 }
 $('start').onclick=async()=>{
   if(current)return;
-  const token=$('token').value.trim();$('token').value='';
-  if(!token.startsWith('auth_tokens/')||token.length>4096){status('Se requiere un token efímero de Google, no una API key.');return}
+  if(!credentialMode)return;
+  let credential=$('credential').value.trim();
+  if(!credential||!$('free-project').checked){status('Introduce la clave indicada y confirma el proyecto gratuito.');return}
+  $('credential').value='';
   evidence=[];origin=performance.now();$('log').textContent='';
   const mode=$('mode').value,r={mode,ready:false,interrupted:false,approved:false,sources:new Set(),calls:new Map(),next:0,history:[],sid:crypto.randomUUID(),state:{activeMode:'free',tutorPhase:'conversation',tokens:0,interfaceLanguage:'es',mentorProfile:'Sarah',mentor:'Sarah',activeMentor:'Sarah',masteryByModule:{},depthMode:'standard'}};
   r.state.sessionId=r.sid;current=r;$('start').disabled=true;$('stop').disabled=false;$('mode').disabled=true;status('Conectando…');
@@ -84,7 +88,12 @@ $('start').onclick=async()=>{
     if(current!==r)return;
     r.worklet=new AudioWorkletNode(r.ctx,'eco-native-capture');const src=r.ctx.createMediaStreamSource(r.stream),mute=r.ctx.createGain();mute.gain.value=0;src.connect(r.worklet);r.worklet.connect(mute);mute.connect(r.ctx.destination);
     r.worklet.port.onmessage=e=>{if(current!==r)return;const a=e.data;let sq=0;for(const x of a)sq+=x*x;$('level').value=Math.min(1,Math.sqrt(sq/a.length)*5);if(r.ready){if(r.ws.bufferedAmount>512000){finish(r,'Red saturada');return}send(r,{realtimeInput:{audio:{data:encode(a,r.ctx.sampleRate),mimeType:'audio/pcm;rate=16000'}}})}};
-    r.ws=new WebSocket(ENDPOINT+'?access_token='+encodeURIComponent(token));r.ws.binaryType='arraybuffer';let order=Promise.resolve();
+    status('Solicitando token seguro a Google…');
+    const provisioning=await fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential,freeProject:true}),cache:'no-store'});credential='';
+    const issued=await provisioning.json();if(current!==r)return;
+    if(!provisioning.ok||typeof issued.token!=='string'||!issued.token.startsWith('auth_tokens/')){log('token_failure',{status:provisioning.status,providerStatus:issued.providerStatus??null,error:issued.error??'invalid_token'});finish(r,'No se pudo emitir el token: '+(issued.error||'respuesta inválida')+(issued.providerStatus?' (Google '+issued.providerStatus+')':''));return}
+    log('token_issued',{model:MODEL});
+    r.ws=new WebSocket(ENDPOINT+'?access_token='+encodeURIComponent(issued.token));r.ws.binaryType='arraybuffer';let order=Promise.resolve();
     r.ws.onopen=()=>{
       const native='Eres una interlocutora para una prueba de audio en español. Conversa de forma cálida y espontánea, escucha pausas y cede el turno si te interrumpen. No corrijas pronunciación sin evidencia.';
       const delegated='Eres exclusivamente la superficie de escucha y voz de LINGORA. Para toda pregunta sustantiva o enseñanza llama a consultar_sol con la intención comprendida del audio; no transcribas como mecanismo de escucha. No inventes ni enseñes por tu cuenta. Comunica fielmente el resultado de Sol con voz natural; si falla, dilo. Si el alumno cambia de intención, abandona la respuesta anterior.';
