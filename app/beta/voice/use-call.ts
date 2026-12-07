@@ -114,7 +114,7 @@ export function useCall(deps:CallDeps){
     getMentor:()=>d.current.mentor(),
     callActive:()=>Boolean(r.current&&!r.current.stopped),
     // Anam owns the synchronized output only after its idle-boundary handover.
-    routeAudio:(useAvatarAudio:boolean)=>{const c=r.current;if(c&&!c.stopped)c.audio.muted=flashMode.current||useAvatarAudio},
+    routeAudio:(useAvatarAudio:boolean)=>{const c=r.current;if(c&&!c.stopped){if(flashMode.current)c.audio.muted=true;else c.audio.muted=useAvatarAudio}},
   })
   // Video is an explicit caller choice, not a hidden third-party opt-in.
   const [engineActive,setEngineActive]=useState<'classic'|'natural'>('classic')
