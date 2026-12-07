@@ -1,3 +1,7 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import {createHash,timingSafeEqual} from 'node:crypto'
+import {ROOT} from './_ts-loader.mjs'
 import assert from 'node:assert/strict'
 import WebSocket from 'ws'
 import {load} from './_ts-loader.mjs'
@@ -98,3 +102,11 @@ if(process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF===p.GEM
     ws.on('close',code=>{if(!ended)end(Error('GPU closed before video: '+code))})
   })
 }
+
+const routeSource=fs.readFileSync(path.join(ROOT,'app/api/call/gemini-lab-token/route.ts'),'utf8')
+const matcher=routeSource.slice(routeSource.indexOf('function pinOk('),routeSource.indexOf('export async function GET()')).replace('s:string','s')
+const pin='fixture-existing-private-pin',fixture='fixture-random-private-link'
+const fixtureHash=createHash('sha256').update(fixture).digest('hex')
+const match=new Function('createHash','timingSafeEqual','Buffer','process',matcher.replace('d1d4966cb21bd23d7fc8ca265a39077471b5d89f84e9c2e4aab8a724c7d20797',fixtureHash)+'\nreturn pinOk')(createHash,timingSafeEqual,Buffer,{env:{LINGORA_LIVE_TRIAL_PIN:pin}})
+assert.equal(match(pin),true);assert.equal(match(fixture),true);assert.equal(match(''),false);assert.equal(match(fixture+'x'),false)
+console.log('PASS direct private link: valid link accepted, existing PIN preserved, invalid link denied')
