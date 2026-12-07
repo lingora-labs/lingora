@@ -108,7 +108,7 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
             {isAlex?'Alex · identidad no binaria':mentorName.toLowerCase()==='sarah'?'Sarah · LINGORA':mentorName+' · avatar de catálogo'}
           </span>
           <span style={{padding:'6px 10px',borderRadius:20,background:'rgba(3,11,22,.78)',
-            fontSize:10,color:'#8be3d1'}}>{engineActive==='gemini'?(gpuVideo?gpuLabel:'GPU conectando'):isVideoLive?(avatar?.audioRoute==='avatar'?'Audio y vídeo de Anam':'Vídeo Simli · voz WebRTC directa'):'Vídeo de prueba'}</span>
+            fontSize:10,color:'#8be3d1'}}>{engineActive==='gemini'?(gpuLabel||'GPU conectando'):isVideoLive?(avatar?.audioRoute==='avatar'?'Audio y vídeo de Anam':'Vídeo Simli · voz WebRTC directa'):'Vídeo de prueba'}</span>
         </div>}
       </section>
       <audio ref={avatarAudioRef} muted autoPlay playsInline aria-hidden style={{display:'none'}}/>

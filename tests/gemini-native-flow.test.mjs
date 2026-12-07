@@ -6,7 +6,7 @@ const source=name=>fs.readFileSync(path.join(ROOT,name),'utf8')
 const C=new Function(source('app/beta/voice/gemini-gpu-output.js').replace('export class','class')+'\nreturn GeminiGpuOutput')()
 const out=Object.create(C.prototype),calls=[]
 const ctx={currentTime:1,createBuffer:(_,n,r)=>({duration:n/r,getChannelData:()=>new Float32Array(n)}),createBufferSource:()=>({connect(){},disconnect(){},start(t){calls.push(['audio',t])},stop(){calls.push(['stop'])}}),destination:{}}
-Object.assign(out,{ctx,canvas:{},info:{samples:15360},epoch:0,seq:0,blocks:new Map(),sources:new Set(),frames:[],segments:[],segment:null,next:1,idleAt:1,speechAt:Infinity,metrics:{audioChunksPlayed:0,underruns:0,videoResets:0,interruptions:0},closed:false,samples:15360,fps:25,decodeQueue:[],status(){},ws:{readyState:0,send(){throw Error('GPU intentionally disconnected')}}})
+Object.assign(out,{ctx,canvas:{},info:{samples:15360},epoch:0,seq:0,blocks:new Map(),sources:new Set(),audioQueue:[],audioPendingSeconds:0,videoFailed:false,frames:[],segments:[],segment:null,next:1,idleAt:1,speechAt:Infinity,metrics:{audioChunksPlayed:0,underruns:0,videoResets:0,interruptions:0},closed:false,samples:15360,fps:25,decodeQueue:[],status(){},ws:{readyState:0,send(){throw Error('GPU intentionally disconnected')}}})
 const pcm=Buffer.alloc(2400*2).toString('base64')
 out.push(pcm,'audio/pcm;rate=24000')
 out.push(pcm,'audio/pcm;rate=24000')
@@ -42,3 +42,15 @@ console.log('PASS native AV independent clocks: GPU unavailable, continuous PCM,
  assert.ok(Number.isFinite(state.activityEndedAt))
  assert.equal(state.metrics.activityEnds,1)
  console.log('PASS Sarah activity lifecycle: native VAD cuts queued playback after turn completion; duplicate interruption idempotent; timing instrumentation')
+
+ // Reproduce the regression: 35 seconds of PCM arriving faster than playback.
+ out.interrupt();calls.length=0
+ for(let i=0;i<350;i++)out.push(pcm,'audio/pcm;rate=24000')
+ assert.ok(out.audioQueue.length>300,'long responses must remain queued instead of terminating')
+ assert.ok(out.sources.size<25,'bounded scheduled-node horizon')
+ const originalTail=out.next;assert.ok(originalTail-ctx.currentTime>34)
+ for(let i=0;i<350;i++){ctx.currentTime+=.1;out.pump()}
+ assert.equal(out.audioQueue.length,0);assert.equal(calls.filter(x=>x[0]==='audio').length,350)
+ assert.ok(Math.abs(out.next-originalTail)<.0001,'continuous playback timeline')
+ out.interrupt();assert.equal(out.audioQueue.length,0);assert.equal(out.sources.size,0)
+ console.log('PASS Sarah 35-second burst: all PCM scheduled without 20-second abort; bounded WebAudio horizon; interruption clears queue')

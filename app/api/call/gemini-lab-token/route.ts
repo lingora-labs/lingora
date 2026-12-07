@@ -38,7 +38,7 @@ export async function POST(req:NextRequest){
   if(body.metrics&&typeof body.metrics==='object'&&!Array.isArray(body.metrics)){
     if(typeof body.credential!=='string'||body.credential.length>256||!pinOk(body.credential))return reply({error:'lingora_access_denied'},401)
     const metrics:Record<string,number>={}
-    for(const k of ['micChunks','micSamples','solCalls','solResults','audioChunks','discardedAudio','nativeInterruptions','frames','blocks','idleBlocks','underruns','maxFrameGapMs','maxGpuBlockMs','interruptions','sessionMs','lateFrames','audioChunksPlayed','maxGpuDelayMs','videoResets','voicedChunks','maxCaptureGapMs','activityStarts','activityEnds','activityCutoffs','maxEndToSolMs','maxSolMs','maxGeminiAfterSolMs','maxEndToNativeAudioMs','timedAudioTurns','timedInputTurns','geminiPromptTokens','geminiResponseTokens','geminiTotalTokens','maxPlaybackLeadMs']){
+    for(const k of ['micChunks','micSamples','solCalls','solResults','audioChunks','discardedAudio','nativeInterruptions','frames','blocks','idleBlocks','underruns','maxFrameGapMs','maxGpuBlockMs','interruptions','sessionMs','lateFrames','audioChunksPlayed','maxGpuDelayMs','videoResets','voicedChunks','maxCaptureGapMs','activityStarts','activityEnds','activityCutoffs','maxEndToSolMs','maxSolMs','maxGeminiAfterSolMs','maxEndToNativeAudioMs','timedAudioTurns','timedInputTurns','geminiPromptTokens','geminiResponseTokens','geminiTotalTokens','maxPlaybackLeadMs','videoFailures','audioQueueLimits','audioOverflows','protocolErrorCode']){
       const v=(body.metrics as Record<string,unknown>)[k]
       if(typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=1000000000)metrics[k]=v
     }
@@ -59,9 +59,8 @@ export async function POST(req:NextRequest){
     recent.set(client,now)
   }else{return reply({error:'gemini_not_configured'},503)}
   try{
-    const gpu=await openSarahGpu().catch((e:unknown)=>{console.warn('[sarah-gpu]',JSON.stringify({reason:e instanceof Error&&/^gpu_[a-z0-9_]+$/.test(e.message)?e.message:'gpu_unreachable'}));return null})
+    const [gpu,result]=await Promise.all([openSarahGpu().catch((e:unknown)=>{console.warn('[sarah-gpu]',JSON.stringify({reason:e instanceof Error&&/^gpu_[a-z0-9_]+$/.test(e.message)?e.message:'gpu_unreachable'}));return null}),mintGeminiToken(key)])
     if(!gpu)return reply({error:'gpu_unavailable'},503)
-    const result=await mintGeminiToken(key)
     if(!result.ok){
       console.warn('[eco-native-token]',JSON.stringify({providerStatus:result.status,reason:result.reason}))
       return reply({error:result.reason,providerStatus:result.status},502)

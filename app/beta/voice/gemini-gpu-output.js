@@ -4,11 +4,12 @@ export class GeminiGpuOutput {
   constructor(ctx,canvas,info,onStatus,onFailure){
     this.ctx=ctx;this.canvas=canvas;this.info=info;this.status=onStatus;this.fail=onFailure
     this.epoch=0;this.seq=0;this.blocks=new Map();this.sources=new Set();this.frames=[];this.segments=[];this.segment=null
-    this.next=ctx.currentTime;this.idleAt=ctx.currentTime;this.speechAt=Infinity;this.metrics={frames:0,blocks:0,idleBlocks:0,underruns:0,maxFrameGapMs:0,maxGpuBlockMs:0,interruptions:0,lateFrames:0,audioChunksPlayed:0,maxGpuDelayMs:0,videoResets:0}
+    this.audioQueue=[];this.audioPendingSeconds=0;this.videoFailed=false;this.next=ctx.currentTime;this.idleAt=ctx.currentTime;this.speechAt=Infinity;this.metrics={frames:0,blocks:0,idleBlocks:0,underruns:0,maxFrameGapMs:0,maxGpuBlockMs:0,interruptions:0,lateFrames:0,audioChunksPlayed:0,maxGpuDelayMs:0,videoResets:0}
     this.closed=false;this.started=false;this.samples=0;this.fps=25;this.lastDraw=0;this.visible=false;this.decoding=0;this.decodeQueue=[]
     this.ready=new Promise((resolve,reject)=>{this.resolve=resolve;this.reject=reject})
     this.ws=new WebSocket(info.url);this.ws.binaryType='arraybuffer'
     this.timer=setTimeout(()=>this.error('La GPU no entregó vídeo real.'),18000)
+    this.interval=setInterval(()=>this.pump(),25);this.draw()
     this.ws.onopen=()=>this.ws.send(JSON.stringify({type:'auth',token:info.token}))
     this.ws.onmessage=e=>{try{
       if(this.closed)return
@@ -17,14 +18,15 @@ export class GeminiGpuOutput {
         if(m.type==='error')throw Error('GPU: '+(m.message||'error'))
         if(m.type==='ready'){
           if(this.samples||!Number.isSafeInteger(m.samples)||m.samples<=0||m.samples>16000||m.fps!==25||m.samples!==this.info.samples)throw Error('gpu_geometry')
-          this.samples=m.samples;this.interval=setInterval(()=>this.pump(),25);this.draw()
+          this.samples=m.samples
         }
       }else this.receive(e.data)
     }catch{this.error('Se interrumpió la transmisión neuronal de Sarah.')}}
     this.ws.onerror=()=>this.error('No se pudo conectar con la GPU de Sarah.')
     this.ws.onclose=()=>{if(!this.closed)this.error('Terminó la sesión de la GPU de Sarah.')}
   }
-  error(message){if(this.closed)return;this.reject(Error(message));this.close();this.fail(message)}
+  error(message){if(this.closed||this.videoFailed)return;this.videoFailed=true;this.metrics.videoFailures=(this.metrics.videoFailures||0)+1;clearTimeout(this.timer);this.reject(Error(message));this.blocks.clear();this.segments=[];this.segment=null;this.decodeQueue=[];this.clearFrames();try{this.ws.close()}catch{};this.status({gpuVideo:this.started,gpuLabel:message+' · vídeo no disponible'});this.fail(message)}
+  get hasAudio(){return this.sources.size>0||this.audioQueue.length>0}
   // A fixed, bounded AV lead allows the persistent renderer to deliver its first block.
   // No acknowledgement, JPEG decode, or GPU error can gate the next native audio chunk.
   push(data,mime){
@@ -34,31 +36,52 @@ export class GeminiGpuOutput {
     const pcm=new Int16Array(raw.length/2),audio=this.ctx.createBuffer(1,pcm.length,rate),out=audio.getChannelData(0)
     for(let i=0;i<pcm.length;i++){let v=raw.charCodeAt(i*2)|(raw.charCodeAt(i*2+1)<<8);if(v>=32768)v-=65536;pcm[i]=v;out[i]=v/32768}
     const now=this.ctx.currentTime
-    const fresh=!this.segment||this.segment.rate!==rate||this.next<now+.015
+    const fresh=!this.hasAudio||this.next<now+.015
     if(fresh){
-      if(this.segment){this.segment.ended=true;this.metrics.underruns++}
-      const lead=Math.min(1.25,Math.max(.35,(this.samples||this.info.samples)/16000+.20))
-      const at=Math.max(this.next,now+lead)
-      this.segment={rate,pcm:[],ended:false,at};this.segments.push(this.segment)
-      if(!this.sources.size)this.speechAt=at
-      this.next=at
+      const lead=this.videoFailed ? .045 : Math.min(1.25,Math.max(.35,(this.samples||this.info.samples)/16000+.20))
+      this.next=Math.max(this.next,now+lead);this.speechAt=this.next
     }
     const at=this.next
-    if(at-now>20)throw Error('native_audio_backpressure')
-    const source=this.ctx.createBufferSource();source.buffer=audio;source.connect(this.ctx.destination)
-    const epoch=this.epoch
-    this.sources.add(source);this.next=at+audio.duration
-    source.onended=()=>{this.sources.delete(source);source.disconnect();if(!this.closed&&!this.sources.size){this.speechAt=Infinity;this.status({phase:'listening',message:'Te escucho…'})}}
-    source.start(at);this.metrics.maxPlaybackLeadMs=Math.max(this.metrics.maxPlaybackLeadMs||0,Math.round((at-now)*1000));this.metrics.audioChunksPlayed++;this.status({phase:'speaking',message:'Sarah está hablando · puedes interrumpir'})
-    for(const v of pcm)this.segment.pcm.push(v)
+    if(this.audioPendingSeconds+audio.duration>180){this.metrics.audioOverflows=(this.metrics.audioOverflows||0)+1;throw Error('native_audio_queue_limit')}
+    this.audioQueue.push({audio,at});this.audioPendingSeconds+=audio.duration;this.next=at+audio.duration
+    this.metrics.maxPlaybackLeadMs=Math.max(this.metrics.maxPlaybackLeadMs||0,Math.round((this.next-now)*1000))
+    if(!this.videoFailed){
+      if(!this.segment||this.segment.rate!==rate||fresh){
+        if(this.segment)this.segment.ended=true
+        this.segment={rate,pcm:[],ended:false,at};this.segments.push(this.segment)
+      }
+      for(const v of pcm)this.segment.pcm.push(v)
+    }
     this.pump()
+  }
+  pumpAudio(){
+    if(this.closed)return
+    const now=this.ctx.currentTime
+    while(this.audioQueue.length&&this.audioQueue[0].at<=now+1.5){
+      const item=this.audioQueue.shift();this.audioPendingSeconds-=item.audio.duration
+      let at=item.at
+      if(at<now+.015){
+        const delta=now+.015-at;at+=delta;this.next+=delta
+        for(const queued of this.audioQueue)queued.at+=delta
+        this.metrics.underruns++;if(!this.videoFailed)this.resetVideo()
+      }
+      const source=this.ctx.createBufferSource();source.buffer=item.audio;source.connect(this.ctx.destination);this.sources.add(source)
+      source.onended=()=>{this.sources.delete(source);source.disconnect();if(!this.closed&&!this.hasAudio){this.speechAt=Infinity;this.status({phase:'listening',message:'Te escucho…'})}}
+      source.start(at);this.metrics.audioChunksPlayed++;this.status({phase:'speaking',message:'Sarah está hablando · puedes interrumpir'})
+    }
+    this.audioPendingSeconds=Math.max(0,this.audioPendingSeconds)
   }
   endTurn(){if(this.segment){this.segment.ended=true;this.segment=null}this.pump()}
   pump(){
-    if(this.closed||!this.samples||this.ws.readyState!==WebSocket.OPEN)return
+    if(this.closed)return
+    this.pumpAudio()
+    if(this.videoFailed||!this.samples||this.ws.readyState!==WebSocket.OPEN)return
     const now=this.ctx.currentTime
     // Never allow the video lane to accumulate an unbounded queue of obsolete replies.
-    if(this.segments[0]&&this.segments[0].at<now-3){this.resetVideo();return}
+    if([...this.blocks.values()].some(b=>b.at+b.duration<now-2)){
+      this.metrics.videoResets++;this.epoch++;this.blocks.clear();this.decodeQueue=[];this.clearFrames();this.ws.send(JSON.stringify({type:'interrupt',epoch:this.epoch}))
+    }
+    while(this.segments.length){const s=this.segments[0],skip=Math.min(s.pcm.length,Math.max(0,Math.floor((now-.15-s.at)*s.rate)));if(skip){s.pcm.splice(0,skip);s.at+=skip/s.rate}if(!s.pcm.length&&s.ended){this.segments.shift();continue}break}
     try{
       while(this.blocks.size<2){
         const s=this.segments[0];if(!s)return
@@ -95,7 +118,7 @@ export class GeminiGpuOutput {
     if(m.id!==0&&(!block||m.validSamples!==block.valid))throw Error('unexpected_block')
     const now=this.ctx.currentTime
     if(block){this.blocks.delete(m.id);this.metrics.blocks++;this.metrics.maxGpuDelayMs=Math.max(this.metrics.maxGpuDelayMs,Math.round(performance.now()-block.sent));if(Number.isFinite(m.modelMs))this.metrics.maxGpuBlockMs=Math.max(this.metrics.maxGpuBlockMs,Math.round(m.modelMs))}
-    else{this.metrics.idleBlocks++;if(this.sources.size&&now>=this.speechAt)return}
+    else{this.metrics.idleBlocks++;if(this.hasAudio&&now>=this.speechAt)return}
     const at=block?block.at:Math.max(now+.025,this.idleAt)
     const limit=block?Math.min(m.frameSizes.length,Math.ceil(block.duration*this.fps)):m.frameSizes.length
     if(!block)this.idleAt=at+limit/this.fps
@@ -130,7 +153,7 @@ export class GeminiGpuOutput {
     let frame;const now=this.ctx.currentTime
     while(this.frames.length&&this.frames[0].at<=now){
       const candidate=this.frames.shift()
-      if((this.sources.size&&now>=this.speechAt&&!candidate.speech)||now-candidate.at>.15){candidate.image.close();this.metrics.lateFrames++;continue}
+      if((this.hasAudio&&now>=this.speechAt&&!candidate.speech)||now-candidate.at>.15){candidate.image.close();this.metrics.lateFrames++;continue}
       frame?.image.close();frame=candidate
     }
     const wall=performance.now()
@@ -143,13 +166,13 @@ export class GeminiGpuOutput {
       this.lastDraw=wall
       if(!this.visible){this.visible=true;this.status({gpuVideo:true,gpuLabel:this.canvas.width+' × '+this.canvas.height+' · GPU FlashHead persistente'})}
       if(!this.started){this.started=true;clearTimeout(this.timer);this.resolve()}
-    }else if(this.visible&&wall-this.lastDraw>650){this.visible=false;this.status({gpuVideo:false,gpuLabel:'Vídeo retrasado · audio nativo activo'})}
+    }else if(this.visible&&wall-this.lastDraw>650){this.visible=false;this.status({gpuVideo:this.started,gpuLabel:'Último fotograma · vídeo retrasado'})}
     this.raf=requestAnimationFrame(this.draw)
   }
   interrupt(){
     const n=this.sources.size;this.metrics.interruptions++
     for(const source of this.sources){try{source.stop()}catch{};source.disconnect()}
-    this.sources.clear();this.next=this.ctx.currentTime;this.speechAt=Infinity;this.resetVideo();return n
+    this.sources.clear();this.audioQueue=[];this.audioPendingSeconds=0;this.next=this.ctx.currentTime;this.speechAt=Infinity;this.resetVideo();return n
   }
-  close(){if(this.closed)return;this.closed=true;clearTimeout(this.timer);clearInterval(this.interval);cancelAnimationFrame(this.raf);for(const s of this.sources){try{s.stop()}catch{};s.disconnect()}this.sources.clear();this.blocks.clear();this.segments=[];this.decodeQueue=[];this.clearFrames();try{if(this.ws.readyState===WebSocket.OPEN)this.ws.send(JSON.stringify({type:'close'}));this.ws.close()}catch{};this.reject(Error('closed'))}
+  close(){if(this.closed)return;this.closed=true;clearTimeout(this.timer);clearInterval(this.interval);cancelAnimationFrame(this.raf);for(const s of this.sources){try{s.stop()}catch{};s.disconnect()}this.sources.clear();this.audioQueue=[];this.audioPendingSeconds=0;this.blocks.clear();this.segments=[];this.decodeQueue=[];this.clearFrames();try{if(this.ws.readyState===WebSocket.OPEN)this.ws.send(JSON.stringify({type:'close'}));this.ws.close()}catch{};this.reject(Error('closed'))}
 }
