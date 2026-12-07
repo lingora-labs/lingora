@@ -259,7 +259,7 @@ export default function BetaPageView() {
                       aria-label="Videollamada Sarah FlashHead Lite, español mexicano"
                       title="GPT-Live mexicano y Sol con vídeo FlashHead Lite gratuito por turnos."
                       onClick={()=>{
-                        const accepted=window.confirm('Prueba FlashHead Lite por turnos (hasta tres clips). Usa datos ficticios: la voz generada por Sarah se enviará al demo público de Hugging Face; nunca la pista de tu micrófono. GPT-Live y Sol conservan su coste habitual. No se alquila GPU. ¿Continuar?')
+                        const accepted=window.confirm('Prueba FlashHead Lite por turnos (hasta tres clips y un máximo de 4 minutos y 10 segundos). Usa datos ficticios: la voz generada por Sarah se enviará al demo público de Hugging Face; nunca la pista de tu micrófono. GPT-Live y Sol conservan su coste habitual. No se alquila GPU. ¿Continuar?')
                         if(!accepted)return
                         const trialCode=new URLSearchParams(location.hash.slice(1)).get('flashhead')
                         const code=trialCode||window.prompt('Código privado de la prueba FlashHead:')
