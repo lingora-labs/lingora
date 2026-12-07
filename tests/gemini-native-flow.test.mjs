@@ -49,7 +49,7 @@ console.log('PASS explicit bounded audio-only fallback, native PCM, interruption
  for(let i=0;i<350;i++)out.push(pcm,'audio/pcm;rate=24000')
  assert.ok(out.audioQueue.length>300,'long responses must remain queued instead of terminating')
  assert.ok(out.sources.size<25,'bounded scheduled-node horizon')
- const originalTail=ctx.currentTime+35+.045assert.ok(out.audioPendingSeconds>30,'35s native burst remains buffered')
+ const originalTail=ctx.currentTime+35+.045;assert.ok(out.audioPendingSeconds>30,'35s native burst remains buffered')
  for(let i=0;i<350;i++){ctx.currentTime+=.1;out.pump()}
  assert.equal(out.audioQueue.length,0);assert.equal(calls.filter(x=>x[0]==='audio').length,350)
  assert.ok(Math.abs(out.next-originalTail)<.11,'continuous playback timeline')
