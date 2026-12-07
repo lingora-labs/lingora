@@ -28,12 +28,23 @@ export async function GET(){
 export async function POST(req:NextRequest){
   if(!enabled())return reply({error:'lab_disabled'},404)
   if(!sameOrigin(req))return reply({error:'forbidden'},403)
-  let body:{credential?:unknown;freeProject?:unknown}
+  let body:{credential?:unknown;freeProject?:unknown;metrics?:unknown}
   try{
     const raw=await req.text()
     if(raw.length>2048)return reply({error:'invalid_request'},400)
     body=JSON.parse(raw)
   }catch{return reply({error:'invalid_request'},400)}
+  // Private, bounded client telemetry: no transcript, audio, token or arbitrary string in logs.
+  if(body.metrics&&typeof body.metrics==='object'&&!Array.isArray(body.metrics)){
+    if(typeof body.credential!=='string'||body.credential.length>256||!pinOk(body.credential))return reply({error:'lingora_access_denied'},401)
+    const metrics:Record<string,number>={}
+    for(const k of ['micChunks','micSamples','solCalls','solResults','audioChunks','discardedAudio','nativeInterruptions','frames','blocks','idleBlocks','underruns','maxFrameGapMs','maxGpuBlockMs','interruptions','sessionMs']){
+      const v=(body.metrics as Record<string,unknown>)[k]
+      if(typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=1000000000)metrics[k]=v
+    }
+    console.info('[sarah-av-session]',JSON.stringify(metrics))
+    return reply({recorded:true})
+  }
   if(body.freeProject!==true||typeof body.credential!=='string'||body.credential.length>256)
     return reply({error:'free_project_confirmation_required'},400)
   let key:string

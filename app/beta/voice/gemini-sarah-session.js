@@ -4,12 +4,12 @@ import {GEMINI_MODEL as MODEL,GEMINI_SETUP} from '../../../lib/voice/call/gemini
 const ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 export function createGeminiSarahSession(notify,delegate,getCanvas){
 let current=null,evidence=[],origin=performance.now();
-function log(event,details={}){evidence.push({ms:Math.round(performance.now()-origin),event,...details})}
+function log(event,details={}){if(evidence.length>=256)evidence.shift();evidence.push({ms:Math.round(performance.now()-origin),event,...details})}
 function status(message){notify({message})}
 function send(r,msg){if(current===r&&r.ws?.readyState===WebSocket.OPEN){r.ws.send(JSON.stringify(msg));return true}return false}
 function clearAudio(r){if(r.gpu)return r.gpu.interrupt();const n=r.sources.size;for(const s of r.sources){try{s.stop()}catch{}}r.sources.clear();r.next=r.ctx.currentTime;return n}
 function cancel(r,ids=null){for(const [id,c] of r.calls){if(ids===null||ids.includes(id)){c.abort();r.calls.delete(id);log('sol_cancelled',{id})}}}
-function finish(r,reason){if(current!==r)return;current=null;clearTimeout(r.connectTimer);cancel(r);if(r.gpu){r.gpu.close();r.gpu=null}else if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false,gpuVideo:false});log('session_end',{reason})}
+function finish(r,reason){if(current!==r)return;current=null;clearTimeout(r.connectTimer);const metrics={...r.metrics,...r.gpu?.metrics,sessionMs:Math.round(performance.now()-origin)};void fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.access,metrics}),keepalive:true}).catch(()=>{});cancel(r);if(r.gpu){r.gpu.close();r.gpu=null}else if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect();r.src?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false,gpuVideo:false});log('session_end',{reason})}
 function encode(samples,rate){
   // Integrate over each source interval: basic anti-aliasing for the 16kHz wire.
   const step=rate/16000,n=Math.floor(samples.length/step),bytes=new Uint8Array(n*2),v=new DataView(bytes.buffer);
@@ -20,8 +20,9 @@ function encode(samples,rate){
   return btoa(String.fromCharCode(...bytes))
 }
 function play(r,data,mime){
-  if(current!==r||r.interrupted)return;
-  if(!r.approved){log('unapproved_audio_discarded');return}
+  if(current!==r)return;
+  if(r.interrupted||!r.approved){r.metrics.discardedAudio++;log('unapproved_audio_discarded');return}
+  r.metrics.audioChunks++;
   if(!r.gpu)throw Error('gpu_missing');r.gpu.push(data,mime);
 }
 async function askSol(r,call){
@@ -29,6 +30,7 @@ async function askSol(r,call){
   if(typeof id!=='string'||name!=='consultar_sol'||typeof q!=='string'||!q.trim()||q.length>4000){log('invalid_tool_call');return}
   if(r.calls.has(id))return;
   if(r.calls.size){cancel(r);clearAudio(r)}
+  r.interrupted=false;r.metrics.solCalls++;
   const ctrl=new AbortController();r.calls.set(id,ctrl);r.approved=false;notify({phase:'thinking',message:'Sarah está pensando…'});log('sol_start',{id});
   try{
     // Wait for an earlier cancelled Tutor request to finish its canonical cleanup.
@@ -40,7 +42,7 @@ async function askSol(r,call){
     if(typeof answer!=='string'||!answer.trim())throw Error('sol_identity_or_completion_unverified');
     const delivered=send(r,{toolResponse:{functionResponses:[{id,name,response:{result:answer}}]}});
     if(!delivered)return;
-    r.approved=true;log('sol_result',{id,model:'gpt-6.1-sol',chars:answer.length})
+    r.approved=true;r.approvedCall=id;r.interrupted=false;r.metrics.solResults++;log('sol_result',{id,model:'gpt-6.1-sol',chars:answer.length})
   }catch(e){if(!ctrl.signal.aborted&&current===r){log('sol_failure',{id,error:e.message});finish(r,'Sol no entregó una respuesta verificada. Inténtalo nuevamente.')}}
   finally{if(r.calls.get(id)===ctrl)r.calls.delete(id)}
 }
@@ -48,12 +50,12 @@ function handle(r,m){
   if(current!==r)return;
   if(m.error){log('provider_error',{code:m.error.code,status:m.error.status});finish(r,'Error de Gemini');return}
   if(m.setupComplete!==undefined){clearTimeout(r.connectTimer);r.ready=true;notify({phase:'listening',message:'Te escucho…'});log('setup_complete',{model:MODEL,mode:r.mode});return}
-  if(m.toolCallCancellation){const ids=m.toolCallCancellation.ids||[];cancel(r,ids);r.approved=false;clearAudio(r);log('tool_cancellation',{ids})}
+  if(m.toolCallCancellation){const ids=m.toolCallCancellation.ids||[];const active=ids.some(id=>r.calls.has(id)||r.approvedCall===id);cancel(r,ids);if(active){r.approved=false;clearAudio(r)}log('tool_cancellation',{ids})}
   const c=m.serverContent;
   if(c){
-    if(c.interrupted){r.interrupted=true;const n=clearAudio(r);cancel(r);r.approved=false;notify({phase:'listening',message:'Te escucho…'});log('native_interruption',{clearedAudioSources:n})}
+    if(c.interrupted){r.metrics.nativeInterruptions++;r.interrupted=true;const n=clearAudio(r);cancel(r);r.approved=false;notify({phase:'listening',message:'Te escucho…'});log('native_interruption',{clearedAudioSources:n})}
     if(!r.interrupted)for(const p of c.modelTurn?.parts||[]){if(p.inlineData?.data&&p.inlineData.mimeType?.startsWith('audio/pcm'))play(r,p.inlineData.data,p.inlineData.mimeType)}
-    if(c.turnComplete){r.gpu?.endTurn();r.interrupted=false;r.approved=false;log('turn_complete')}
+    if(c.turnComplete){r.gpu?.endTurn();r.interrupted=false;r.approved=false;r.approvedCall=null;log('turn_complete')}
     if(c.waitingForInput)log('waiting_for_input');
     if(c.generationComplete){r.gpu?.endTurn();log('generation_complete')}
   }
@@ -66,7 +68,7 @@ async function start(access){
   if(current)return;
   if(!access){notify({phase:'ended',message:'Acceso privado no disponible.'});return}
   evidence=[];origin=performance.now();
-  const r={mode:'sol-gpu',ready:false,interrupted:false,approved:false,sources:new Set(),calls:new Map(),next:0};
+  const r={access,metrics:{micChunks:0,micSamples:0,solCalls:0,solResults:0,audioChunks:0,discardedAudio:0,nativeInterruptions:0},mode:'sol-gpu',ready:false,interrupted:false,approved:false,sources:new Set(),calls:new Map(),next:0};
   current=r;notify({phase:'connecting',message:'Conectando audio y GPU de Sarah…',muted:false,level:0,gpuVideo:false,gpuLabel:''});
   try{
     r.ctx=new AudioContext();await r.ctx.resume();
@@ -74,8 +76,8 @@ async function start(access){
     if(current!==r){r.stream.getTracks().forEach(t=>t.stop());return}
     await r.ctx.audioWorklet.addModule('/eco-native-capture.js');
     if(current!==r)return;
-    r.worklet=new AudioWorkletNode(r.ctx,'eco-native-capture');const src=r.ctx.createMediaStreamSource(r.stream),mute=r.ctx.createGain();mute.gain.value=0;src.connect(r.worklet);r.worklet.connect(mute);mute.connect(r.ctx.destination);
-    r.worklet.port.onmessage=e=>{if(current!==r)return;const a=e.data;let sq=0;for(const x of a)sq+=x*x;const now=performance.now();if(!r.lastMeter||now-r.lastMeter>80){r.lastMeter=now;notify({level:Math.min(1,Math.sqrt(sq/a.length)*5)})}if(r.ready){if(r.ws.bufferedAmount>512000){finish(r,'Red saturada');return}send(r,{realtimeInput:{audio:{data:encode(a,r.ctx.sampleRate),mimeType:'audio/pcm;rate=16000'}}})}};
+    r.worklet=new AudioWorkletNode(r.ctx,'eco-native-capture');const src=r.ctx.createMediaStreamSource(r.stream),mute=r.ctx.createGain();r.src=src;mute.gain.value=0;src.connect(r.worklet);r.worklet.connect(mute);mute.connect(r.ctx.destination);
+    r.worklet.port.onmessage=e=>{if(current!==r)return;const a=e.data;let sq=0;for(const x of a)sq+=x*x;const now=performance.now();if(!r.lastMeter||now-r.lastMeter>80){r.lastMeter=now;notify({level:Math.min(1,Math.sqrt(sq/a.length)*5)})}if(r.ready){r.metrics.micChunks++;r.metrics.micSamples+=a.length;if(r.ws.bufferedAmount>512000){finish(r,'Red saturada');return}send(r,{realtimeInput:{audio:{data:encode(a,r.ctx.sampleRate),mimeType:'audio/pcm;rate=16000'}}})}};
     const provisioning=await fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:access,freeProject:true}),cache:'no-store'});
     const issued=await provisioning.json();if(current!==r)return;
     if(!provisioning.ok||typeof issued.token!=='string'||!issued.token.startsWith('auth_tokens/')){log('token_failure',{status:provisioning.status,providerStatus:issued.providerStatus??null,error:issued.error??'invalid_token'});finish(r,'Sarah no pudo conectar ('+(issued.error||provisioning.status)+(issued.providerStatus?' · Google '+issued.providerStatus:'')+').');return}
