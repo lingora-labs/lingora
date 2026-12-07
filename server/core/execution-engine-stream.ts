@@ -85,22 +85,32 @@ export function executePlanStream(
   plan: ExecutionPlan,
   request: ChatRequest,
   state: SessionState,
+  clientSignal?: AbortSignal,
 ): ReadableStream<Uint8Array> {
   const enc = new TextEncoder()
+  // Opt-in native lab: cancel provider work when the student interrupts the turn.
+  const transport = clientSignal ? new AbortController() : undefined
+  const abort = () => transport?.abort()
+  if(clientSignal?.aborted)abort()
+  else clientSignal?.addEventListener('abort',abort,{once:true})
+  const cancelled=()=>Boolean(transport?.signal.aborted)
+  let readerCancelled=false
   return new ReadableStream<Uint8Array>({
     async start(controller) {
       const emit = (payload: SSEDelta | SSEDone | SSEVoice) => {
-        controller.enqueue(enc.encode(`data: ${JSON.stringify(payload)}\n\n`))
+        if(!cancelled())controller.enqueue(enc.encode(`data: ${JSON.stringify(payload)}\n\n`))
       }
       const voiceFacts = request.voice ? { transcript: request.voice.transcript, uncertain: request.voice.uncertain, asrModel: request.voice.asrModel, asrMs: request.voice.asrMs } : undefined
       if (voiceFacts) emit({ voice: voiceFacts })
       try {
+        if(cancelled())return
         const { getMentorResponseStream, MODEL_FAILURES } = await import('../mentors/mentor-engine')
         const stream = await getMentorResponseStream({
           request,
           state,
           plan,
           action: plan.executionOrder[0]?.action,
+          ...(transport?{signal:transport.signal}:{}),
         })
         // The UI already graded the student's clicked answers. Disclose exact
         // selections for a quiz-specific follow-up; the Tutor Maestro provides
@@ -110,12 +120,14 @@ export function executePlanStream(
         let fullText = quizFact
         if (quizFact) emit({ delta: quizFact })
         for await (const delta of stream) {
+          if(cancelled())break
           fullText += delta
           // 7.1 art. 51/52: the runtime never rewrites, trims or reinterprets
           // the Tutor's text. What the Tutor wrote is what is streamed,
           // persisted and delivered (7.4.2: no post-processing of the reply).
           emit({ delta })
         }
+        if(cancelled())return
         // 7.5: an unproven model identity ends the turn here. Nothing is materialized, no fact or offer is
         // recorded, progress is not credited: a rejected turn is not a turn. The visible sentence was the delta.
         if (stream.deliveryFailure && MODEL_FAILURES.has(stream.deliveryFailure)) {
@@ -300,6 +312,7 @@ export function executePlanStream(
         // patch, onto a wire-only copy so it survives transport; the
         // server's own updatedState object above is untouched.
         const wireState = toWireState(updatedState, patch)
+        if(cancelled())return
         emit({
           done: true,
           servedModel: stream.servedModel,
@@ -332,6 +345,7 @@ export function executePlanStream(
         })
         controller.close()
       } catch (err) {
+        if(cancelled())return
         console.error('[stream] fatal:', err instanceof Error ? err.message : err)
         // DAE fix (AE-EXECUTE round, defect H, exhaustiveness) — this
         // fallback path (mentor LLM call failed, e.g. network error) built
@@ -353,7 +367,14 @@ export function executePlanStream(
           artifactFailures: [{ subject: `Entrega no completada en este turno: ${err instanceof Error ? err.message.slice(0, 160) : 'error interno'}` }],
           suggestedActions: [{type:'retry_delivery',action:'retry_delivery',label:'Reintentar entrega',payload:{message:request.message}} as SuggestedAction] })
         controller.close()
+      } finally {
+        clientSignal?.removeEventListener('abort',abort)
+        if(cancelled()){
+          console.info('[eco-turn-cancelled]',JSON.stringify({session:ecoSession(state.sessionId),costStatus:'provider_usage_may_be_unreported'}))
+          if(!readerCancelled)try{controller.close()}catch{}
+        }
       }
     },
+    cancel(){readerCancelled=true;abort();clientSignal?.removeEventListener('abort',abort)},
   })
 }

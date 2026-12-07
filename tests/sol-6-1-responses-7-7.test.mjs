@@ -6,10 +6,10 @@
 import assert from 'node:assert/strict'
 import Module from 'node:module'
 process.env.OPENAI_API_KEY = process.env.OPENAI_API_KEY || 'test-only'
-let queue = [], requests = [], chatCalls = 0
+let queue = [], requests = [], chatCalls = 0, providerOptions = []
 class FakeOpenAI {
   chat = { completions: { create: async () => { chatCalls++; throw new Error('Chat Completions must not be used for gpt-6.1-sol') } } }
-  responses = { create: async (req) => { requests.push(JSON.parse(JSON.stringify(req))); const next = queue.shift(); if (next instanceof Error) throw next; return events(next) } }
+  responses = { create: async (req,options) => { requests.push(JSON.parse(JSON.stringify(req))); providerOptions.push(options); const next = queue.shift(); if (next instanceof Error) throw next; if(next?.waitForAbort)return (async function*(){yield {type:'response.created',response:{model:'gpt-6.1-sol'}};yield {type:'response.output_text.delta',delta:'Primera frase.'};await new Promise(resolve=>{if(options?.signal?.aborted)resolve();else options?.signal?.addEventListener('abort',resolve,{once:true})});})(); return events(next) } }
 }
 const originalLoad = Module._load
 Module._load = function (name, ...rest) { if (name === 'openai') return FakeOpenAI; return originalLoad.call(this, name, ...rest) }
@@ -152,6 +152,19 @@ assert.ok(cont.input.some(i => i.type === 'function_call_output' && i.call_id ==
 assert.ok(!cont.input.some(i => i.role === 'tool'), 'no Chat-style tool role in a Responses request')
 assert.deepEqual(s2.textDeliveries, [{ kind: 'pdf', title: 'Pretérito indefinido' }])
 assert.deepEqual(s2.usage, { prompt: 2700, completion: 100, cached: 2200, calls: 2, reasoning: 17, effort: 'low' }, 'both provider calls of the turn are counted')
+
+// Native lab interruption must reach the provider, not merely discard its reply.
+preview(); queue=[{waitForAbort:true}]; providerOptions=[]
+const abortState={...DEFAULT_SESSION_STATE,sessionId:'abort_test',tokens:3,interfaceLanguage:'es',activeMode:'interact'}
+const abortPlan=orchestrateTutorFirst({message:'Hola',state:abortState,interfaceLanguage:'es',now:Date.now()})
+const ctl=new AbortController()
+const abortReader=executePlanStream(abortPlan,{message:'Hola',state:abortState},abortState,ctl.signal).getReader()
+const firstDelta=await abortReader.read();assert.ok(new TextDecoder().decode(firstDelta.value).includes('Primera frase.'))
+assert.ok(providerOptions[0]?.signal)
+ctl.abort()
+assert.equal(providerOptions[0].signal.aborted,true)
+assert.equal((await abortReader.read()).done,true,'cancelled turn cannot commit state or artifacts')
+console.log('PASS native lab: interruption reaches Responses provider AbortSignal; no completed turn published')
 
 // 6. The Chat Completions path of other models is untouched (same body as before 7.7).
 const { buildModelParams } = M

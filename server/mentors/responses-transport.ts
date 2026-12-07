@@ -54,7 +54,7 @@ export function toResponsesTools(tools: ChatTool[]): unknown[] {
   return tools.map(t => ({ type: 'function', name: t.function.name, description: t.function.description, parameters: t.function.parameters, strict: false }))
 }
 
-export interface TutorRequest { model: string; maxOutputTokens: number; messages: ChatMessage[]; tools: ChatTool[]; toolChoice: 'auto' | 'none'; effort?: TutorEffort; cacheVariant?: EcoVariant }
+export interface TutorRequest { model: string; maxOutputTokens: number; messages: ChatMessage[]; tools: ChatTool[]; toolChoice: 'auto' | 'none'; effort?: TutorEffort; cacheVariant?: EcoVariant; signal?: AbortSignal }
 
 /** The exact body sent to the provider. No temperature/top_p; store:false keeps the previous stateless/privacy contract. */
 export function buildResponsesBody(r: TutorRequest) {
@@ -129,6 +129,6 @@ export async function* responsesAsChatChunks(events: AsyncIterable<any>): AsyncG
 
 /** Opens the Responses stream for the Tutor and returns it in the engine's chunk shape. */
 export async function createResponsesTutorStream(client: any, r: TutorRequest): Promise<AsyncIterable<any>> {
-  const stream = await client.responses.create(buildResponsesBody(r))
+  const stream = await client.responses.create(buildResponsesBody(r),r.signal?{signal:r.signal}:undefined)
   return responsesAsChatChunks(stream)
 }

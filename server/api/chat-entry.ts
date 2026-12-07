@@ -408,7 +408,7 @@ export async function POST(req: NextRequest): Promise<NextResponse | Response> {
     // 7.4: ONE Tutor engine, two transports. Tutor turns always run through the tool-capable engine
     // (memory, language, artifacts); `stream:false` only changes how the finished turn is delivered.
     if (!plan.blocking) {
-      const turnStream = executePlanStream(plan, chatRequest, state);
+      const turnStream = executePlanStream(plan, chatRequest, state, voiceTurn?.asrModel === 'gemini-native-delegation' ? req.signal : undefined);
       if (STREAMING_ENABLED && body.stream !== false) return buildSSEResponse(turnStream);
       return await buildJsonFromStream(turnStream);
     }

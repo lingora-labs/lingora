@@ -170,6 +170,7 @@ type MentorRuntimeParams = {
   plan?: ExecutionPlan
   priorContext?: string
   action?: string
+  signal?: AbortSignal
 }
 
 type ProtocolTutorMode = Parameters<typeof getModeInstruction>[0]
@@ -478,14 +479,14 @@ export function buildModelParams(model: string, tokens: number, temperature?: nu
 
 /** One provider call of the Tutor. The transport differs by model (Responses API for gpt-6.x, Chat Completions otherwise);
  *  what comes back is always the same chunk shape, so there is a single reading of the stream below. */
-function openTutorStream(a:{model:string;budget:number;messages:any[];tools:any[];tool_choice:'auto'|'none';cacheVariant?:EcoVariant}):Promise<AsyncIterable<any>>{
+function openTutorStream(a:{model:string;budget:number;messages:any[];tools:any[];tool_choice:'auto'|'none';cacheVariant?:EcoVariant;signal?:AbortSignal}):Promise<AsyncIterable<any>>{
   const{model,budget,messages,tools,tool_choice:toolChoice}=a
-  if(usesResponsesApi(model))return createResponsesTutorStream(openai,{model,maxOutputTokens:budget,messages,tools,toolChoice,cacheVariant:a.cacheVariant})
+  if(usesResponsesApi(model))return createResponsesTutorStream(openai,{model,maxOutputTokens:budget,messages,tools,toolChoice,cacheVariant:a.cacheVariant,signal:a.signal})
   return openai.chat.completions.create({
     ...buildModelParams(model,budget,0.7,0.88),
     stream:true,stream_options:{include_usage:true},tools,tool_choice:toolChoice,
     messages,
-  }) as unknown as Promise<AsyncIterable<any>>
+  },a.signal?{signal:a.signal}:undefined) as unknown as Promise<AsyncIterable<any>>
 }
 
 /** 7.3: one Tutor, typed tools. A tool call by the Tutor is the authorization;
@@ -521,7 +522,7 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
  if(configError)return rejectedTurn('model_config_invalid',configError,undefined,model)
  let providerRejectedModel=false
  try{
-   response=await openTutorStream({model,budget,tools,tool_choice:wantsVisualReview?'none':'auto',messages:baseMessages,cacheVariant:variant})
+   response=await openTutorStream({model,budget,tools,tool_choice:wantsVisualReview?'none':'auto',messages:baseMessages,cacheVariant:variant,signal:params.signal})
  }catch(e){
    const p=e&&typeof e==='object'?e as {status?:number;name?:string;code?:string|null;type?:string|null}:{}
    // The provider refusing the product model is not "unavailable": the run stops, no fallback model is tried.
@@ -541,10 +542,12 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
    const publishRejected=(n:number)=>{wrapped.rejectedSignals=(wrapped.rejectedSignals??0)+n}
    const publishMemory=(o:TutorMemoryOp[])=>{wrapped.memoryOps=[...(wrapped.memoryOps??[]),...o]}
    const publishFacts=(f:LearningFactDeclaration[])=>{wrapped.learningFacts=[...(wrapped.learningFacts??[]),...f]}
+   if(params.signal?.aborted)return
    if(!response){fail('provider_unavailable');yield fallback;return}
    const gate:{served:string;failure?:'model_mismatch'|'model_unreported'}={served:''}
    try{
      for await(const chunk of gateByServedModel(response,gate,model)){
+       if(params.signal?.aborted)return
        served=gate.served;box.w!.servedModel=served
        if(chunk.usage)count(chunk.usage)
        const d=chunk.choices?.[0]?.delta
@@ -619,6 +622,7 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
        if(facts){publishFacts(facts);factsCalled=true}else fail('invalid_learning_fact')
      }else{fail('unknown_tool')}
    }
+   if(params.signal?.aborted)return
    // Bounded observability (no user text): how the language state moved this turn.
    console.info('[tutor-language]',JSON.stringify({declaredIn:n.state.explanatoryLanguage??null,opening:n.opening,tools:[...calls.values()].map(c=>c.name),declaredOut:declared??null,memoryOps:memoryCount,memoryIn:Array.isArray(n.state.tutorMemory)?n.state.tutorMemory.length:0,spokenChars:spoken.length,model,served}))
    // The Tutor declared a delivery but wrote (almost) nothing: let the same
@@ -631,13 +635,14 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
      const asst:any={role:'assistant',content:spoken||null,tool_calls:[...calls.values()].filter(c=>c.id).map(c=>({id:c.id,type:'function',function:{name:c.name,arguments:c.args||'{}'}}))}
      const results=[...calls.values()].filter(c=>c.id).map(c=>({role:'tool',tool_call_id:c.id,content:acousticResults.has(c.id)?'Observation of real voice audio (sensor result, may be inconclusive): '+acousticResults.get(c.id)+'. If status is not ok, say acoustics were inconclusive or unavailable. Otherwise teach only from audible evidence; no inferred pronunciation scores.':deliveries.length?'Delivery registered. Now write the complete material as your reply text, starting with its title. The platform will render exactly your text.':`${declared?`Language recorded: ${declared}. `:''}${languageKept?`Language NOT changed: it stays ${languageKept}, because the student did not ask in their own words to change it. `:''}${memoryCalled?'Memory notes recorded. ':''}${factsCalled?'Facts received. ':''}Now write your reply to the student as normal text.${(declared??languageKept)?` Your explanations, corrections and the reasons for each correction are in ${declared??languageKept}, even if the student's message is Spanish practice; Spanish stays only for the examples and exercises you teach.`:''}`}))
      try{
-       const more:AsyncIterable<any>=await openTutorStream({model,budget,tools,tool_choice:'none',messages:[...baseMessages,asst,...results],cacheVariant:variant})
+       const more:AsyncIterable<any>=await openTutorStream({model,budget,tools,tool_choice:'none',messages:[...baseMessages,asst,...results],cacheVariant:variant,signal:params.signal})
        const gate2:{served:string;failure?:'model_mismatch'|'model_unreported'}={served:''}
        // The material continues what the Tutor already said (if anything): one blank line between the two,
        // never inside the continuation itself, which arrives in many chunks.
        const separate=Boolean(spoken.trim())
        let separated=false
        for await(const chunk of gateByServedModel(more,gate2,model)){
+         if(params.signal?.aborted)return
          if(chunk.usage)count(chunk.usage)
          const d=chunk.choices?.[0]?.delta
          if(typeof d?.content==='string'&&d.content){if(separate&&!separated){separated=true;yield '\n\n'}spoken+=d.content;yield d.content}

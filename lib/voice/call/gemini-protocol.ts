@@ -16,8 +16,8 @@ export function parseNativeAcousticEvidence(value:unknown):NativeAcousticEvidenc
   if(x.status==='not_requested'||x.status==='inconclusive'||x.status==='unavailable')return {status:x.status,source}
   if(x.status!=='observed'||!NATIVE_ACOUSTIC_FEATURES.some(f=>f===x.feature))return fallback
   const field=(v:unknown,max:number)=>typeof v==='string'&&v.trim().length>0&&v.length<=max&&!/[\u0000-\u001f]/.test(v)?v.trim():null
-  const word=field(x.word,100),observation=field(x.observation,400),limitation=field(x.limitation,200)
-  if(!word||!observation||!limitation)return {status:'inconclusive',source}
+  const word=field(x.word,100),observation=field(x.observation,400),limitation=field(x.limitation,200)??'Observación del modelo, sin validación acústica independiente.'
+  if(!word||!observation)return {status:'inconclusive',source}
   return {status:'observed',source,word,feature:x.feature as typeof NATIVE_ACOUSTIC_FEATURES[number],observation,limitation}
 }
 export function formatNativeAcousticEvidence(value:NativeAcousticEvidence|undefined):string{

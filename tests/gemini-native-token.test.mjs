@@ -18,6 +18,7 @@ assert.equal(p.parseNativeAcousticEvidence({status:'observed',source:'current',w
 assert.equal(p.parseNativeAcousticEvidence({status:'observed',source:'current',word:'casa',feature:'grammar',observation:'Wrong spelling',limitation:'none'}).status,'unavailable')
 assert.equal(p.parseNativeAcousticEvidence({status:'observed',source:'current',word:'casa',feature:'vowel',observation:'',limitation:'none'}).status,'inconclusive')
 assert.equal(p.parseNativeAcousticEvidence(undefined).status,'unavailable')
+assert.equal(p.parseNativeAcousticEvidence({status:'observed',source:'current',word:'casa',feature:'stress',observation:'Stress is audible on the first syllable.'}).status,'observed')
 assert.ok(p.formatNativeAcousticEvidence({status:'inconclusive',source:'current'}).includes('Never claim a defect'))
 console.log('PASS native acoustic evidence contract: typed, separated from student text, invalid or missing evidence cannot masquerade as an observation')
 if(process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF===p.GEMINI_BRANCH){

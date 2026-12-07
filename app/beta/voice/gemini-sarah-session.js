@@ -48,7 +48,11 @@ async function askSol(r,call){
   const id=call.id,name=call.name,q=call.args?.intent;
   if(typeof id!=='string'||name!=='consultar_sol'||typeof q!=='string'||!q.trim()||q.length>4000){log('invalid_tool_call');return}
   if(r.calls.has(id))return;
-  const parsedAcoustic=parseNativeAcousticEvidence(call.args?.acoustic);
+  const rawAcoustic=call.args?.acoustic;
+  const parsedAcoustic=parseNativeAcousticEvidence(rawAcoustic);
+  const providerMetric=rawAcoustic?.status==='observed'?'acousticProviderObserved':rawAcoustic?.status==='inconclusive'?'acousticProviderInconclusive':'acousticProviderOther';
+  r.metrics[providerMetric]=(r.metrics[providerMetric]||0)+1;
+  if(rawAcoustic?.status==='observed'&&parsedAcoustic.status!=='observed')r.metrics.acousticMalformed=(r.metrics.acousticMalformed||0)+1;
   // The sensor provides evidence on every spoken turn; Sol alone decides if it is pedagogically relevant.
   const acoustic=parsedAcoustic.status==='not_requested'?{status:'inconclusive',source:parsedAcoustic.source}:parsedAcoustic;
   const acousticMetric=acoustic.status==='observed'?'acousticObserved':acoustic.status==='inconclusive'?'acousticInconclusive':acoustic.status==='not_requested'?'acousticNotRequested':'acousticUnavailable';r.metrics[acousticMetric]=(r.metrics[acousticMetric]||0)+1;
