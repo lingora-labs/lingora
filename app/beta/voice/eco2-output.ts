@@ -26,9 +26,11 @@ export class Eco2Output implements VisualSpeechOutput{
   private readyResolve:()=>void=()=>{}
   private readyReject:(e:Error)=>void=()=>{}
   private failed=false
+  private visibility=()=>{if(document.visibilityState==='visible'&&!this.paused&&!this.closed)void this.ctx.resume()}
   readonly ready:Promise<void>
   constructor(private canvas:HTMLCanvasElement,url:string,token:string,private onFailure:(s:string)=>void){
     this.ctx=gestureContext??new AudioContext();gestureContext=null
+    document.addEventListener('visibilitychange',this.visibility)
     this.ready=new Promise((ok,no)=>{this.readyResolve=ok;this.readyReject=no})
     this.ws=new WebSocket(url);this.ws.binaryType='arraybuffer'
     this.ws.onopen=()=>this.ws.send(JSON.stringify({type:'auth',token}))
@@ -132,5 +134,5 @@ export class Eco2Output implements VisualSpeechOutput{
   resume(){this.paused=false;void this.ctx.resume()}
   setRate(rate:number){if(this.pending)this.pending.rate=Math.max(.5,Math.min(1.5,rate))}
   heardFraction(){const p=this.pending;if(!p)return 0;const now=this.ctx.currentTime;return Math.min(1,p.chunks.reduce((n,c)=>n+Math.max(0,Math.min(c.samples,(now-c.start)*16000*c.rate)),0)/p.pcm.length)}
-  close(){if(this.closed)return;this.stop();this.closed=true;cancelAnimationFrame(this.raf);if(this.pumpTimer)clearInterval(this.pumpTimer);this.ws.close();void this.ctx.close()}
+  close(){if(this.closed)return;this.stop();this.closed=true;document.removeEventListener('visibilitychange',this.visibility);cancelAnimationFrame(this.raf);if(this.pumpTimer)clearInterval(this.pumpTimer);this.ws.close();void this.ctx.close()}
 }
