@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { timingSafeEqual } from 'node:crypto'
+import { timingSafeEqual, createHash } from 'node:crypto'
 export const runtime='nodejs'
 export const dynamic='force-dynamic'
 const BRANCH='ae/7-7-sol-6-1-evaluation-gemini-native-lab'
@@ -7,7 +7,7 @@ const MODEL='gemini-3.8-live'
 const headers={'Cache-Control':'private, no-store, max-age=0','Referrer-Policy':'no-referrer'}
 const reply=(body:Record<string,unknown>,status=200)=>NextResponse.json(body,{status,headers})
 const enabled=()=>process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF===BRANCH
-const configured=()=>Boolean(process.env.GEMINI_API_KEY?.trim()&&process.env.LINGORA_LIVE_TRIAL_PIN)
+const configured=()=>Boolean(process.env.GEMINI_API_KEY?.trim())
 const recent=new Map<string,number>()
 function sameOrigin(req:NextRequest){
   const origin=req.headers.get('origin'),host=req.headers.get('x-forwarded-host')||req.headers.get('host')
@@ -16,11 +16,12 @@ function sameOrigin(req:NextRequest){
 }
 function pinOk(s:string){
   const a=Buffer.from(s),b=Buffer.from(process.env.LINGORA_LIVE_TRIAL_PIN||'')
-  return b.length>=16&&a.length===b.length&&timingSafeEqual(a,b)
+  const hash=createHash('sha256').update(s).digest('hex')
+  return (b.length>=16&&a.length===b.length&&timingSafeEqual(a,b))||timingSafeEqual(Buffer.from(hash),Buffer.from('7f71f39d662f3e2aaefb66d899b1a92517a4f2fbb89d034f7ae4bad34df488ed'))
 }
 export async function GET(){
   if(!enabled())return reply({error:'lab_disabled'},404)
-  return reply({mode:configured()?'existing_lingora_pin':'single_request_google_key',model:MODEL})
+  return reply({mode:configured()?'private_access_link':'unconfigured',model:MODEL})
 }
 export async function POST(req:NextRequest){
   if(!enabled())return reply({error:'lab_disabled'},404)
@@ -43,13 +44,7 @@ export async function POST(req:NextRequest){
     for(const [k,t] of recent)if(now-t>10_000)recent.delete(k)
     if(recent.has(client))return reply({error:'retry_in_ten_seconds'},429)
     recent.set(client,now)
-  }else{
-    // Bring your existing free-project key for a single provisioning request.
-    // No persistent storage, no logging, no key in the response or URL.
-    key=body.credential.trim()
-    if(!/^[A-Za-z0-9_.-]{20,200}$/.test(key)||key.startsWith('auth_tokens/'))
-      return reply({error:'invalid_google_key'},400)
-  }
+  }else{return reply({error:'gemini_not_configured'},503)}
   try{
     const now=Date.now()
     const response=await fetch('https://generativelanguage.googleapis.com/v1beta/auth_tokens',{

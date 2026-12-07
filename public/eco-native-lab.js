@@ -2,9 +2,11 @@
 const $=id=>document.getElementById(id);
 const MODEL='gemini-3.8-live';
 const ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
-let current=null, evidence=[],origin=performance.now(),credentialMode=null;
+let current=null,evidence=[],origin=performance.now(),credentialMode=null;
+let access=new URLSearchParams(location.hash.slice(1)).get('access')||'';
+if(access){history.replaceState(null,'',location.pathname+location.search)}
 $('start').disabled=true;
-void fetch('/api/call/gemini-lab-token',{cache:'no-store'}).then(async res=>{const data=await res.json();if(!res.ok||!['existing_lingora_pin','single_request_google_key'].includes(data.mode))throw Error('config_unavailable');credentialMode=data.mode;const saved=data.mode==='existing_lingora_pin';$('credential-label').textContent=saved?'Clave habitual de LINGORA':'Clave existente del proyecto gratuito Gemini';$('credential-help').textContent=saved?'El servidor genera el token automáticamente.':'Pega la clave directamente desde Google AI Studio. Se usa en una única solicitud HTTPS a tu laboratorio para generar el token; no se guarda ni se devuelve. No la compartas en el chat.';$('start').disabled=false}).catch(()=>status('Emisor de tokens no disponible'));
+void fetch('/api/call/gemini-lab-token',{cache:'no-store'}).then(async res=>{const data=await res.json();if(!res.ok||data.mode!=='private_access_link')throw Error('config_unavailable');if(!access){status('Abre el enlace privado de Ingeniería.');return}credentialMode=data.mode;$('start').disabled=false;status('Preparado para iniciar audio')}).catch(()=>status('Emisor de tokens no disponible'));
 function log(event,details={}){const item={ms:Math.round(performance.now()-origin),event,...details};evidence.push(item);$('log').textContent=evidence.map(x=>JSON.stringify(x)).join('\n');$('log').scrollTop=$('log').scrollHeight}
 function status(s){$('state').textContent=s}
 function send(r,msg){if(current===r&&r.ws?.readyState===WebSocket.OPEN){r.ws.send(JSON.stringify(msg));return true}return false}
@@ -74,9 +76,8 @@ function handle(r,m){
 $('start').onclick=async()=>{
   if(current)return;
   if(!credentialMode)return;
-  let credential=$('credential').value.trim();
-  if(!credential||!$('free-project').checked){status('Introduce la clave indicada y confirma el proyecto gratuito.');return}
-  $('credential').value='';
+  let credential=access;
+  if(!credential){status('Abre el enlace privado de Ingeniería.');return}
   evidence=[];origin=performance.now();$('log').textContent='';
   const mode=$('mode').value,r={mode,ready:false,interrupted:false,approved:false,sources:new Set(),calls:new Map(),next:0,history:[],sid:crypto.randomUUID(),state:{activeMode:'free',tutorPhase:'conversation',tokens:0,interfaceLanguage:'es',mentorProfile:'Sarah',mentor:'Sarah',activeMentor:'Sarah',masteryByModule:{},depthMode:'standard'}};
   r.state.sessionId=r.sid;current=r;$('start').disabled=true;$('stop').disabled=false;$('mode').disabled=true;status('Conectando…');
