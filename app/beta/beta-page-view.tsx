@@ -240,7 +240,7 @@ export default function BetaPageView() {
           <VoiceBar voiceMode={voiceMode} micStatus={voiceStatus} micError={voiceError} level={voiceLevel} loading={loading} player={player} state={playerState} mentorName={mm.name} />
           <div style={{ borderTop:'1px solid var(--border)', padding:'9px 12px 13px', display:'flex', alignItems:'flex-end', gap:8 }}>
             <div style={{display:'flex',flexDirection:'column',gap:5,maxWidth:250}}>
-              {mentor==='sarah'?<a data-testid="call-start" href="/beta/sarah-live" style={{minHeight:48,padding:'13px 16px',borderRadius:22,border:'1px solid var(--teal)',background:'rgba(0,201,167,.13)',color:'var(--teal)',fontWeight:800,fontSize:13,textDecoration:'none',textAlign:'center'}}>{t('Llamar a Sarah')}</a>:<>
+              {String(mentor)==='sarah'?<a data-testid="call-start" href="/beta/sarah-live" style={{minHeight:48,padding:'13px 16px',borderRadius:22,border:'1px solid var(--teal)',background:'rgba(0,201,167,.13)',color:'var(--teal)',fontWeight:800,fontSize:13,textDecoration:'none',textAlign:'center'}}>{t('Llamar a Sarah')}</a>:<>
               <label htmlFor="call-accent-region" style={{display:'flex',alignItems:'center',gap:7,fontSize:11,color:'var(--muted)',whiteSpace:'nowrap'}}>
                 <span>{t('Acento de voz clásica:')}</span>
                 <select id="call-accent-region" data-testid="call-accent-region"
@@ -254,7 +254,7 @@ export default function BetaPageView() {
                 </select>
               </label>
               <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
-                {call.naturalStatus.enabled && String(mentor)==='sarah' &&
+                {call.naturalStatus.enabled && mentor==='sarah' &&
                  call.naturalStatus.voices['es-MX']?.sarah
                   ? <button type="button" data-testid="call-start" disabled={call.active}
                       aria-label="Conversación natural con Sarah, español mexicano"
@@ -280,7 +280,7 @@ export default function BetaPageView() {
                         background:'rgba(0,201,167,.13)',color:'var(--teal)',fontWeight:800,fontSize:12}}>
                       {t('Videollamada clásica')}
                     </button>}
-                {call.naturalStatus.enabled && String(mentor)==='sarah' &&
+                {call.naturalStatus.enabled && mentor==='sarah' &&
                  call.naturalStatus.voices['es-MX']?.sarah &&
                   <button type="button" data-testid="call-classic-start" disabled={call.active}
                     title={t('Versión anterior: voz sintetizada por fragmentos y acento experimental')}
