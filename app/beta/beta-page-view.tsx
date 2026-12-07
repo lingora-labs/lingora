@@ -263,7 +263,7 @@ export default function BetaPageView() {
                 {mentor==='sarah' && <a data-testid="call-frozen-anam" href="https://lingora-kr5jm52u2-adolfobalaguer7-1860s-projects.vercel.app/beta" target="_blank" rel="noopener noreferrer"
                   aria-label="Abrir la versión congelada de Sarah con Anam"
                   title="Abre la beta original 40b8916, sin alterar la sesión ECO."
-                  style={{display:call.active||voiceMode||ecoOpen?'none':'flex',alignItems:'center',justifyContent:'center',width:'100%',minHeight:48,padding:'8px 12px',borderRadius:18,border:'1px solid var(--teal)',background:'rgba(0,201,167,.19)',color:'var(--teal)',fontWeight:800,fontSize:13,textDecoration:'none'}}>
+                  style={{display:call.active||voiceMode||native.phase!=='idle'?'none':'flex',alignItems:'center',justifyContent:'center',width:'100%',minHeight:48,padding:'8px 12px',borderRadius:18,border:'1px solid var(--teal)',background:'rgba(0,201,167,.19)',color:'var(--teal)',fontWeight:800,fontSize:13,textDecoration:'none'}}>
                   Hablar con Sarah · voz natural (Anam)
                 </a>}
               {String(mentor)==='sarah'?<button type="button" data-testid="call-start" disabled={native.phase!=='idle'||loading||recording||call.active} onClick={startNative} style={{minHeight:48,padding:'13px 16px',borderRadius:22,border:'1px solid var(--teal)',background:'rgba(0,201,167,.13)',color:'var(--teal)',fontWeight:800,fontSize:13,textAlign:'center'}}>{t('Sarah · Gemini (experimental)')}</button>:<>
