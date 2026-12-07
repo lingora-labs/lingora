@@ -13,6 +13,7 @@ import { CHAT_CSS } from '../../lib/content/markdown'
 import type { SpanishAccent } from '../../lib/voice/call/realtime-protocol'
 
 export default function BetaPageView() {
+  const flashCode=React.useRef<string|undefined>(undefined)
   const [exportStatus, setExportStatus] = React.useState<string | null>(null)
   const [showSpace, setShowSpace] = React.useState(false)
   // The region is a REAL call/TTS preference, but this Realtime model has no certified
@@ -235,7 +236,7 @@ export default function BetaPageView() {
             <div ref={msgsEndRef} />
           </div>
           <div style={{ textAlign:'center', fontSize:11, color:'var(--dim)' }}>{copy.hint}</div>
-          <CallScreen phase={call.phase} listen={call.listen} partial={call.partial} level={call.level} speakerLevel={call.speakerLevel} realSpeaking={call.visualEngine==='flashhead'?call.avatar.playing:call.speaking} muted={call.muted} avatar={call.avatar} videoWanted={call.videoWanted} remoteReady={call.remoteReady} voiceRegion={call.voiceRegion} engineActive={call.engineActive} visualEngine={call.visualEngine} loading={loading} state={playerState} mentorName={mm.name} error={call.error} onHangUp={call.hangUp} onMute={call.toggleMute} report={call.report} onDismissReport={call.dismissReport} t={t} />
+          <CallScreen phase={call.phase} listen={call.listen} partial={call.partial} level={call.level} speakerLevel={call.speakerLevel} realSpeaking={call.visualEngine==='flashhead'?call.avatar.playing:call.speaking} muted={call.muted} avatar={call.avatar} videoWanted={call.videoWanted} remoteReady={call.remoteReady} voiceRegion={call.voiceRegion} engineActive={call.engineActive} visualEngine={call.visualEngine} flashWaiting={call.flashWaiting} loading={loading} state={playerState} mentorName={mm.name} error={call.error} onHangUp={call.hangUp} onMute={call.toggleMute} report={call.report} onDismissReport={call.dismissReport} t={t} />
           <VoiceBar voiceMode={voiceMode} micStatus={voiceStatus} micError={voiceError} level={voiceLevel} loading={loading} player={player} state={playerState} mentorName={mm.name} />
           <div style={{ borderTop:'1px solid var(--border)', padding:'9px 12px 13px', display:'flex', alignItems:'flex-end', gap:8 }}>
             <div style={{display:'flex',flexDirection:'column',gap:5,maxWidth:250}}>
@@ -259,12 +260,13 @@ export default function BetaPageView() {
                       aria-label="Videollamada Sarah FlashHead Lite, español mexicano"
                       title="GPT-Live mexicano y Sol con vídeo FlashHead Lite gratuito por turnos."
                       onClick={()=>{
-                        const accepted=window.confirm('Prueba FlashHead Lite por turnos (hasta 4 minutos y 10 segundos, sujeta a la cuota del servicio gratuito). Usa datos ficticios: la voz generada por Sarah se enviará al demo público de Hugging Face; nunca la pista de tu micrófono. GPT-Live y Sol conservan su coste habitual. No se alquila GPU. ¿Continuar?')
+                        const accepted=window.confirm('Prueba FlashHead Lite por turnos (hasta 4 minutos y 10 segundos, sujeta a la cuota del servicio gratuito). Habla cuando indique tu turno: el micrófono se pausa mientras se genera y reproduce el vídeo. Usa datos ficticios: la voz generada por Sarah se enviará al demo público de Hugging Face; nunca la pista de tu micrófono. GPT-Live y Sol conservan su coste habitual. No se alquila GPU. ¿Continuar?')
                         if(!accepted)return
                         const trialCode=new URLSearchParams(location.hash.slice(1)).get('flashhead')
-                        const code=trialCode||window.prompt('Código privado de la prueba FlashHead:')
+                        const code=trialCode||flashCode.current||window.prompt('Código privado de la prueba FlashHead:')
                         if(trialCode)history.replaceState(null,'',location.pathname+location.search)
                         if(!code?.trim())return
+                        flashCode.current=code.trim()
                         setVoiceRegion('es-MX')
                         void call.start(true,'es-MX','natural',code.trim())
                       }}

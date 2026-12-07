@@ -5,7 +5,7 @@ import {useCallback,useEffect,useRef,useState} from 'react'
 import {FlashHeadSession} from './flashhead-session'
 type AvatarStatus='off'|'starting'|'live'|'error'
 type AvatarClient={start():Promise<void>;stop():Promise<void>;listenToMediastreamTrack(t:MediaStreamTrack):void;ClearBuffer():void;on(event:string,cb:(value?:unknown)=>void):void}
-interface Deps{flashhead?:()=>boolean;getAccessCode:()=>string|undefined;getTrack:()=>MediaStreamTrack|null;getMentor:()=>string;callActive:()=>boolean;routeAudio:(useSimli:boolean)=>void}
+interface Deps{flashhead?:()=>boolean;flashTurnLock?:(v:boolean)=>void;getAccessCode:()=>string|undefined;getTrack:()=>MediaStreamTrack|null;getMentor:()=>string;callActive:()=>boolean;routeAudio:(useSimli:boolean)=>void}
 const LIMIT_MS=245_000
 export function useSimliAvatar(deps:Deps){
   const latest=useRef(deps);latest.current=deps
@@ -34,7 +34,7 @@ export function useSimliAvatar(deps:Deps){
   const primeFlashHead=useCallback((track:MediaStreamTrack)=>{
     if(!latest.current.flashhead?.()||flash.current)return
     const pin=latest.current.getAccessCode();if(!pin){setStatus('error');setMessage('Falta autorización de la prueba FlashHead.');return}
-    try{flash.current=new FlashHeadSession(track,pin,{status:(s,m)=>{setStatus(s);setMessage(m)},playing:setPlaying})}
+    try{flash.current=new FlashHeadSession(track,pin,{status:(s,m)=>{setStatus(s);setMessage(m)},playing:setPlaying,turnLock:v=>latest.current.flashTurnLock?.(v)})}
     catch(e){setStatus('error');setMessage(e instanceof Error?e.message:'No se pudo capturar la voz del Tutor.')}
   },[])
   const start=useCallback(async(video:HTMLVideoElement|null,audio:HTMLAudioElement|null)=>{

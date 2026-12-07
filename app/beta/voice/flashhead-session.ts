@@ -4,10 +4,10 @@
 import Hls from 'hls.js'
 import {CALL_SAMPLE_RATE,floatToPcm16,resampleLinear,pcm16ChunksToWavBase64} from '../../../lib/voice/call/protocol'
 type Status='off'|'starting'|'live'|'error'
-type Callbacks={status:(s:Status,m:string|null)=>void;playing:(v:boolean)=>void}
+type Callbacks={status:(s:Status,m:string|null)=>void;playing:(v:boolean)=>void;turnLock:(v:boolean)=>void}
 // Match the existing GPT-Live wall-clock pilot cap, not an arbitrary three-fragment quota.
 // A longer endpointing window reduces tiny clips caused by expressive pauses.
-const MAX_PENDING=3, RATE=CALL_SAMPLE_RATE, CHUNK=RATE*11, TAIL=RATE*.85
+const MAX_PENDING=3, RATE=CALL_SAMPLE_RATE, CHUNK=RATE*11, TAIL=RATE*1.15
 export class FlashHeadSession {
  private ctx:AudioContext
  private source:MediaStreamAudioSourceNode
@@ -27,6 +27,9 @@ export class FlashHeadSession {
  private epoch=0
  private rendered=0
  private played=0
+ private failures=0
+ private playedSeconds=0
+ private clipProgress=0
  private firstMs:number[]=[]
  private playbackMs:number[]=[]
  private sizes=new Set<string>()
@@ -45,7 +48,7 @@ export class FlashHeadSession {
   void this.ctx.resume().catch(()=>this.fail('No se pudo capturar la voz generada del Tutor.'))
  }
  get busy(){return !!this.ctl||this.count>0||this.queue.length>0||this.currentPlaying}
- report(){return 'FlashHead Lite · duración de sesión: '+Math.round((performance.now()-this.startedAt)/1000)+' s; '+this.rendered+' peticiones, '+this.played+' clips reproducidos; audio enviado '+Math.round(this.renderedAudioMs/1000)+' s. Primera disponibilidad (ms): '+(this.firstMs.join(', ')||'sin medición')+'. Inicio real de reproducción (ms): '+(this.playbackMs.join(', ')||'sin medición')+'. Resolución recibida: '+([...this.sizes].join(', ')||'sin medición')+'.'}
+ report(){return 'FlashHead Lite · duración de sesión: '+Math.round((performance.now()-this.startedAt)/1000)+' s; '+this.rendered+' peticiones, '+this.played+' clips reproducidos; '+this.failures+' fallos de vídeo; '+this.playedSeconds.toFixed(1)+' s de vídeo reproducido completo; audio enviado '+Math.round(this.renderedAudioMs/1000)+' s. Primera disponibilidad (ms): '+(this.firstMs.join(', ')||'sin medición')+'. Inicio real de reproducción (ms): '+(this.playbackMs.join(', ')||'sin medición')+'. Resolución recibida: '+([...this.sizes].join(', ')||'sin medición')+'.'}
  attach(video:HTMLVideoElement){
   if(this.stopped)throw Error('Sesión de vídeo cerrada.')
   this.video=video;video.muted=false;video.playsInline=true;video.controls=false
@@ -63,7 +66,7 @@ export class FlashHeadSession {
    while(this.preCount>RATE*.18&&this.pre.length>1)this.preCount-=this.pre.shift()!.length
    return
   }
-  if(this.count===0){this.chunks=this.pre;this.count=this.preCount;this.pre=[];this.preCount=0}
+  if(this.count===0){this.cb.turnLock(true);this.chunks=this.pre;this.count=this.preCount;this.pre=[];this.preCount=0}
   this.chunks.push(pcm);this.count+=pcm.length
   this.silence=voiced?0:this.silence+pcm.length
   if(this.count>=CHUNK||this.silence>=TAIL)this.flush()
@@ -71,7 +74,7 @@ export class FlashHeadSession {
  private flush(){
   const chunks=this.chunks,n=this.count,voiced=n-this.silence
   this.chunks=[];this.count=0;this.silence=0;this.pre=[];this.preCount=0
-  if(voiced<RATE*.16||n<RATE*.25)return
+  if(voiced<RATE*.16||n<RATE*.25){if(!this.ctl&&!this.queue.length)this.cb.turnLock(false);return}
   if(this.queue.length>=MAX_PENDING){this.fail('El motor de vídeo no mantiene el ritmo de la conversación. Prueba detenida sin descartar respuestas en silencio.');return}
   const wav=pcm16ChunksToWavBase64(chunks)
   if(wav){this.queue.push(wav);void this.pump()}
@@ -94,7 +97,7 @@ export class FlashHeadSession {
    ctl.signal.addEventListener('abort',cancel,{once:true})
    let started=false
    video.onplaying=()=>{if(this.stopped||revision!==this.epoch)return;this.hadVideo=true;this.setPlaying(true);if(!started){started=true;this.playbackMs.push(Math.round(performance.now()-requestedAt));if(video.videoWidth&&video.videoHeight)this.sizes.add(video.videoWidth+' × '+video.videoHeight)}this.cb.status('live','Sarah está hablando · '+(video.videoWidth&&video.videoHeight?video.videoWidth+' × '+video.videoHeight+' px':'FlashHead Lite'))}
-   video.onended=()=>finish()
+   video.onended=()=>{this.clipProgress=video.currentTime;finish()}
    video.onerror=()=>finish(Error('Error al reproducir el vídeo generado.'))
    const start=()=>{if(ctl.signal.aborted||revision!==this.epoch)return;void video.play().catch(()=>{video.controls=true;this.cb.status('live','Toca el vídeo para activar sonido y reproducir la respuesta.')})}
    if(video.canPlayType('application/vnd.apple.mpegurl')){video.src=src;start()}
@@ -111,7 +114,7 @@ export class FlashHeadSession {
  private async pump(){
   if(this.stopped||this.ctl||!this.video||!this.queue.length)return
   const wav=this.queue.shift()!,ctl=new AbortController(),revision=this.epoch
-  this.ctl=ctl;this.rendered++;const requestedAt=performance.now();this.renderedAudioMs+=Math.max(0,(Math.floor(wav.length*3/4)-44)/48)
+  this.ctl=ctl;this.clipProgress=0;this.rendered++;const requestedAt=performance.now();this.renderedAudioMs+=Math.max(0,(Math.floor(wav.length*3/4)-44)/48)
   this.cb.status(this.hadVideo?'live':'starting','Generando el vídeo de la respuesta…')
   let playback:Promise<void>|undefined,complete=false
   try{
@@ -125,7 +128,7 @@ export class FlashHeadSession {
     for(const line of lines){
      if(!line)continue
      const event=JSON.parse(line)
-     if(event.type==='error')throw Error(event.error||'No se pudo generar el vídeo.')
+     if(event.type==='error')throw Error(event.quota?'Cuota gratuita agotada.':event.error||'No se pudo generar el vídeo.')
      if(event.type==='video'&&!playback){
       if(typeof event.src!=='string'||!event.src.startsWith('/api/call/flashhead?'))throw Error('Origen de vídeo no válido.')
       if(typeof event.firstMs==='number')this.firstMs.push(event.firstMs)
@@ -137,20 +140,29 @@ export class FlashHeadSession {
    if(!complete||!playback)throw Error('El vídeo no se completó.')
    await playback
    if(this.stopped||revision!==this.epoch)return
-   this.played++;this.ctl=null
-   this.cb.status('live','Te escucho · vídeo por turnos.')
+   this.played++;this.playedSeconds+=this.clipProgress;this.ctl=null
+   if(!this.count&&!this.queue.length){this.cb.turnLock(false);this.cb.status('live','Tu turno · te escucho.')}
    void this.pump()
-  }catch(e){if(this.stopped||revision!==this.epoch)return;ctl.abort();this.ctl=null;this.fail(e instanceof Error?e.message:'Error audiovisual.')}
+  }catch(e){
+   if(this.stopped||revision!==this.epoch)return
+   ctl.abort();this.ctl=null;this.failures++;this.releasePlayer(true)
+   const message=e instanceof Error?e.message:'Error audiovisual.'
+   // A quota refusal is terminal. Never rotate identities, retry or bypass provider limits.
+   if(/cuota|límite de peticiones|\(403\)|\(401\)/i.test(message)||this.failures>=2){this.fail(message);return}
+   // A single unsuccessful reply remains visible as a failure; do not replay it silently.
+   this.queue=[];this.chunks=[];this.count=0;this.pre=[];this.preCount=0;this.silence=0;this.discard=false
+   this.cb.turnLock(false);this.cb.status('starting','No se pudo reproducir esa respuesta. Puedes iniciar un nuevo turno; fallo registrado.')
+  }
  }
  interrupt(){
   if(this.stopped||!this.busy)return false
   this.epoch++;this.ctl?.abort();this.ctl=null;this.queue=[];this.chunks=[];this.count=0;this.pre=[];this.preCount=0;this.silence=0;this.discard=true
-  this.releasePlayer(true);this.cb.status('starting','Interrupción recibida · esperando la nueva respuesta.')
+  this.releasePlayer(true);this.cb.turnLock(false);this.cb.status('starting','Interrupción recibida · esperando la nueva respuesta.')
   return true
  }
  private fail(message:string){if(this.stopped)return;this.dispose();this.cb.status('error',message)}
  dispose(){
   if(this.stopped)return;this.stopped=true;this.epoch++;this.ctl?.abort();this.ctl=null;this.queue=[];this.chunks=[];this.pre=[];this.processor.onaudioprocess=null
-  this.processor.disconnect();this.source.disconnect();this.gain.disconnect();void this.ctx.close().catch(()=>{});this.releasePlayer(true)
+  this.processor.disconnect();this.source.disconnect();this.gain.disconnect();void this.ctx.close().catch(()=>{});this.releasePlayer(true);this.cb.turnLock(false)
  }
 }

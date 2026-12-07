@@ -64,7 +64,7 @@ export async function POST(req:NextRequest){
      const frame=buffer.slice(0,i);buffer=buffer.slice(i+2)
      const kind=frame.match(/^event:\s*(\w+)/m)?.[1]
      const data=frame.split('\n').filter(l=>l.startsWith('data:')).map(l=>l.slice(5).trim()).join('\n')
-     if(kind==='error')throw Error('provider_error')
+     if(kind==='error')throw Error(/quota|rate limit|exhausted|too many|429/i.test(data)?'provider_quota':'provider_error')
      if((kind==='generating'||kind==='complete')&&data){
       const output=JSON.parse(data)
       const v=output?.[0]?.video?.url
@@ -81,7 +81,7 @@ export async function POST(req:NextRequest){
    if(!announced||!done)throw Error('incomplete_video')
    emit({type:'done',elapsedMs:Date.now()-started})
    console.info('[flashhead-trial]',JSON.stringify({success:true,elapsedMs:Date.now()-started,audioMs:Math.round((wav.length-44)/48)}))
-  }catch(e){reason=e instanceof Error?e.message:'render_failed';console.warn('[flashhead-trial]',JSON.stringify({success:false,reason:reason.slice(0,70),elapsedMs:Date.now()-started}));emit({type:'error',error:'El motor gratuito no pudo completar el vídeo. Prueba detenida.'})}
+  }catch(e){reason=e instanceof Error?e.message:'render_failed';console.warn('[flashhead-trial]',JSON.stringify({success:false,reason:reason.slice(0,70),elapsedMs:Date.now()-started}));emit({type:'error',quota:/quota|_429/.test(reason),error:'El motor gratuito no pudo completar el vídeo.'})}
   finally{clearTimeout(timer);req.signal.removeEventListener('abort',abort);try{controller.close()}catch{}}
  },
  cancel(){ac.abort();clearTimeout(timer)}

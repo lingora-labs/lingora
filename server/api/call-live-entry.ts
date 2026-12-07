@@ -86,10 +86,10 @@ export async function POST(req:NextRequest):Promise<Response>{
   const apiKey=process.env.OPENAI_API_KEY
   if(!apiKey)return NextResponse.json({error:'not_configured'},{status:503,headers})
   const client=(req.headers.get('x-forwarded-for')||'local').split(',')[0].trim()
-  if(!rateOk(client))return NextResponse.json({error:'trial_rate_limited'},{status:429,headers})
   let body:{sdp?:unknown;mentor?:unknown;region?:unknown;acknowledgeBilling?:unknown;accessCode?:unknown}
   try{body=await req.json()}catch{return NextResponse.json({error:'bad_request'},{status:400,headers})}
   if(!matchPin(body.accessCode))return NextResponse.json({error:'trial_access_denied'},{status:401,headers})
+  if(!rateOk(client))return NextResponse.json({error:'trial_rate_limited'},{status:429,headers})
   if(body.acknowledgeBilling!==true||typeof body.sdp!=='string'||body.sdp.length<100||body.sdp.length>80_000)
     return NextResponse.json({error:'confirmation_or_sdp_missing'},{status:400,headers})
   const mentor=liveMentor(body.mentor),region=liveRegion(body.region)

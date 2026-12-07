@@ -106,9 +106,12 @@ export function useCall(deps:CallDeps){
   const startAbort=useRef<AbortController|null>(null)
   const avatarAccessCode=useRef<string|undefined>(undefined)
   const flashMode=useRef(false)
+  const flashTurnLocked=useRef(false)
+  const [flashWaiting,setFlashWaiting]=useState(false)
   const [visualEngine,setVisualEngine]=useState<'legacy'|'flashhead'>('legacy')
   const avatar=useSimliAvatar({
     flashhead:()=>flashMode.current,
+    flashTurnLock:v=>{flashTurnLocked.current=v;setFlashWaiting(v);const c=r.current;if(c&&!c.stopped&&flashMode.current)c.mic.getAudioTracks().forEach(t=>{t.enabled=!v&&!c.muted})},
     getAccessCode:()=>avatarAccessCode.current,
     getTrack:()=>r.current?.remoteAudioTrack??null,
     getMentor:()=>d.current.mentor(),
@@ -167,7 +170,7 @@ export function useCall(deps:CallDeps){
         'Mediana desde petición del Tutor hasta evento de voz: '+(median??'sin medición')+' ms.\n'+
         'La métrica no es latencia física de altavoz ni valida pronunciación.\n'+
         'Interrupciones detectadas: '+c.interruptions+'.\n'+
-        'Vaciados efectivos del búfer del avatar: '+c.avatarClears+'.'+(visualReport?'\n'+visualReport:''))
+        'Vaciados efectivos del búfer del avatar: '+c.avatarClears+'.'+(c.mode==='natural'?'\nGPT-Live: '+(c.liveUsedSeconds||'sin evento de uso')+' s informados por el proveedor; '+(c.liveStartedAt?Math.round((performance.now()-c.liveStartedAt)/1000):0)+' s de reloj local. Tarifa activa $0,05/min; espera $0,02/min; no es factura.':'')+(visualReport?'\n'+visualReport:''))
     }
     if(c.liveTimer)clearTimeout(c.liveTimer)
     if(c.reconnectTimeout)clearTimeout(c.reconnectTimeout)
@@ -185,7 +188,7 @@ export function useCall(deps:CallDeps){
     c.clip=[];c.pre=[];c.currentWav=null;c.speechQueue=[]
     }
     // Clear the error screen even if getUserMedia failed before CallRuntime existed.
-    flashMode.current=false;setVisualEngine('legacy');setEngineActive('classic');setVideoWanted(false);setRemoteReady(false);setError(null);setListen('off');setPartial('');setSpeakerLevel(0);setLevel(-100);setSpeaking(false);setMuted(false);setPhase('idle')
+    flashMode.current=false;flashTurnLocked.current=false;setFlashWaiting(false);setVisualEngine('legacy');setEngineActive('classic');setVideoWanted(false);setRemoteReady(false);setError(null);setListen('off');setPartial('');setSpeakerLevel(0);setLevel(-100);setSpeaking(false);setMuted(false);setPhase('idle')
   },[avatar.stop])
 
   const start=useCallback(async(video=false,region:SpanishAccent='es-ES',engine:'classic'|'natural'='classic',accessCode?:string)=>{
@@ -320,17 +323,14 @@ export function useCall(deps:CallDeps){
               c.liveText.append(event)
               // Clear pending facial frames ONCE on a real barge-in, never on every
               // transcript fragment (which made the avatar stutter frame-by-frame).
-              if(c.speaking&&!c.interruptedThisTurn){
-                c.interruptedThisTurn=true;c.interruptions++
-                if(avatar.clearOnInterrupt())c.avatarClears++
-              }else if(flashMode.current&&avatar.flashBusy()&&!c.interruptedThisTurn){
+              if(!flashMode.current&&c.speaking&&!c.interruptedThisTurn){
                 c.interruptedThisTurn=true;c.interruptions++
                 if(avatar.clearOnInterrupt())c.avatarClears++
               }
               if(typeof event.delta==='string')setPartial(t=>(t+event.delta).slice(-350))
               setListen('hearing')
               // New audio after a delegation supersedes outdated backend work.
-              if(c.turn&&typeof event.start_ms==='number'&&
+              if(!flashMode.current&&c.turn&&typeof event.start_ms==='number'&&
                 event.start_ms>c.liveDelegationOffsetMs+350){
                 c.sequence++;c.turn.abort();c.turn=null
               }
@@ -480,7 +480,7 @@ export function useCall(deps:CallDeps){
           const reason=await answer.json().catch(()=>({error:'unknown'})) as {error?:string}
           throw new Error(reason.error==='native_voice_not_ready'
             ? 'Todavía no existe una voz regional nativa autorizada para este tutor.'
-            : 'La prueba GPT-Live no está habilitada o no pudo iniciarse ('+answer.status+').')
+            : reason.error==='trial_access_denied'?'Código de prueba no válido. Abre el enlace autorizado de nuevo.' : 'La prueba GPT-Live no está habilitada o no pudo iniciarse ('+answer.status+').')
         }
         throw new Error('No se pudo negociar la llamada en tiempo real ('+answer.status+').')
       }
@@ -510,6 +510,7 @@ export function useCall(deps:CallDeps){
       const message=e instanceof Error?e.message:'No se pudo iniciar la llamada.'
       if(r.current)hangUp()
       else{mic?.getTracks().forEach(t=>t.stop());pc?.close()}
+      if(video&&engine==='natural'){setVisualEngine('flashhead');setEngineActive('natural');setVideoWanted(true)}
       setError(message)
       setPhase('error')
     }finally{
@@ -523,7 +524,7 @@ export function useCall(deps:CallDeps){
   const toggleMute=useCallback(()=>{
     const c=r.current;if(!c)return
     const m=!c.muted;c.muted=m
-    c.mic.getAudioTracks().forEach(t=>{t.enabled=!m})
+    c.mic.getAudioTracks().forEach(t=>{t.enabled=!m&&!flashTurnLocked.current})
     setMuted(m);if(m)setListen('listening')
   },[])
   useEffect(()=>{
@@ -541,6 +542,6 @@ export function useCall(deps:CallDeps){
   useEffect(()=>{if(flashMode.current&&avatar.status==='error'&&phase!=='idle'&&phase!=='error'){const why=avatar.message||'El vídeo FlashHead se interrumpió.';hangUp();setVisualEngine('flashhead');setEngineActive('natural');setVideoWanted(true);setError(why);setPhase('error')}},[avatar.status,avatar.message,phase,hangUp])
   const dismissReport=useCallback(()=>setReport(null),[])
   return {phase,active:phase!=='idle'&&phase!=='error',listen,partial,level,error,muted,report,dismissReport,
-    start,hangUp,toggleMute,turnClosed:()=>{},speakerLevel,speaking,avatar,videoWanted,remoteReady,voiceRegion,naturalStatus,engineActive,visualEngine}
+    start,hangUp,toggleMute,turnClosed:()=>{},speakerLevel,speaking,avatar,videoWanted,remoteReady,voiceRegion,naturalStatus,engineActive,visualEngine,flashWaiting}
 }
 

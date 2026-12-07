@@ -26,9 +26,9 @@ function CallAvatar({mentorName,speakerLevel,speaking}:{mentorName:string;speake
   </div>
 }
 
-export function CallScreen({ phase, listen, partial, level, speakerLevel=0, realSpeaking=false, muted, loading, state, mentorName, avatar, videoWanted=false, remoteReady=false, voiceRegion='es-ES', engineActive='classic', visualEngine='legacy', error, onHangUp, onMute, report, onDismissReport, t }: {
+export function CallScreen({ phase, listen, partial, level, speakerLevel=0, realSpeaking=false, muted, loading, state, mentorName, avatar, videoWanted=false, remoteReady=false, voiceRegion='es-ES', engineActive='classic', visualEngine='legacy', flashWaiting=false, error, onHangUp, onMute, report, onDismissReport, t }: {
   phase: CallPhase; listen: ListenStatus; partial: string; level: number; speakerLevel?: number; realSpeaking?: boolean; muted: boolean; loading: boolean
-  state: PlayerState | null; mentorName: string; avatar?: AvatarControls; videoWanted?: boolean; remoteReady?: boolean; voiceRegion?: 'es-ES'|'es-MX'; engineActive?: 'classic'|'natural'; visualEngine?:'legacy'|'flashhead'; error: string | null; onHangUp: () => void; onMute: () => void; report?: string | null; onDismissReport?: () => void; t: (s: string) => string
+  state: PlayerState | null; mentorName: string; avatar?: AvatarControls; videoWanted?: boolean; remoteReady?: boolean; voiceRegion?: 'es-ES'|'es-MX'; engineActive?: 'classic'|'natural'; visualEngine?:'legacy'|'flashhead'; flashWaiting?:boolean; error: string | null; onHangUp: () => void; onMute: () => void; report?: string | null; onDismissReport?: () => void; t: (s: string) => string
 }) {
   const videoRef=useRef<HTMLVideoElement>(null)
   const avatarAudioRef=useRef<HTMLAudioElement>(null)
@@ -54,6 +54,8 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
     :phase==='reconnecting'?t('Recuperando la conexión…')
     :phase==='error'?(error??t('La llamada no está disponible'))
     :muted?t('Micrófono silenciado')
+    :visualEngine==='flashhead'&&flashWaiting?(realSpeaking?'Sarah está hablando · espera tu turno.':'Sarah está preparando el vídeo · espera tu turno.')
+    :visualEngine==='flashhead'&&avatar?.message?.startsWith('No se pudo reproducir')?avatar.message
     :speaking?`${mentorName} ${t('está hablando. Puedes interrumpir cuando quieras.')}`
     :loading?`${mentorName} ${t('está preparando su respuesta…')}`
     :listen==='hearing'?t('Te escucho…')
