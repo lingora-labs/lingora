@@ -259,7 +259,7 @@ export default function BetaPageView() {
                       aria-label="Videollamada Sarah FlashHead Lite, español mexicano"
                       title="GPT-Live mexicano y Sol con vídeo FlashHead Lite gratuito por turnos."
                       onClick={()=>{
-                        const accepted=window.confirm('Prueba FlashHead Lite por turnos (hasta tres clips y un máximo de 4 minutos y 10 segundos). Usa datos ficticios: la voz generada por Sarah se enviará al demo público de Hugging Face; nunca la pista de tu micrófono. GPT-Live y Sol conservan su coste habitual. No se alquila GPU. ¿Continuar?')
+                        const accepted=window.confirm('Prueba FlashHead Lite por turnos (hasta 4 minutos y 10 segundos, sujeta a la cuota del servicio gratuito). Usa datos ficticios: la voz generada por Sarah se enviará al demo público de Hugging Face; nunca la pista de tu micrófono. GPT-Live y Sol conservan su coste habitual. No se alquila GPU. ¿Continuar?')
                         if(!accepted)return
                         const trialCode=new URLSearchParams(location.hash.slice(1)).get('flashhead')
                         const code=trialCode||window.prompt('Código privado de la prueba FlashHead:')
@@ -301,7 +301,7 @@ export default function BetaPageView() {
                   {t('Solo voz clásica')}
                 </button>
               </div>
-              <span style={{fontSize:9,color:'var(--dim)',maxWidth:220}}>{t('FlashHead Lite: prueba de tres clips con voz natural mexicana, vídeo generado por turnos y sin alquiler GPU. España todavía requiere una voz validada.')}</span>
+              <span style={{fontSize:9,color:'var(--dim)',maxWidth:220}}>{t('FlashHead Lite: hasta 4 minutos y 10 segundos, sujeto a disponibilidad del proveedor gratuito. Vídeo por turnos a resolución nativa; voz natural mexicana. España todavía requiere una voz validada.')}</span>
             </div>
             <button onClick={toggleRec} style={{ width:44, height:44, borderRadius:'50%', border:`1px solid ${recording ? 'var(--coral)' : 'var(--border)'}`, background: recording ? 'rgba(255,107,107,.1)' : 'transparent', color: recording ? 'var(--coral)' : 'var(--muted)', cursor:'pointer' }}>{recording ? t('Stop') : t('Mic')}</button>
             <label style={{ width:44, height:44, borderRadius:'50%', border:'1px solid var(--border)', display:'flex', alignItems:'center', justifyContent:'center', cursor:'pointer', color:'var(--muted)' }}>

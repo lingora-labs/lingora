@@ -159,7 +159,7 @@ export function useCall(deps:CallDeps){
     if(c){
     if(c.mode==='natural')emit(c,{type:'session.close',event_id:'lingora_hangup'})
     c.stopped=true;c.sequence++;c.turn?.abort()
-    if(c.turnStarts.length){
+    if(c.turnStarts.length||visualReport){
       const intervals=c.turnStarts.map((at,i)=>c.voiceStarts[i]?Math.round(c.voiceStarts[i]-at):null)
       const observed=intervals.filter((n):n is number=>n!==null&&n>=0)
       const median=observed.length?[...observed].sort((a,b)=>a-b)[Math.floor(observed.length/2)]:null
@@ -538,7 +538,7 @@ export function useCall(deps:CallDeps){
     return ()=>document.removeEventListener('visibilitychange',onVis)
   },[])
   useEffect(()=>()=>hangUp(),[hangUp])
-  useEffect(()=>{if(flashMode.current&&avatar.status==='error'&&phase!=='idle'&&phase!=='error'){const why=avatar.message||'El vídeo FlashHead se interrumpió.';hangUp();setError(why);setPhase('error')}},[avatar.status,avatar.message,phase,hangUp])
+  useEffect(()=>{if(flashMode.current&&avatar.status==='error'&&phase!=='idle'&&phase!=='error'){const why=avatar.message||'El vídeo FlashHead se interrumpió.';hangUp();setVisualEngine('flashhead');setEngineActive('natural');setVideoWanted(true);setError(why);setPhase('error')}},[avatar.status,avatar.message,phase,hangUp])
   const dismissReport=useCallback(()=>setReport(null),[])
   return {phase,active:phase!=='idle'&&phase!=='error',listen,partial,level,error,muted,report,dismissReport,
     start,hangUp,toggleMute,turnClosed:()=>{},speakerLevel,speaking,avatar,videoWanted,remoteReady,voiceRegion,naturalStatus,engineActive,visualEngine}

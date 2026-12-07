@@ -5,7 +5,9 @@ import Hls from 'hls.js'
 import {CALL_SAMPLE_RATE,floatToPcm16,resampleLinear,pcm16ChunksToWavBase64} from '../../../lib/voice/call/protocol'
 type Status='off'|'starting'|'live'|'error'
 type Callbacks={status:(s:Status,m:string|null)=>void;playing:(v:boolean)=>void}
-const MAX=3, RATE=CALL_SAMPLE_RATE, CHUNK=RATE*10, TAIL=RATE*.42
+// Match the existing GPT-Live wall-clock pilot cap, not an arbitrary three-fragment quota.
+// A longer endpointing window reduces tiny clips caused by expressive pauses.
+const MAX_PENDING=3, RATE=CALL_SAMPLE_RATE, CHUNK=RATE*11, TAIL=RATE*.85
 export class FlashHeadSession {
  private ctx:AudioContext
  private source:MediaStreamAudioSourceNode
@@ -26,6 +28,10 @@ export class FlashHeadSession {
  private rendered=0
  private played=0
  private firstMs:number[]=[]
+ private playbackMs:number[]=[]
+ private sizes=new Set<string>()
+ private renderedAudioMs=0
+ private startedAt=performance.now()
  private hadVideo=false
  private currentPlaying=false
  constructor(track:MediaStreamTrack,private pin:string,private cb:Callbacks){
@@ -39,7 +45,7 @@ export class FlashHeadSession {
   void this.ctx.resume().catch(()=>this.fail('No se pudo capturar la voz generada del Tutor.'))
  }
  get busy(){return !!this.ctl||this.count>0||this.queue.length>0||this.currentPlaying}
- report(){return 'FlashHead Lite: '+this.rendered+' peticiones de vídeo, '+this.played+' clips reproducidos. Primera disponibilidad del vídeo (ms): '+(this.firstMs.join(', ')||'sin medición')+'.'}
+ report(){return 'FlashHead Lite · duración de sesión: '+Math.round((performance.now()-this.startedAt)/1000)+' s; '+this.rendered+' peticiones, '+this.played+' clips reproducidos; audio enviado '+Math.round(this.renderedAudioMs/1000)+' s. Primera disponibilidad (ms): '+(this.firstMs.join(', ')||'sin medición')+'. Inicio real de reproducción (ms): '+(this.playbackMs.join(', ')||'sin medición')+'. Resolución recibida: '+([...this.sizes].join(', ')||'sin medición')+'.'}
  attach(video:HTMLVideoElement){
   if(this.stopped)throw Error('Sesión de vídeo cerrada.')
   this.video=video;video.muted=false;video.playsInline=true;video.controls=false
@@ -65,7 +71,8 @@ export class FlashHeadSession {
  private flush(){
   const chunks=this.chunks,n=this.count,voiced=n-this.silence
   this.chunks=[];this.count=0;this.silence=0;this.pre=[];this.preCount=0
-  if(voiced<RATE*.16||n<RATE*.25||this.rendered+this.queue.length>=MAX)return
+  if(voiced<RATE*.16||n<RATE*.25)return
+  if(this.queue.length>=MAX_PENDING){this.fail('El motor de vídeo no mantiene el ritmo de la conversación. Prueba detenida sin descartar respuestas en silencio.');return}
   const wav=pcm16ChunksToWavBase64(chunks)
   if(wav){this.queue.push(wav);void this.pump()}
  }
@@ -75,7 +82,7 @@ export class FlashHeadSession {
   if(this.video){this.video.pause();this.video.onplaying=null;this.video.onended=null;this.video.onerror=null;if(clear){this.video.removeAttribute('src');this.video.load()}}
   this.setPlaying(false)
  }
- private play(src:string,ctl:AbortController,revision:number):Promise<void>{
+ private play(src:string,ctl:AbortController,revision:number,requestedAt:number):Promise<void>{
   const video=this.video;if(!video)return Promise.reject(Error('No hay pantalla de vídeo.'))
   this.releasePlayer(true)
   video.muted=false;video.playsInline=true;video.controls=false
@@ -85,13 +92,14 @@ export class FlashHeadSession {
    const cancel=()=>finish(Error('interrupted'))
    const timer=setTimeout(()=>finish(Error('El vídeo no llegó a reproducirse a tiempo.')),65000)
    ctl.signal.addEventListener('abort',cancel,{once:true})
-   video.onplaying=()=>{if(this.stopped||revision!==this.epoch)return;this.hadVideo=true;this.setPlaying(true);this.cb.status('live','Sarah está hablando · FlashHead Lite.')}
+   let started=false
+   video.onplaying=()=>{if(this.stopped||revision!==this.epoch)return;this.hadVideo=true;this.setPlaying(true);if(!started){started=true;this.playbackMs.push(Math.round(performance.now()-requestedAt));if(video.videoWidth&&video.videoHeight)this.sizes.add(video.videoWidth+' × '+video.videoHeight)}this.cb.status('live','Sarah está hablando · '+(video.videoWidth&&video.videoHeight?video.videoWidth+' × '+video.videoHeight+' px':'FlashHead Lite'))}
    video.onended=()=>finish()
    video.onerror=()=>finish(Error('Error al reproducir el vídeo generado.'))
    const start=()=>{if(ctl.signal.aborted||revision!==this.epoch)return;void video.play().catch(()=>{video.controls=true;this.cb.status('live','Toca el vídeo para activar sonido y reproducir la respuesta.')})}
    if(video.canPlayType('application/vnd.apple.mpegurl')){video.src=src;start()}
    else if(Hls.isSupported()){
-    const hls=new Hls({enableWorker:false,lowLatencyMode:false,startPosition:0,liveSyncDurationCount:1,liveMaxLatencyDurationCount:5,maxBufferLength:12})
+    const hls=new Hls({enableWorker:false,lowLatencyMode:false,startPosition:0,liveSyncDurationCount:3,maxBufferLength:24})
     this.hls=hls
     hls.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal)finish(Error('FlashHead: error en el flujo de vídeo.'))})
     hls.on(Hls.Events.MEDIA_ATTACHED,()=>hls.loadSource(src))
@@ -103,12 +111,12 @@ export class FlashHeadSession {
  private async pump(){
   if(this.stopped||this.ctl||!this.video||!this.queue.length)return
   const wav=this.queue.shift()!,ctl=new AbortController(),revision=this.epoch
-  this.ctl=ctl;this.rendered++
+  this.ctl=ctl;this.rendered++;const requestedAt=performance.now();this.renderedAudioMs+=Math.max(0,(Math.floor(wav.length*3/4)-44)/48)
   this.cb.status(this.hadVideo?'live':'starting','Generando el vídeo de la respuesta…')
   let playback:Promise<void>|undefined,complete=false
   try{
    const response=await fetch('/api/call/flashhead',{method:'POST',signal:ctl.signal,headers:{'content-type':'application/json'},body:JSON.stringify({accessCode:this.pin,consent:true,wav})})
-   if(!response.ok||!response.body)throw Error('Vídeo gratuito no disponible ('+response.status+').')
+   if(!response.ok||!response.body)throw Error(response.status===429?'Límite de peticiones de la prueba gratuita alcanzado.':'Vídeo gratuito no disponible ('+response.status+').')
    const reader=response.body.getReader(),dec=new TextDecoder();let buffer=''
    while(true){
     const {done,value}=await reader.read();if(done)break
@@ -121,7 +129,7 @@ export class FlashHeadSession {
      if(event.type==='video'&&!playback){
       if(typeof event.src!=='string'||!event.src.startsWith('/api/call/flashhead?'))throw Error('Origen de vídeo no válido.')
       if(typeof event.firstMs==='number')this.firstMs.push(event.firstMs)
-      playback=this.play(event.src,ctl,revision);void playback.catch(()=>{})
+      playback=this.play(event.src,ctl,revision,requestedAt);void playback.catch(()=>{})
      }
      if(event.type==='done')complete=true
     }
@@ -130,7 +138,6 @@ export class FlashHeadSession {
    await playback
    if(this.stopped||revision!==this.epoch)return
    this.played++;this.ctl=null
-   if(this.rendered>=MAX){this.fail('Fin de la prueba gratuita de tres clips. Puedes iniciar otra llamada cuando haya cuota.');return}
    this.cb.status('live','Te escucho · vídeo por turnos.')
    void this.pump()
   }catch(e){if(this.stopped||revision!==this.epoch)return;ctl.abort();this.ctl=null;this.fail(e instanceof Error?e.message:'Error audiovisual.')}

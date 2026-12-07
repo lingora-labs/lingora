@@ -21,7 +21,7 @@ function parseWav(s:unknown):Buffer|null{
  if(b.length<44+24000/2||b.length>44+24000*2*12||b.subarray(0,4).toString()!=='RIFF'||b.subarray(8,16).toString()!=='WAVEfmt '||b.subarray(36,40).toString()!=='data'||b.readUInt16LE(20)!==1||b.readUInt16LE(22)!==1||b.readUInt32LE(24)!==24000||b.readUInt16LE(34)!==16||b.readUInt32LE(40)!==b.length-44)return null
  return b
 }
-function limited(req:NextRequest){const now=Date.now(),ip=(req.headers.get('x-forwarded-for')||'local').split(',')[0].trim();for(const [k,v] of hits)if(v.every(t=>now-t>3600000))hits.delete(k);const a=(hits.get(ip)||[]).filter(t=>now-t<3600000);if(a.length>=6)return true;a.push(now);hits.set(ip,a);return false}
+function limited(req:NextRequest){const now=Date.now(),ip=(req.headers.get('x-forwarded-for')||'local').split(',')[0].trim();for(const [k,v] of hits)if(v.every(t=>now-t>3600000))hits.delete(k);const a=(hits.get(ip)||[]).filter(t=>now-t<3600000);if(a.length>=16)return true;a.push(now);hits.set(ip,a);return false}
 export async function POST(req:NextRequest){
  if(!enabled())return NextResponse.json({error:'disabled'},{status:404,headers})
  if(!originOk(req))return NextResponse.json({error:'forbidden'},{status:403,headers})

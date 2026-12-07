@@ -80,7 +80,7 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
           borderBottom:'1px solid rgba(0,201,167,.24)'}}>
         <video ref={videoRef} muted={visualEngine!=='flashhead'} autoPlay playsInline data-testid="call-simli-video"
           style={{display:'block',width:'100%',height:'100%',objectFit:visualEngine==='flashhead'?'contain':'cover',objectPosition:'center 20%',
-            opacity:isVideoLive?1:0,transition:'opacity .25s ease'}}/>
+            maxWidth:visualEngine==='flashhead'?512:undefined,maxHeight:visualEngine==='flashhead'?512:undefined,margin:visualEngine==='flashhead'?'auto':undefined,opacity:isVideoLive?1:0,transition:'opacity .25s ease'}}/>
         <div data-local-avatar style={{position:'absolute',inset:0,display:visualEngine!=='flashhead'&&mentorName.toLowerCase()==='sarah'&&isVideoLive?'block':'none'}}/>
         {!isVideoLive&&<div style={{position:'absolute',inset:0,display:'flex',flexDirection:'column',
           justifyContent:'center',alignItems:'center',gap:14,padding:18,textAlign:'center'}}>
@@ -131,7 +131,7 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
       <footer style={{flexShrink:0,padding:'10px 12px max(12px, env(safe-area-inset-bottom))',
         borderTop:'1px solid rgba(255,255,255,.1)',background:'#101d30',display:'flex',
         flexWrap:'wrap',gap:8,justifyContent:'center',alignItems:'center'}}>
-        {avatar&&visualEngine!=='flashhead'&&<button type="button" data-testid="call-avatar-toggle"
+        {avatar&&visualEngine!=='flashhead'&&phase!=='error'&&<button type="button" data-testid="call-avatar-toggle"
           disabled={phase!=='live'||!remoteReady||avatar.status==='starting'}
           onClick={()=>{
             if(avatar.status==='live')avatar.stop()
