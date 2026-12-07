@@ -1,6 +1,7 @@
 'use client'
 import { VoiceBar } from './voice/voice-bar'
 import { CallScreen } from './voice/call-screen'
+import { createGeminiSarahSession } from './voice/gemini-sarah-session'
 import React from 'react'
 import { SeedLocaleProvider, useSeedLocaleDictionary } from './seed-locale'
 import { chromeLessonLabel, chromeLevelLabel } from './chrome-gate'
@@ -27,10 +28,28 @@ export default function BetaPageView() {
     space, spaceNotice, spaceActions, newConversation, openConversation, deleteConversation, deleteSpace, activeConversationId,
     phase, setPhase, hydrated, persistWarning, resetChat, registerExport, splashMsg, splashRev, lang, setLang, pickLang, pickOther, otherLang, mentor, setMentor, topic, setTopic,
     msgs, input, setInput, loading, recording, showExport, setShowExport, activeMode, setActiveMode,
-    call, voiceMode, setVoiceMode, voiceStatus, voiceError, voiceLevel, player, playerState,
+    call, sendNativeTurn, voiceMode, setVoiceMode, voiceStatus, voiceError, voiceLevel, player, playerState,
     pendingAudioBlob, pendingAudioUrl, pendingFiles, setPendingFiles, setPendingAudioUrl, setPendingAudioBlob,
     fileInputRef, session, msgsEndRef, taRef, mm, copy, sendComposer, startChat, selectMode, toggleRec, handleFile,
   } = useBetaPage()
+  type NativeView={phase:'idle'|'connecting'|'listening'|'thinking'|'speaking'|'ended';message:string;muted:boolean;level:number}
+  const [native,setNative]=React.useState<NativeView>({phase:'idle',message:'',muted:false,level:0})
+  const nativeController=React.useRef<ReturnType<typeof createGeminiSarahSession>|null>(null)
+  const nativeDelegate=React.useRef(sendNativeTurn)
+  nativeDelegate.current=sendNativeTurn
+  React.useEffect(()=>{
+    nativeController.current=createGeminiSarahSession((patch:Partial<NativeView>)=>setNative(prev=>({...prev,...patch})),(intent:string,signal:AbortSignal)=>nativeDelegate.current(intent,signal))
+    return()=>{nativeController.current?.stop();nativeController.current=null}
+  },[])
+  const startNative=()=>{
+    if(native.phase!=='idle'||loading||recording||call.active)return
+    let access=''
+    try{access=sessionStorage.getItem('lingora.sarah.native.access')||''}catch{}
+    void setVoiceMode(false)
+    player?.stop()
+    void nativeController.current?.start(access)
+  }
+  const hangNative=()=>{nativeController.current?.stop();setNative({phase:'idle',message:'',muted:false,level:0})}
   const uiLang = (session.explanatoryLanguage && ['student_request', 'student_turn', 'tutor_detected'].includes(session.explanatoryLanguageSource ?? ''))
     ? session.explanatoryLanguage : lang
   const localePack = useSeedLocaleDictionary(uiLang)
@@ -237,10 +256,11 @@ export default function BetaPageView() {
           </div>
           <div style={{ textAlign:'center', fontSize:11, color:'var(--dim)' }}>{copy.hint}</div>
           <CallScreen phase={call.phase} listen={call.listen} partial={call.partial} level={call.level} speakerLevel={call.speakerLevel} realSpeaking={call.speaking} muted={call.muted} avatar={call.avatar} videoWanted={call.videoWanted} remoteReady={call.remoteReady} voiceRegion={call.voiceRegion} engineActive={call.engineActive} loading={loading} state={playerState} mentorName={mm.name} error={call.error} onHangUp={call.hangUp} onMute={call.toggleMute} report={call.report} onDismissReport={call.dismissReport} t={t} />
+          {native.phase!=='idle'&&<CallScreen phase={native.phase==='ended'?'error':native.phase==='connecting'?'connecting':'live'} listen={native.phase==='listening'?'listening':'hearing'} partial="" level={native.level>0?20*Math.log10(native.level):-100} realSpeaking={native.phase==='speaking'} muted={native.muted} loading={native.phase==='thinking'} state={null} mentorName="Sarah" engineActive="gemini" error={native.message} onHangUp={hangNative} onMute={()=>nativeController.current?.toggleMute()} t={t}/>}
           <VoiceBar voiceMode={voiceMode} micStatus={voiceStatus} micError={voiceError} level={voiceLevel} loading={loading} player={player} state={playerState} mentorName={mm.name} />
           <div style={{ borderTop:'1px solid var(--border)', padding:'9px 12px 13px', display:'flex', alignItems:'flex-end', gap:8 }}>
             <div style={{display:'flex',flexDirection:'column',gap:5,maxWidth:250}}>
-              {String(mentor)==='sarah'?<a data-testid="call-start" href="/beta/sarah-live" style={{minHeight:48,padding:'13px 16px',borderRadius:22,border:'1px solid var(--teal)',background:'rgba(0,201,167,.13)',color:'var(--teal)',fontWeight:800,fontSize:13,textDecoration:'none',textAlign:'center'}}>{t('Llamar a Sarah')}</a>:<>
+              {String(mentor)==='sarah'?<button type="button" data-testid="call-start" disabled={native.phase!=='idle'||loading||recording||call.active} onClick={startNative} style={{minHeight:48,padding:'13px 16px',borderRadius:22,border:'1px solid var(--teal)',background:'rgba(0,201,167,.13)',color:'var(--teal)',fontWeight:800,fontSize:13,textAlign:'center'}}>{t('Llamar a Sarah')}</button>:<>
               <label htmlFor="call-accent-region" style={{display:'flex',alignItems:'center',gap:7,fontSize:11,color:'var(--muted)',whiteSpace:'nowrap'}}>
                 <span>{t('Acento de voz clásica:')}</span>
                 <select id="call-accent-region" data-testid="call-accent-region"

@@ -288,7 +288,7 @@ export function useBetaPage() {
     for (const s of [...seg.push(m.text), ...seg.flush()]) p.enqueue(s)
     p.end()
   }, [])
-  const callAPI = useCallback(async (payload: Record<string, unknown>, opts?: { retryTargetId?: string; rewindToLastUser?: boolean; speak?: boolean; voiceStartedAt?: number; userMsgId?: string; signal?: AbortSignal; suppressVoice?: boolean; onTutorSegment?: (text: string) => void }) => {
+  const callAPI = useCallback(async (payload: Record<string, unknown>, opts?: { retryTargetId?: string; rewindToLastUser?: boolean; speak?: boolean; voiceStartedAt?: number; userMsgId?: string; signal?: AbortSignal; suppressVoice?: boolean; onTutorSegment?: (text: string) => void; requireSol?: boolean }) => {
     // 7.5 P1-A: a spoken answer starts with its first sentence, while the rest is still being written.
     const speak = !opts?.suppressVoice && Boolean(opts?.speak || voiceModeRef.current || callActiveRef.current) && !payload.uiAction
     const segmenter = speak ? segmenterFor() : null
@@ -364,6 +364,7 @@ export function useBetaPage() {
         let accumulated = ''
         let sseBuffer = ''
         let sawCompleted = false
+        let verifiedSol = false
         while (true) {
           const { done, value } = await reader.read()
           if (done) break
@@ -390,6 +391,8 @@ export function useBetaPage() {
               }
               if (parsed.done) {
                 sawCompleted = true
+                verifiedSol = parsed.servedModel === 'gpt-6.1-sol' && parsed.turnState !== 'failed' && !parsed.error
+                if (opts?.requireSol && !verifiedSol) continue
                 if (segmenter) { for (const seg of segmenter.flush()) playerRef.current?.enqueue(seg); playerRef.current?.end() }
                 if (callSegmenter && !opts?.signal?.aborted) for (const seg of callSegmenter.flush()) opts?.onTutorSegment?.(seg)
                 if (speak) voiceTimingRef.current[streamId] = { firstTextMs: firstDeltaMs, asrMs: (parsed.voice as { asrMs?: number } | undefined)?.asrMs ?? null, asrModel: (parsed.voice as { asrModel?: string } | undefined)?.asrModel ?? null, servedModel: typeof parsed.servedModel === 'string' ? parsed.servedModel : null }
@@ -429,6 +432,7 @@ export function useBetaPage() {
           }
         }
         if(!sawCompleted) throw new Error('STREAM_ENDED_WITHOUT_COMPLETION')
+        if(opts?.requireSol && (!verifiedSol || opts.signal?.aborted)) throw new Error('SOL_IDENTITY_OR_COMPLETION_UNVERIFIED')
         return accumulated
       }
       if (!res.ok) {
@@ -441,6 +445,7 @@ export function useBetaPage() {
         throw new Error('HTTP_ERROR_' + res.status)
       }
       const data = await res.json()
+      if (opts?.requireSol) throw new Error('SOL_STREAM_REQUIRED')
       if (data.voice?.understood === false && opts?.userMsgId) {
         msgsRef.current = msgsRef.current.map(m => m.id === opts.userMsgId ? { ...m, text: 'Audio no entendido', voice: { state: 'not_understood' } } : m)
         setMsgs(msgsRef.current)
@@ -775,6 +780,13 @@ export function useBetaPage() {
       { suppressVoice: true, voiceStartedAt: u.endedAt - u.asrMs, signal, onTutorSegment })
     return typeof reply === 'string' ? reply : undefined
   }, [callAPI])
+  // The native transport delegates into this same conversation, never its own shadow Tutor.
+  const sendNativeTurn = useCallback(async (intent: string, signal: AbortSignal) => {
+    if (mentorRef.current !== 'sarah' || signal.aborted || !intent.trim()) return undefined
+    addMsg({sender:'user',text:intent})
+    const reply = await callAPI({message:intent,clientSpeech:true}, {suppressVoice:true,signal,requireSol:true})
+    return typeof reply==='string' && !signal.aborted && !lastCallFailedRef.current ? reply : undefined
+  }, [addMsg,callAPI])
   const call = useCall({
     mentor: () => mentorRef.current, language: () => (BACKEND_LANG(langRef.current) === 'es' ? 'es' : undefined),
     isLoading: () => loadingRef.current,
@@ -1005,7 +1017,7 @@ export function useBetaPage() {
     activeConversationId: conversationRef.current?.id ?? null,
     phase, setPhase, hydrated, persistWarning, resetChat, registerExport, splashMsg, splashRev, lang, setLang, pickLang, pickOther, otherLang, mentor, setMentor, topic, setTopic,
     msgs, input, setInput, loading, recording, showExport, setShowExport, activeMode, setActiveMode,
-    call, voiceMode, setVoiceMode, voiceStatus: voice.status, voiceError: voice.error, voiceLevel: voice.level, player, playerState,
+    call, sendNativeTurn, voiceMode, setVoiceMode, voiceStatus: voice.status, voiceError: voice.error, voiceLevel: voice.level, player, playerState,
     pendingAudioBlob, pendingAudioUrl, pendingFiles, setPendingFiles, setPendingAudioUrl, setPendingAudioBlob,
     fileInputRef, session, msgsEndRef, taRef, mm, copy, sendComposer, startChat, selectMode, toggleRec, handleFile,
   }

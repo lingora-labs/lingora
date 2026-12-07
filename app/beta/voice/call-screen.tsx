@@ -28,7 +28,7 @@ function CallAvatar({mentorName,speakerLevel,speaking}:{mentorName:string;speake
 
 export function CallScreen({ phase, listen, partial, level, speakerLevel=0, realSpeaking=false, muted, loading, state, mentorName, avatar, videoWanted=false, remoteReady=false, voiceRegion='es-ES', engineActive='classic', error, onHangUp, onMute, report, onDismissReport, t }: {
   phase: CallPhase; listen: ListenStatus; partial: string; level: number; speakerLevel?: number; realSpeaking?: boolean; muted: boolean; loading: boolean
-  state: PlayerState | null; mentorName: string; avatar?: AvatarControls; videoWanted?: boolean; remoteReady?: boolean; voiceRegion?: 'es-ES'|'es-MX'; engineActive?: 'classic'|'natural'; error: string | null; onHangUp: () => void; onMute: () => void; report?: string | null; onDismissReport?: () => void; t: (s: string) => string
+  state: PlayerState | null; mentorName: string; avatar?: AvatarControls; videoWanted?: boolean; remoteReady?: boolean; voiceRegion?: 'es-ES'|'es-MX'; engineActive?: 'classic'|'natural'|'gemini'; error: string | null; onHangUp: () => void; onMute: () => void; report?: string | null; onDismissReport?: () => void; t: (s: string) => string
 }) {
   const videoRef=useRef<HTMLVideoElement>(null)
   const avatarAudioRef=useRef<HTMLAudioElement>(null)
@@ -69,8 +69,8 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
         background:'#071120',color:'#f3f8fb',height:'100dvh',overflow:'hidden'}}>
       <header style={{flexShrink:0,display:'flex',alignItems:'center',justifyContent:'space-between',
         gap:10,padding:'max(12px, env(safe-area-inset-top)) 16px 12px',borderBottom:'1px solid rgba(255,255,255,.09)'}}>
-        <div style={{fontSize:14,fontWeight:800,letterSpacing:'.04em'}}>LINGORA <span style={{color:'#8ca9b5',fontWeight:500}}>· {engineActive==='natural'?'LIVE':'CALL clásico'}</span></div>
-        <span style={{fontSize:12,color:'#e6f5f4'}}>{mentorName}{isAlex?' · identidad no binaria':''}<span style={{fontSize:11,color:'#8de0d5',marginLeft:8}}>{voiceRegion==='es-MX'?'México':'España'} · prueba</span></span>
+        <div style={{fontSize:14,fontWeight:800,letterSpacing:'.04em'}}>LINGORA <span style={{color:'#8ca9b5',fontWeight:500}}>· {engineActive==='gemini'?'LIVE · Gemini':engineActive==='natural'?'LIVE':'CALL clásico'}</span></div>
+        <span style={{fontSize:12,color:'#e6f5f4'}}>{mentorName}{isAlex?' · identidad no binaria':''}{engineActive!=='gemini'&&<span style={{fontSize:11,color:'#8de0d5',marginLeft:8}}>{voiceRegion==='es-MX'?'México':'España'} · prueba</span>}</span>
         <span style={{fontSize:11,color:phase==='live'?'#00c9a7':'#adc2ce'}}>{phase==='live'?'● En llamada':phase==='connecting'?'Conectando':'Llamada'}</span>
       </header>
 
@@ -95,9 +95,9 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
                 remoteReady?t('Preparando la imagen del Tutor…'):t('Esperando la pista de audio del Tutor…')}
             </div>
           </>:<>
-            <CallAvatar mentorName={mentorName} speakerLevel={speakerLevel} speaking={speaking}/>
+            <CallAvatar mentorName={mentorName} speakerLevel={speakerLevel} speaking={engineActive==='gemini'?false:speaking}/>
             <div style={{fontSize:16,fontWeight:700}}>{mentorName}</div>
-            <div style={{fontSize:12,color:'#bdd1dc'}}>{t('Llamada de voz · sin transmisión de vídeo')}</div>
+            <div style={{fontSize:12,color:'#bdd1dc'}}>{engineActive==='gemini'?t('Voz nativa · vídeo pendiente de integración'):t('Llamada de voz · sin transmisión de vídeo')}</div>
           </>}
         </div>}
         {showVideo&&<div style={{position:'absolute',left:12,bottom:12,right:12,display:'flex',
@@ -143,11 +143,11 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
             fontSize:12,fontWeight:700,cursor:'pointer',opacity:phase!=='live'||!remoteReady?0.55:1}}>
           {isVideoLive?t('Cerrar vídeo'):avatar.status==='error'?t('Reintentar vídeo'):t('Vídeo beta')}
         </button>}
-        <button type="button" data-testid="call-captions-toggle" aria-pressed={showCaptions}
+        {engineActive!=='gemini'&&<button type="button" data-testid="call-captions-toggle" aria-pressed={showCaptions}
           onClick={()=>setShowCaptions(x=>!x)}
           style={{height:44,padding:'0 12px',borderRadius:25,border:'1px solid #3c5269',
             background:showCaptions?'#24384b':'transparent',color:'#d7e5eb',
-            fontSize:12,cursor:'pointer'}}>{showCaptions?t('Ocultar texto'):t('Subtítulos')}</button>
+            fontSize:12,cursor:'pointer'}}>{showCaptions?t('Ocultar texto'):t('Subtítulos')}</button>}
         <button type="button" data-testid="call-mute" aria-pressed={muted} onClick={onMute}
           style={{height:44,padding:'0 14px',borderRadius:25,border:'1px solid #3c5269',
             background:'transparent',color:'#d7e5eb',fontWeight:700,fontSize:12,cursor:'pointer'}}>

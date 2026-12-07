@@ -1,7 +1,7 @@
 // Gemini native voice for the isolated Sarah preview. No separate ASR or TTS.
 const MODEL='gemini-3.8-live';
 const ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
-export function createGeminiSarahSession(notify){
+export function createGeminiSarahSession(notify,delegate){
 let current=null,evidence=[],origin=performance.now();
 function log(event,details={}){evidence.push({ms:Math.round(performance.now()-origin),event,...details})}
 function status(message){notify({message})}
@@ -35,21 +35,19 @@ async function askSol(r,call){
   const id=call.id,name=call.name,q=call.args?.intent;
   if(typeof id!=='string'||name!=='consultar_sol'||typeof q!=='string'||!q.trim()||q.length>4000){log('invalid_tool_call');return}
   if(r.calls.has(id))return;
+  if(r.calls.size){cancel(r);clearAudio(r)}
   const ctrl=new AbortController();r.calls.set(id,ctrl);r.approved=false;notify({phase:'thinking',message:'Sarah está pensando…'});log('sol_start',{id});
   try{
-    const response=await fetch('/api/chat',{method:'POST',signal:ctrl.signal,headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({message:q,state:r.state,conversationHistory:r.history,conversationId:r.sid,stream:true,callTurn:true,clientSpeech:true})});
-    if(!response.ok||!response.headers.get('content-type')?.includes('text/event-stream'))throw Error('canonical_stream_unavailable_'+response.status);
-    const reader=response.body.getReader(),dec=new TextDecoder();let buf='',answer='',done=null;
-    for(;;){const item=await reader.read();if(item.done)break;buf+=dec.decode(item.value,{stream:true});const lines=buf.split('\n');buf=lines.pop()||'';
-      for(const line of lines){if(!line.startsWith('data: '))continue;let obj;try{obj=JSON.parse(line.slice(6))}catch{continue}if(typeof obj.delta==='string')answer+=obj.delta;if(obj.done)done=obj}
-    }
+    // Wait for an earlier cancelled Tutor request to finish its canonical cleanup.
+    const previous=r.delegationTail||Promise.resolve();
+    const work=previous.catch(()=>{}).then(()=>ctrl.signal.aborted?undefined:delegate(q,ctrl.signal));
+    r.delegationTail=work.then(()=>{},()=>{});
+    const answer=await work;
     if(current!==r||ctrl.signal.aborted||r.calls.get(id)!==ctrl)return;
-    if(done?.servedModel!=='gpt-6.1-sol'||!answer.trim()||done.error||done.turnState==='failed')throw Error('sol_identity_or_completion_unverified');
-    if(done.artifact||(Array.isArray(done.artifacts)&&done.artifacts.length))log('artifact_not_rendered_in_audio_lab');
+    if(typeof answer!=='string'||!answer.trim())throw Error('sol_identity_or_completion_unverified');
     const delivered=send(r,{toolResponse:{functionResponses:[{id,name,response:{result:answer}}]}});
     if(!delivered)return;
-    r.approved=true;r.state={...r.state,...done.state};r.history.push({role:'user',content:q},{role:'assistant',content:answer});log('sol_result',{id,model:done.servedModel,chars:answer.length})
+    r.approved=true;log('sol_result',{id,model:done.servedModel,chars:answer.length})
   }catch(e){if(!ctrl.signal.aborted&&current===r){log('sol_failure',{id,error:e.message});finish(r,'Sol no entregó una respuesta verificada. Inténtalo nuevamente.')}}
   finally{if(r.calls.get(id)===ctrl)r.calls.delete(id)}
 }
@@ -75,8 +73,8 @@ async function start(access){
   if(current)return;
   if(!access){notify({phase:'ended',message:'Acceso privado no disponible.'});return}
   evidence=[];origin=performance.now();
-  const r={mode:'sol',ready:false,interrupted:false,approved:false,sources:new Set(),calls:new Map(),next:0,history:[],sid:crypto.randomUUID(),state:{activeMode:'interact',tutorPhase:'conversation',tokens:0,interfaceLanguage:'es',mentorProfile:'sarah',mentor:'sarah',activeMentor:'sarah',masteryByModule:{},depthMode:'standard'}};
-  r.state.sessionId=r.sid;current=r;notify({phase:'connecting',message:'Conectando con Sarah…',muted:false,level:0});
+  const r={mode:'sol',ready:false,interrupted:false,approved:false,sources:new Set(),calls:new Map(),next:0};
+  current=r;notify({phase:'connecting',message:'Conectando con Sarah…',muted:false,level:0});
   try{
     r.ctx=new AudioContext({sampleRate:16000});await r.ctx.resume();
     r.stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
