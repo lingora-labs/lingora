@@ -19,7 +19,7 @@ export function Eco2Panel(props:Props){
     void(async()=>{
       try{
         const response=await fetch('/api/call/eco2',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({consent:true}),signal:controller.signal,cache:'no-store'})
-        if(!response.ok)throw Error('Sarah ECO 2 no está disponible en este momento.')
+        if(!response.ok){const failure=await response.json().catch(()=>null);throw Error(failure?.error==='eco2_voice_not_configured'?'La voz económica de Sarah necesita activar Inworld.':'Sarah ECO 2 no está disponible en este momento.')}
         const data=await response.json() as {url:string;token:string;maxSeconds:number}
         if(disposed||!canvas.current)return
         const visual=new Eco2Output(canvas.current,data.url,data.token,fail);output.current=visual

@@ -7,6 +7,7 @@ export async function POST(req:NextRequest){
   const host=req.headers.get('x-forwarded-host')||req.headers.get('host')
   try{if(!host||new URL(req.headers.get('origin')||'').host!==host||req.headers.get('sec-fetch-site')==='cross-site')throw Error()}catch{return NextResponse.json({error:'forbidden'},{status:403,headers})}
   if(process.env.LINGORA_ECO2_ENABLED!=='1'||!process.env.ECO2_SESSION_SECRET||!process.env.ECO2_BACKEND_URL)return NextResponse.json({error:'unavailable'},{status:503,headers})
+  if(!process.env.INWORLD_API_KEY?.trim())return NextResponse.json({error:'eco2_voice_not_configured'},{status:503,headers})
   let body:{consent?:boolean}
   try{body=await req.json()}catch{return NextResponse.json({error:'invalid_request'},{status:400,headers})}
   if(body.consent!==true)return NextResponse.json({error:'consent_required'},{status:400,headers})

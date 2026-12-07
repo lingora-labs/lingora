@@ -57,3 +57,16 @@ const wav=V.pcmWav(Buffer.alloc(480))
 assert.equal(wav.toString('ascii',0,4),'RIFF')
 assert.equal(wav.readUInt32LE(24),24000)
 assert.equal(wav.readUInt32LE(40),480)
+
+const I=load('server/tools/eco2-inworld.ts')
+let inworldReq
+const fakeTts=async(url,init)=>{inworldReq={url,body:JSON.parse(init.body),auth:init.headers.Authorization};return new Response(JSON.stringify({audioContent:Buffer.from([255,243,1,2]).toString('base64'),usage:{processedCharactersCount:10,modelId:'inworld-tts-2-flash'}}))}
+const generated=await I.synthesizeEco2Voice('Hola Sarah',undefined,fakeTts,'test-key')
+assert.equal(inworldReq.url,'https://api.inworld.ai/tts/v1/voice')
+assert.equal(inworldReq.body.voiceId,'Fernanda')
+assert.equal(inworldReq.body.modelId,'inworld-tts-2-flash')
+assert.equal(inworldReq.auth,'Basic test-key')
+assert.equal(generated.billedChars,10)
+assert.equal(generated.costUSD,0.00015)
+await assert.rejects(()=>I.synthesizeEco2Voice('Hola',undefined,fakeTts,''),/not_configured/)
+await assert.rejects(()=>I.synthesizeEco2Voice('Hola',undefined,async()=>new Response('',{status:401}),'test-key'),/http_401/)

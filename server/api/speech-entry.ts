@@ -18,15 +18,16 @@ export async function POST(req: NextRequest): Promise<Response> {
     if(process.env.VERCEL_ENV!=='preview'||process.env.VERCEL_GIT_COMMIT_REF!==ECO2_BRANCH||
       process.env.LINGORA_ECO2_ENABLED!=='1'||String(body.mentor??'').toLowerCase()!=='sarah')
       return NextResponse.json({error:'eco2_voice_unavailable'},{status:503})
-    const {speakLuciernaga,validEco2VoiceToken,ECO2_VOICE}=await import('../tools/eco2-luciernaga')
+    const {validEco2VoiceToken}=await import('../tools/eco2-luciernaga')
     if(!validEco2VoiceToken(body.eco2VoiceToken,process.env.ECO2_SESSION_SECRET||''))
       return NextResponse.json({error:'eco2_voice_unauthorized'},{status:401})
+    const {synthesizeEco2Voice,ECO2_TTS_MODEL,ECO2_TTS_VOICE}=await import('../tools/eco2-inworld')
     try{
-      const audio=await speakLuciernaga(text,req.signal)
-      console.info('[eco2-voice]',JSON.stringify({voice:ECO2_VOICE,model:'gpt-live-1.1',elapsedMs:Date.now()-t0,audioSeconds:(audio.length-44)/48000,characters:text.length}))
-      return new Response(new Uint8Array(audio),{headers:{'Content-Type':'audio/wav','Cache-Control':'no-store','X-Lingora-Speech-Model':'gpt-live-1.1','X-Lingora-Speech-Voice':ECO2_VOICE}})
+      const out=await synthesizeEco2Voice(text,req.signal)
+      console.info('[eco2-voice]',JSON.stringify({voice:ECO2_TTS_VOICE,model:ECO2_TTS_MODEL,elapsedMs:Date.now()-t0,characters:out.billedChars,costUSD:out.costUSD}))
+      return new Response(new Uint8Array(out.audio),{headers:{'Content-Type':'audio/mpeg','Cache-Control':'no-store','X-Lingora-Speech-Model':ECO2_TTS_MODEL,'X-Lingora-Speech-Voice':ECO2_TTS_VOICE}})
     }catch(e){
-      console.warn('[eco2-voice]',JSON.stringify({voice:ECO2_VOICE,error:e instanceof Error?e.message:'voice_failed'}))
+      console.warn('[eco2-voice]',JSON.stringify({voice:ECO2_TTS_VOICE,error:e instanceof Error?e.message:'voice_failed'}))
       return NextResponse.json({error:'eco2_voice_unavailable'},{status:502})
     }
   }
