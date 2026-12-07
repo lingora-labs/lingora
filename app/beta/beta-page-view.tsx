@@ -2,6 +2,8 @@
 import { VoiceBar } from './voice/voice-bar'
 import { CallScreen } from './voice/call-screen'
 import { EcoVisualPanel } from './voice/eco-visual-panel'
+import { Eco2Panel } from './voice/eco2-panel'
+import { unlockEco2Audio } from './voice/eco2-output'
 import React from 'react'
 import { SeedLocaleProvider, useSeedLocaleDictionary } from './seed-locale'
 import { chromeLessonLabel, chromeLevelLabel } from './chrome-gate'
@@ -17,6 +19,7 @@ export default function BetaPageView() {
   const [exportStatus, setExportStatus] = React.useState<string | null>(null)
   const [showSpace, setShowSpace] = React.useState(false)
   const [ecoOpen,setEcoOpen]=React.useState(false)
+  const [eco2Open,setEco2Open]=React.useState(false)
   // The region is a REAL call/TTS preference, but this Realtime model has no certified
   // region-native voice. Do not label the current output as a native voice.
   const [voiceRegion,setVoiceRegion]=React.useState<SpanishAccent>('es-ES')
@@ -28,7 +31,7 @@ export default function BetaPageView() {
     space, spaceNotice, spaceActions, newConversation, openConversation, deleteConversation, deleteSpace, activeConversationId,
     phase, setPhase, hydrated, persistWarning, resetChat, registerExport, splashMsg, splashRev, lang, setLang, pickLang, pickOther, otherLang, mentor, setMentor, topic, setTopic,
     msgs, input, setInput, loading, recording, showExport, setShowExport, activeMode, setActiveMode,
-    call, voiceMode, setVoiceMode, voiceStatus, voiceError, voiceLevel, player, playerState,
+    call, voiceMode, setVoiceMode, setMicrophoneEnabled, voiceStatus, voiceError, voiceLevel, player, playerState,
     pendingAudioBlob, pendingAudioUrl, pendingFiles, setPendingFiles, setPendingAudioUrl, setPendingAudioBlob,
     fileInputRef, session, msgsEndRef, taRef, mm, copy, sendComposer, startChat, selectMode, toggleRec, handleFile,
   } = useBetaPage()
@@ -38,6 +41,7 @@ export default function BetaPageView() {
   const t = (label: string) => uiLang.toLowerCase().startsWith('es') ? label : (localePack.labels[label] ?? label)
   const modeCopy = MODE_UI_COPY[lang] ?? MODE_UI_COPY.en
   React.useEffect(()=>{if(ecoOpen&&phase!=='chat'){setEcoOpen(false);void setVoiceMode(false)}},[ecoOpen,phase,setVoiceMode])
+  React.useEffect(()=>{if(eco2Open&&phase!=='chat'){setEco2Open(false);void setVoiceMode(false)}},[eco2Open,phase,setVoiceMode])
   if (!hydrated) return null
   return (
     <SeedLocaleProvider lang={uiLang} labels={localePack.labels} failed={localePack.failed}>
@@ -240,6 +244,7 @@ export default function BetaPageView() {
           <div style={{ textAlign:'center', fontSize:11, color:'var(--dim)' }}>{copy.hint}</div>
           <CallScreen phase={call.phase} listen={call.listen} partial={call.partial} level={call.level} speakerLevel={call.speakerLevel} realSpeaking={call.speaking} muted={call.muted} avatar={call.avatar} videoWanted={call.videoWanted} remoteReady={call.remoteReady} voiceRegion={call.voiceRegion} engineActive={call.engineActive} loading={loading} state={playerState} mentorName={mm.name} error={call.error} onHangUp={call.hangUp} onMute={call.toggleMute} report={call.report} onDismissReport={call.dismissReport} t={t} />
           {ecoOpen && <EcoVisualPanel player={player} voiceMode={voiceMode} voiceStatus={voiceStatus} startVoice={()=>setVoiceMode(true)} stopVoice={()=>setVoiceMode(false)} onClose={()=>setEcoOpen(false)} />}
+          {eco2Open && <Eco2Panel draft={input} setDraft={setInput} sendDraft={()=>void sendComposer()} busy={loading} setMicrophoneEnabled={setMicrophoneEnabled} player={player} voiceMode={voiceMode} voiceStatus={voiceStatus} startVoice={()=>setVoiceMode(true)} stopVoice={()=>setVoiceMode(false)} onClose={()=>setEco2Open(false)} />}
           <VoiceBar voiceMode={voiceMode} micStatus={voiceStatus} micError={voiceError} level={voiceLevel} loading={loading} player={player} state={playerState} mentorName={mm.name} />
           <div style={{ borderTop:'1px solid var(--border)', padding:'9px 12px 13px', display:'flex', alignItems:'flex-end', gap:8 }}>
             <div style={{display:'flex',flexDirection:'column',gap:5,maxWidth:250}}>
@@ -309,6 +314,13 @@ export default function BetaPageView() {
                   {t('Solo voz clásica')}
                 </button>
                 </div>
+                {mentor==='sarah' && <button type="button" data-testid="call-eco2-start" aria-expanded={eco2Open}
+                  disabled={call.active||recording||voiceMode||loading||ecoOpen||eco2Open||!player}
+                  title="Conversar con Sarah mediante animación neuronal persistente."
+                  onClick={()=>{unlockEco2Audio();setEco2Open(true)}}
+                  style={{width:'100%',minHeight:48,padding:'8px 12px',borderRadius:18,border:'1px solid var(--teal)',background:'rgba(0,201,167,.12)',color:'var(--teal)',fontSize:13,fontWeight:800}}>
+                  Videollamada Sarah · ECO 2
+                </button>}
                 {mentor==='sarah' && <button type="button" data-testid="call-eco-start" aria-expanded={ecoOpen}
                   disabled={call.active||recording||voiceMode||loading||ecoOpen||!player}
                   title="Conversar con Sarah mediante audio y vídeo local."
@@ -340,5 +352,6 @@ export default function BetaPageView() {
     </SeedLocaleProvider>
   )
 }
+
 
 

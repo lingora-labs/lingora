@@ -760,6 +760,10 @@ export function useBetaPage() {
     voiceModeRef.current = on; setVoiceModeState(on)
     if (on) await voice.start(); else { voice.stop(); pendingUtteranceRef.current = null; playerRef.current?.stop() }
   }, [voice])
+  // ECO 2 can mute input without cancelling the Tutor's output.
+  const setMicrophoneEnabled = useCallback(async (on: boolean) => {
+    if (on) await voice.start(); else voice.stop()
+  }, [voice])
   // ── 7.6 R2: CALL MODE — the same chat, the same Tutor; only the way in and out is a live call ──────────────
   const sendCallTurn = useCallback(async (u: CallUtterance, signal: AbortSignal, onTutorSegment?: (text: string) => void) => {
     const id = Date.now() + '-call-' + Math.random().toString(36).slice(2)
@@ -1005,8 +1009,9 @@ export function useBetaPage() {
     activeConversationId: conversationRef.current?.id ?? null,
     phase, setPhase, hydrated, persistWarning, resetChat, registerExport, splashMsg, splashRev, lang, setLang, pickLang, pickOther, otherLang, mentor, setMentor, topic, setTopic,
     msgs, input, setInput, loading, recording, showExport, setShowExport, activeMode, setActiveMode,
-    call, voiceMode, setVoiceMode, voiceStatus: voice.status, voiceError: voice.error, voiceLevel: voice.level, player, playerState,
+    call, voiceMode, setVoiceMode, setMicrophoneEnabled, voiceStatus: voice.status, voiceError: voice.error, voiceLevel: voice.level, player, playerState,
     pendingAudioBlob, pendingAudioUrl, pendingFiles, setPendingFiles, setPendingAudioUrl, setPendingAudioBlob,
     fileInputRef, session, msgsEndRef, taRef, mm, copy, sendComposer, startChat, selectMode, toggleRec, handleFile,
   }
 }
+
