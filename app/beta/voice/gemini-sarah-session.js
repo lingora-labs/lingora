@@ -1,6 +1,6 @@
 // Gemini native voice for the isolated Sarah preview. No separate ASR or TTS.
 import {GeminiGpuOutput} from './gemini-gpu-output';
-import {GEMINI_MODEL as MODEL,GEMINI_SETUP} from '../../../lib/voice/call/gemini-protocol';
+import {GEMINI_MODEL as MODEL,GEMINI_SETUP,parseNativeAcousticEvidence} from '../../../lib/voice/call/gemini-protocol';
 const ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 export function createGeminiSarahSession(notify,delegate,getCanvas){
 let current=null,evidence=[],origin=performance.now();
@@ -26,7 +26,7 @@ function voiceActivity(r,event){
     r.metrics.activityEnds=(r.metrics.activityEnds||0)+1;r.activityEndedAt=now;
   }
 }
-function finish(r,reason){if(current!==r)return;current=null;clearTimeout(r.connectTimer);const metrics={...r.metrics,...r.gpu?.metrics,sessionMs:Math.round(performance.now()-origin)};void fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.access,metrics}),keepalive:true}).catch(()=>{});cancel(r);if(r.gpu){r.gpu.close();r.gpu=null}else if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect();r.src?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false,gpuVideo:false});log('session_end',{reason})}
+function finish(r,reason){if(current!==r)return;current=null;clearTimeout(r.connectTimer);const metrics={...r.metrics,...r.gpu?.metrics,sessionMs:Math.round(performance.now()-origin)};void fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.access,metrics}),keepalive:true}).catch(()=>{});cancel(r);if(r.gpu){r.gpu.close();r.gpu=null}else if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect();r.src?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false,gpuVideo:false,report:JSON.stringify({engine:'Gemini Live + GPU',durationMs:metrics.sessionMs,metrics},null,2)});log('session_end',{reason})}
 function encode(samples,rate){
   // Integrate over each source interval: basic anti-aliasing for the 16kHz wire.
   const step=rate/16000,n=Math.floor(samples.length/step),bytes=new Uint8Array(n*2),v=new DataView(bytes.buffer);
@@ -48,6 +48,8 @@ async function askSol(r,call){
   const id=call.id,name=call.name,q=call.args?.intent;
   if(typeof id!=='string'||name!=='consultar_sol'||typeof q!=='string'||!q.trim()||q.length>4000){log('invalid_tool_call');return}
   if(r.calls.has(id))return;
+  const acoustic=parseNativeAcousticEvidence(call.args?.acoustic);
+  const acousticMetric=acoustic.status==='observed'?'acousticObserved':acoustic.status==='inconclusive'?'acousticInconclusive':acoustic.status==='not_requested'?'acousticNotRequested':'acousticUnavailable';r.metrics[acousticMetric]=(r.metrics[acousticMetric]||0)+1;
   if(r.calls.size||(r.gpu?.hasAudio??r.gpu?.sources.size)){cancel(r);clearAudio(r)}
   r.interrupted=false;r.metrics.solCalls++;
   const started=performance.now();const timing={activityEnd:r.activityEndedAt??null,solStart:started,solDone:0,firstAudio:0};r.turnTiming=timing;
@@ -56,7 +58,7 @@ async function askSol(r,call){
   try{
     // Wait for an earlier cancelled Tutor request to finish its canonical cleanup.
     const previous=r.delegationTail||Promise.resolve();
-    const work=previous.catch(()=>{}).then(()=>ctrl.signal.aborted?undefined:delegate(q,ctrl.signal));
+    const work=previous.catch(()=>{}).then(()=>ctrl.signal.aborted?undefined:delegate(q,ctrl.signal,acoustic));
     r.delegationTail=work.then(()=>{},()=>{});
     const answer=await work;
     if(current!==r||ctrl.signal.aborted||r.calls.get(id)!==ctrl)return;

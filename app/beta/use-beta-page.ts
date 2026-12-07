@@ -781,10 +781,10 @@ export function useBetaPage() {
     return typeof reply === 'string' ? reply : undefined
   }, [callAPI])
   // The native transport delegates into this same conversation, never its own shadow Tutor.
-  const sendNativeTurn = useCallback(async (intent: string, signal: AbortSignal) => {
+  const sendNativeTurn = useCallback(async (intent: string, signal: AbortSignal, acoustic?: unknown) => {
     if (mentorRef.current !== 'sarah' || signal.aborted || !intent.trim()) return undefined
     addMsg({sender:'user',text:intent})
-    const reply = await callAPI({message:intent,clientSpeech:true,callTurn:true,nativeAudioTransport:'gemini-live'}, {suppressVoice:true,signal,requireSol:true})
+    const reply = await callAPI({message:intent,clientSpeech:true,callTurn:true,nativeAudioTransport:'gemini-live',nativeAcoustic:acoustic}, {suppressVoice:true,signal,requireSol:true})
     return typeof reply==='string' && !signal.aborted && !lastCallFailedRef.current ? reply : undefined
   }, [addMsg,callAPI])
   const call = useCall({

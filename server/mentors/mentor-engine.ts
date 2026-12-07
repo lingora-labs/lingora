@@ -98,6 +98,7 @@ import { getModeInstruction, TUTOR_PROHIBITIONS } from '@/lib/tutorProtocol'
 import { buildContextPack, formatContextPack, formatLanguageTurnNote, type ContextPack, type VoiceInputFacts } from '@/lib/context-pack'
 import { imageCapability } from '../tools/image-generator'
 import { observeSpeechAcoustics } from '../tools/speech-perception'
+import { formatNativeAcousticEvidence } from '../../lib/voice/call/gemini-protocol'
 import { SET_EXPLANATORY_LANGUAGE_TOOL, parseExplanatoryLanguage, parseLanguageEvidence, parseLanguageBasis, decideLanguageDeclaration, resolveExplanatoryLanguage } from '@/lib/explanatory-language'
 import { UPDATE_STUDENT_MEMORY_TOOL, parseMemoryOps, formatMemoryBlock, selectHistoryWindow, planHistoryBudget, formatContextNote, type TutorMemoryOp } from '@/lib/tutor-memory'
 import { formatQuizEvidence } from '@/lib/quiz-evidence'
@@ -492,13 +493,13 @@ function openTutorStream(a:{model:string;budget:number;messages:any[];tools:any[
 export async function getMentorResponseStream(params: MentorRuntimeParams): Promise<MentorStream> {
  const n=normalizeRuntimeCall(params)
  // 7.5 P1-A: a spoken turn carries what the recognizer could not hear well, and an interruption, as facts.
- const voiceFacts:VoiceInputFacts|null=params.request?.voice?{uncertain:params.request.voice.uncertain??[],interruptedTutor:params.request.voice.interruptedTutor??null}:null
+ const voiceFacts:VoiceInputFacts|null=params.request?.voice?{...(params.request.voice.asrModel==='gemini-native-delegation'?{transport:'gemini-native' as const}:{}),uncertain:params.request.voice.uncertain??[],interruptedTutor:params.request.voice.interruptedTutor??null}:null
  const built=buildMentorPrompt({message:n.message,state:n.state,systemDirective:n.systemDirective,plan:n.plan,action:n.action,priorContext:n.priorContext,history:n.history,opening:n.opening,spaceContext:n.spaceContext,voice:voiceFacts})
  const {user,languageNote}=built
  const acousticSamples=params.request?.voice?.speechSamples
  const speechAvailability=acousticSamples
    ? '\n[CALL ACOUSTIC INPUT] Actual audio is available for ' + [acousticSamples.current?'current':'',acousticSamples.previous?'previous':''].filter(Boolean).join(' and ') + '. When pronunciation is requested, call inspect_speech_audio BEFORE claiming to have heard it. The instrument observes; only you teach. Ordinary conversation needs no audio analysis.'
-   : params.request?.voice?.asrModel==='gemini-native-delegation' ? '\n[CALL ACOUSTIC INPUT] The learner is speaking in a native audio call. The acoustic interface delegates the understood words/intention and speaks the Tutor response. The Tutor receives delegated text, not raw acoustic samples. Do not claim to assess pronunciation without evidence or describe the call as text-only. The delivery medium is live spoken conversation: use a complete, naturally speakable response and one useful conversational or pedagogical move by default. Give a detailed answer when the learner requests detail; never convert a simple spoken question into a written report merely because the interface also preserves the chat. Preserve the learner’s actual intent and the full Tutor authority.' : params.request?.voice ? '\n[CALL ACOUSTIC INPUT] Only ASR text is available; never present it as acoustic evidence.' : ''
+   : params.request?.voice?.asrModel==='gemini-native-delegation' ? ('\\n[CALL ACOUSTIC INPUT] Sarah is a LINGORA Tutor with a native Gemini listening and speaking interface plus a neuronal avatar; the Tutor receives the delegated student words and separately typed acoustic observations, not raw audio. Do not claim the whole call uses ASR. Keep the authority to teach and respond conversationally; explain uncertainty when needed.' + formatNativeAcousticEvidence(params.request.voice.nativeAcoustic)) : params.request?.voice ? '\n[CALL ACOUSTIC INPUT] Only ASR text is available; never present it as acoustic evidence.' : ''
  const signals:ArtifactSignal[]=[]
  const deliveries:TextDelivery[]=[]
  const pack=resolveTurnContextPack(n.message,n.state,n.plan,voiceFacts)

@@ -43,7 +43,7 @@ export interface ContextPack {
 export type LevelConfirmed = boolean;
 
 /** What the speech recognizer could and could not hear in a spoken turn. */
-export interface VoiceInputFacts { uncertain: string[]; interruptedTutor?: { heard: string } | null }
+export interface VoiceInputFacts { transport?: 'gemini-native'; uncertain: string[]; interruptedTutor?: { heard: string } | null }
 
 const CEFR: CEFRLevel[] = ['A0', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2'];
 
@@ -115,7 +115,7 @@ export function formatLanguageTurnNote(pack: ContextPack, opts: { opening?: bool
 export function formatVoiceInputNote(pack: ContextPack): string {
   const v = pack.voiceInput
   if (!v) return ''
-  const parts = [' [SPOKEN TURN] The student spoke; the message above is an automatic transcription.']
+  const parts = [v.transport==='gemini-native' ? ' [SPOKEN TURN] The student spoke through Gemini native audio. The words are delegated to the Tutor; the separate native acoustic sensor observation, if available, is the only basis for an acoustic claim.' : ' [SPOKEN TURN] The student spoke; the message above is an automatic transcription.']
   if (v.uncertain.length) parts.push(` The recognizer was not sure about: ${v.uncertain.map(u => `«${u}»`).join(', ')}. Do not treat these as the student's mistakes; if they matter for your answer, ask briefly, in explanatoryLanguage, only about them.`)
   if (v.interruptedTutor) parts.push(` The student interrupted your previous spoken answer; they had heard up to: «${v.interruptedTutor.heard.slice(-240)}». Continue from what they say now.`)
   return parts.join('')

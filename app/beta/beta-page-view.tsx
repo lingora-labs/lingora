@@ -32,14 +32,14 @@ export default function BetaPageView() {
     pendingAudioBlob, pendingAudioUrl, pendingFiles, setPendingFiles, setPendingAudioUrl, setPendingAudioBlob,
     fileInputRef, session, msgsEndRef, taRef, mm, copy, sendComposer, startChat, selectMode, toggleRec, handleFile,
   } = useBetaPage()
-  type NativeView={phase:'idle'|'connecting'|'listening'|'thinking'|'speaking'|'ended';message:string;muted:boolean;level:number;gpuVideo?:boolean;gpuLabel?:string}
+  type NativeView={phase:'idle'|'connecting'|'listening'|'thinking'|'speaking'|'ended';message:string;muted:boolean;level:number;gpuVideo?:boolean;gpuLabel?:string;report?:string}
   const [native,setNative]=React.useState<NativeView>({phase:'idle',message:'',muted:false,level:0})
   const nativeCanvas=React.useRef<HTMLCanvasElement>(null)
   const nativeController=React.useRef<ReturnType<typeof createGeminiSarahSession>|null>(null)
   const nativeDelegate=React.useRef(sendNativeTurn)
   nativeDelegate.current=sendNativeTurn
   React.useEffect(()=>{
-    nativeController.current=createGeminiSarahSession((patch:Partial<NativeView>)=>setNative(prev=>({...prev,...patch})),(intent:string,signal:AbortSignal)=>nativeDelegate.current(intent,signal),()=>nativeCanvas.current)
+    nativeController.current=createGeminiSarahSession((patch:Partial<NativeView>)=>setNative(prev=>({...prev,...patch})),(intent:string,signal:AbortSignal,acoustic?:unknown)=>nativeDelegate.current(intent,signal,acoustic),()=>nativeCanvas.current)
     return()=>{nativeController.current?.stop();nativeController.current=null}
   },[])
   const startNative=()=>{
@@ -48,9 +48,9 @@ export default function BetaPageView() {
     try{access=sessionStorage.getItem('lingora.sarah.native.access')||''}catch{}
     void setVoiceMode(false)
     player?.stop()
-    void nativeController.current?.start(access)
+    setNative(prev=>({...prev,report:undefined}));void nativeController.current?.start(access)
   }
-  const hangNative=()=>{nativeController.current?.stop();setNative({phase:'idle',message:'',muted:false,level:0})}
+  const hangNative=()=>{nativeController.current?.stop();setNative(prev=>({...prev,phase:'idle',message:'',muted:false,level:0,gpuVideo:false}))}
   const uiLang = (session.explanatoryLanguage && ['student_request', 'student_turn', 'tutor_detected'].includes(session.explanatoryLanguageSource ?? ''))
     ? session.explanatoryLanguage : lang
   const localePack = useSeedLocaleDictionary(uiLang)
@@ -257,7 +257,7 @@ export default function BetaPageView() {
           </div>
           <div style={{ textAlign:'center', fontSize:11, color:'var(--dim)' }}>{copy.hint}</div>
           <CallScreen phase={call.phase} listen={call.listen} partial={call.partial} level={call.level} speakerLevel={call.speakerLevel} realSpeaking={call.speaking} muted={call.muted} avatar={call.avatar} videoWanted={call.videoWanted} remoteReady={call.remoteReady} voiceRegion={call.voiceRegion} engineActive={call.engineActive} loading={loading} state={playerState} mentorName={mm.name} error={call.error} onHangUp={call.hangUp} onMute={call.toggleMute} report={call.report} onDismissReport={call.dismissReport} t={t} />
-          {native.phase!=='idle'&&<CallScreen phase={native.phase==='ended'?'error':native.phase==='connecting'?'connecting':'live'} listen={native.phase==='listening'?'listening':'hearing'} partial="" level={native.level>0?20*Math.log10(native.level):-100} realSpeaking={native.phase==='speaking'} muted={native.muted} loading={native.phase==='thinking'} state={null} mentorName="Sarah" engineActive="gemini" gpuCanvasRef={nativeCanvas} gpuVideo={native.gpuVideo} gpuLabel={native.gpuLabel} error={native.message} onHangUp={hangNative} onMute={()=>nativeController.current?.toggleMute()} t={t}/>}
+          {(native.phase!=='idle'||native.report)&&<CallScreen phase={native.phase==='idle'?'idle':native.phase==='ended'?'error':native.phase==='connecting'?'connecting':'live'} listen={native.phase==='listening'?'listening':'hearing'} partial="" level={native.level>0?20*Math.log10(native.level):-100} realSpeaking={native.phase==='speaking'} muted={native.muted} loading={native.phase==='thinking'} state={null} mentorName="Sarah" engineActive="gemini" gpuCanvasRef={nativeCanvas} gpuVideo={native.gpuVideo} gpuLabel={native.gpuLabel} error={native.message} onHangUp={hangNative} onMute={()=>nativeController.current?.toggleMute()} report={native.report} onDismissReport={()=>setNative(prev=>({...prev,report:undefined}))} t={t}/>}
           <VoiceBar voiceMode={voiceMode} micStatus={voiceStatus} micError={voiceError} level={voiceLevel} loading={loading} player={player} state={playerState} mentorName={mm.name} />
           <div style={{ borderTop:'1px solid var(--border)', padding:'9px 12px 13px', display:'flex', alignItems:'flex-end', gap:8 }}>
             <div style={{display:'flex',flexDirection:'column',gap:5,maxWidth:250}}>

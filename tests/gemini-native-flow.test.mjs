@@ -54,3 +54,11 @@ console.log('PASS native AV independent clocks: GPU unavailable, continuous PCM,
  assert.ok(Math.abs(out.next-originalTail)<.0001,'continuous playback timeline')
  out.interrupt();assert.equal(out.audioQueue.length,0);assert.equal(out.sources.size,0)
  console.log('PASS Sarah 35-second burst: all PCM scheduled without 20-second abort; bounded WebAudio horizon; interruption clears queue')
+
+assert.ok(c.includes('delegate(q,ctrl.signal,acoustic)'))
+assert.ok(source('app/beta/use-beta-page.ts').includes('nativeAcoustic:acoustic'))
+assert.ok(source('server/api/chat-entry.ts').includes('nativeAcoustic:nativeEvidence'))
+assert.ok(source('server/mentors/mentor-engine.ts').includes('formatNativeAcousticEvidence(params.request.voice.nativeAcoustic)'))
+assert.ok(source('lib/context-pack.ts').includes("v.transport==='gemini-native'"))
+assert.ok(source('app/beta/beta-page-view.tsx').includes('report={native.report}'))
+console.log('PASS native acoustic evidence route and end-of-call report wiring')
