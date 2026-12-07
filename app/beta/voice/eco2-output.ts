@@ -28,7 +28,9 @@ export class Eco2Output implements VisualSpeechOutput{
   private failed=false
   private visibility=()=>{if(document.visibilityState==='visible'&&!this.paused&&!this.closed)void this.ctx.resume()}
   readonly ready:Promise<void>
+  readonly eco2VoiceToken:string
   constructor(private canvas:HTMLCanvasElement,url:string,token:string,private onFailure:(s:string)=>void){
+    this.eco2VoiceToken=token
     this.ctx=gestureContext??new AudioContext();gestureContext=null
     document.addEventListener('visibilitychange',this.visibility)
     this.ready=new Promise((ok,no)=>{this.readyResolve=ok;this.readyReject=no})

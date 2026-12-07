@@ -40,3 +40,20 @@ assert.equal(E.solCost({prompt:1000,cached:100,completion:10,calls:1}).costUSD,n
 assert.equal(E.ecoSession('s123'),E.ecoSession('s123'))
 assert.notEqual(E.ecoSession('s123'),E.ecoSession('s456'))
 console.log('ECO-01: variant isolation, stable prefix, provider body and cost accounting passed')
+
+// ECO2 Luciernaga: exact identity, signed session authorization, PCM WAV and no alternate voice.
+const V=load('server/tools/eco2-luciernaga.ts')
+const {createHmac}=await import('node:crypto')
+const key='eco2-test-only',now=1000
+const sign=claims=>{const p=Buffer.from(JSON.stringify(claims)).toString('base64url');return p+'.'+createHmac('sha256',key).update(p).digest('base64url')}
+const vtoken=sign({aud:'lingora-eco2',sid:'1234567890123456',exp:1120})
+assert.equal(V.ECO2_VOICE,'luciernaga')
+assert.equal(V.validEco2VoiceToken(vtoken,key,now),true)
+assert.equal(V.validEco2VoiceToken(vtoken,key,1600),false)
+assert.equal(V.validEco2VoiceToken(vtoken,'wrong',now),false)
+assert.equal(V.validEco2VoiceToken(sign({aud:'wrong',sid:'1234567890123456',exp:1120}),key,now),false)
+assert.equal(V.normalizedSpeech('¡Hola, Sarah!'),'hola sarah')
+const wav=V.pcmWav(Buffer.alloc(480))
+assert.equal(wav.toString('ascii',0,4),'RIFF')
+assert.equal(wav.readUInt32LE(24),24000)
+assert.equal(wav.readUInt32LE(40),480)

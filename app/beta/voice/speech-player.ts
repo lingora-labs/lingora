@@ -9,6 +9,7 @@ export interface PlayerState {
 }
 /** Evaluation output must play the same synthesized blob; never substitute an independently generated voice. */
 export interface VisualSpeechOutput {
+  readonly eco2VoiceToken?: string
   play(blob: Blob, rate: number, onEnd: () => void): Promise<void>
   stop(): void
   pause(): void
@@ -102,12 +103,12 @@ export class SpeechPlayer {
 
   private set(p: Partial<PlayerState>) { this.state = { ...this.state, ...p, rate: this.rate }; this.opts.onState(this.state) }
   private prefetch() {
-    for (let k = this.idx; k < Math.min(this.items.length, this.idx + 3); k++) {
+    for (let k = this.idx; k < Math.min(this.items.length, this.idx + (this.visual?.eco2VoiceToken ? 1 : 3)); k++) {
       const it = this.items[k]
       if (it.blob) continue
       it.ctrl = new AbortController()
       it.blob = (this.opts.fetchImpl ?? fetch)('/api/speech', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: it.ctrl.signal,
-        body: JSON.stringify({ text: it.text, mentor: this.opts.mentor(), sessionId: this.opts.session?.() }) })
+        body: JSON.stringify({ text: it.text, mentor: this.opts.mentor(), sessionId: this.opts.session?.(), ...(this.visual?.eco2VoiceToken ? {eco2VoiceToken:this.visual.eco2VoiceToken} : {}) }) })
         .then(async r => {
           if (!r.ok) return null
           const model = r.headers.get('X-Lingora-Speech-Model'); if (model) this.set({ speechModel: model })
