@@ -96,9 +96,9 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
                 remoteReady?t('Preparando la imagen del Tutor…'):t('Esperando la pista de audio del Tutor…')}
             </div>
           </>:<>
-            <CallAvatar mentorName={mentorName} speakerLevel={speakerLevel} speaking={engineActive==='gemini'?false:speaking}/>
+            <CallAvatar mentorName={mentorName} speakerLevel={speakerLevel} speaking={speaking}/>
             <div style={{fontSize:16,fontWeight:700}}>{mentorName}</div>
-            <div style={{fontSize:12,color:'#bdd1dc'}}>{engineActive==='gemini'?t('Voz nativa · vídeo pendiente de integración'):t('Llamada de voz · sin transmisión de vídeo')}</div>
+            <div style={{fontSize:12,color:'#bdd1dc'}}>{t('Llamada de voz · sin transmisión de vídeo')}</div>
           </>}
         </div>}
         {showVideo&&<div style={{position:'absolute',left:12,bottom:12,right:12,display:'flex',
