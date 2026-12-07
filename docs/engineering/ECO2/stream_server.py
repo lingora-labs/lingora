@@ -35,13 +35,14 @@ class Engine:
         require_lease(args.lease)
         import flash_head.inference as inference
         from persistent import PersistentSession
-        inference.infer_params['frame_num']=17
+        # Keep the pinned upstream temporal geometry; the 17-frame override
+        # was never validated for sustained portrait fidelity.
         self.base=inference.get_pipeline(1,args.checkpoints,'lite',args.wav2vec)
         self.image=args.image;self.session_cls=PersistentSession
         warm=self.create('warmup')
         warm.push_complete_chunk(np.zeros(warm.samples_per_chunk,dtype='float32'),time.perf_counter(),time.perf_counter())
         self.samples=warm.samples_per_chunk
-        print(json.dumps({'event':'eco2_model_ready','samples':self.samples,'fps':25,'frame_num':17}),flush=True)
+        print(json.dumps({'event':'eco2_model_ready','samples':self.samples,'fps':25,'frame_num':warm.params['frame_num'],'motion_frames_num':warm.params['motion_frames_num']}),flush=True)
     def create(self,name): return self.session_cls(self.base,self.image,name,121)
     def generate(self,session,pcm,reset=False):
         if reset: session.interrupt()

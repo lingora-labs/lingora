@@ -4,6 +4,14 @@ process.env.OPENAI_API_KEY ||= 'test-only'
 const E=load('server/mentors/eco-cache.ts'),T=load('server/mentors/responses-transport.ts'),M=load('server/mentors/mentor-engine.ts')
 const env={VERCEL_ENV:'preview',VERCEL_GIT_COMMIT_REF:E.ECO_BRANCH}
 assert.equal(E.ecoVariant(env),'C')
+const eco2={...env,VERCEL_GIT_COMMIT_REF:E.ECO2_BRANCH}
+assert.equal(E.ecoPreview(eco2),true)
+assert.equal(E.ecoVariant(eco2),'C')
+assert.equal(E.ecoVariant({...eco2,LINGORA_ECO_VARIANT:'A'}),'A')
+assert.equal(E.ecoVariant({...eco2,LINGORA_ECO_VARIANT:'B'}),'B')
+assert.equal(E.ecoPreview({...eco2,VERCEL_ENV:'production'}),false)
+assert.equal(E.ecoVariant({...eco2,VERCEL_ENV:'production'}),'A')
+assert.equal(E.ecoPreview({...eco2,VERCEL_GIT_COMMIT_REF:'main'}),false)
 assert.equal(E.ecoVariant({...env,LINGORA_ECO_VARIANT:'A'}),'A')
 assert.equal(E.ecoVariant({...env,LINGORA_ECO_VARIANT:'B'}),'B')
 assert.equal(E.ecoVariant({...env,VERCEL_ENV:'production'}),'A')
