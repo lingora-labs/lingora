@@ -110,7 +110,7 @@ async function start(access){
     if(!provisioning.ok||typeof issued.token!=='string'||!issued.token.startsWith('auth_tokens/')){if(provisioning.status===401&&issued.error==='lingora_access_denied')notify({accessRejected:true});log('token_failure',{status:provisioning.status,providerStatus:issued.providerStatus??null,error:issued.error??'invalid_token'});finish(r,'Sarah no pudo conectar ('+(issued.error||provisioning.status)+(issued.providerStatus?' · Google '+issued.providerStatus:'')+').');return}
     log('token_issued',{model:MODEL});
     const canvas=getCanvas();if(!canvas||!issued.gpu)throw Error('gpu_canvas_unavailable');
-    r.gpu=new GeminiGpuOutput(r.ctx,canvas,issued.gpu,patch=>{if(current===r)notify(patch)},reason=>{if(current===r){r.metrics.videoFailures=(r.metrics.videoFailures||0)+1;log('video_lane_failure');notify({message:reason})}});
+    r.gpu=new GeminiGpuOutput(r.ctx,canvas,issued.gpu,patch=>{if(current===r){if(patch.phase==='speaking'&&r.turnTiming&&!r.turnTiming.playbackStarted){r.turnTiming.playbackStarted=true;if(r.turnTiming.activityEnd!==null)metricMax(r,'maxEndToPlaybackMs',performance.now()-r.turnTiming.activityEnd+(patch.playbackLeadMs||0))}notify(patch)}},reason=>{if(current===r){r.metrics.videoFailures=(r.metrics.videoFailures||0)+1;log('video_lane_failure');notify({message:reason})}});
     r.gpu.ready.then(()=>{if(current===r)log('gpu_first_frame',{width:canvas.width,height:canvas.height})}).catch(()=>{});
     r.connectTimer=setTimeout(()=>finish(r,'Gemini no confirmó la sesión.'),18000);r.ws=new WebSocket(ENDPOINT+'?access_token='+encodeURIComponent(issued.token));r.ws.binaryType='arraybuffer';let order=Promise.resolve();
     r.ws.onopen=()=>{

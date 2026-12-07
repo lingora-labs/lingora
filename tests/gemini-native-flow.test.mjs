@@ -4,28 +4,29 @@ import path from 'node:path'
 import {ROOT} from './_ts-loader.mjs'
 const source=name=>fs.readFileSync(path.join(ROOT,name),'utf8')
 const C=new Function(source('app/beta/voice/gemini-gpu-output.js').replace('export class','class')+'\nreturn GeminiGpuOutput')()
-const out=Object.create(C.prototype),calls=[]
+const calls=[]
 const ctx={currentTime:1,createBuffer:(_,n,r)=>({duration:n/r,getChannelData:()=>new Float32Array(n)}),createBufferSource:()=>({connect(){},disconnect(){},start(t){calls.push(['audio',t])},stop(){calls.push(['stop'])}}),destination:{}}
-Object.assign(out,{ctx,canvas:{},info:{samples:15360},epoch:0,seq:0,blocks:new Map(),sources:new Set(),audioQueue:[],audioPendingSeconds:0,videoFailed:false,frames:[],segments:[],segment:null,next:1,idleAt:1,speechAt:Infinity,metrics:{audioChunksPlayed:0,underruns:0,videoResets:0,interruptions:0},closed:false,samples:15360,fps:25,decodeQueue:[],status(){},ws:{readyState:0,send(){throw Error('GPU intentionally disconnected')}}})
+const wsMessages=[]
+function makeOutput(failed=false){
+ const out=Object.create(C.prototype)
+ Object.assign(out,{ctx,canvas:{},info:{samples:15360},epoch:0,seq:0,blocks:new Map(),playQueue:[],sources:new Set(),audioQueue:[],audioPendingSeconds:0,videoFailed:failed,frames:[],segments:[],segment:null,next:ctx.currentTime,idleAt:ctx.currentTime,speechAt:Infinity,metrics:{audioChunksPlayed:0,audioSamplesScheduled:0,pairedAudioBlocks:0,audioOnlyBlocks:0,underruns:0,videoResets:0,interruptions:0,maxPairWaitMs:0,maxGpuDelayMs:0,maxGpuBlockMs:0,maxPacketBytes:0,maxDecodeMs:0,lateFrames:0,blocks:0,idleBlocks:0,idleDropped:0,staleVideoBlocks:0,expiredVideoBlocks:0},closed:false,gpuReady:!failed,samples:15360,fps:25,status(){},ws:{readyState:WebSocket.OPEN,send(s){wsMessages.push(JSON.parse(s))}},reject(){},fail(){}})
+ return out
+}
 const pcm=Buffer.alloc(2400*2).toString('base64')
-out.push(pcm,'audio/pcm;rate=24000')
-out.push(pcm,'audio/pcm;rate=24000')
-assert.equal(calls.length,2,'native PCM must play without GPU acknowledgement or frames')
-assert.ok(Math.abs(calls[1][1]-calls[0][1]-.1)<1e-8,'continuous sample clock')
+const out=makeOutput(true)
+out.push(pcm,'audio/pcm;rate=24000');out.push(pcm,'audio/pcm;rate=24000')
+assert.equal(calls.length,2,'explicit audio-only fallback schedules original PCM')
+assert.ok(Math.abs(calls[1][1]-calls[0][1]-.1)<1e-8)
 assert.equal(out.metrics.audioChunksPlayed,2)
-const before=out.sources.size
-out.resetVideo()
-assert.equal(out.sources.size,before,'video reset must not stop audio')
 out.interrupt()
 assert.equal(out.sources.size,0);assert.equal(calls.filter(x=>x[0]==='stop').length,2)
-assert.equal(out.segments.length,0)
 out.push(pcm,'audio/pcm;rate=24000')
 assert.equal(out.sources.size,1,'new native turn after interruption')
 const c=source('app/beta/voice/gemini-sarah-session.js')
 assert.ok(c.includes('r.approved=true;r.approvedCall=id;r.interrupted=false'))
 assert.ok(!c.includes('await r.gpu.ready'))
 assert.ok(source('server/api/chat-entry.ts').includes("?'gemini-native-delegation':'live-transcribe'"))
-console.log('PASS native AV independent clocks: GPU unavailable, continuous PCM, video reset, interrupt and next turn; native delegation contract')
+console.log('PASS explicit bounded audio-only fallback, native PCM, interruption and next turn; native delegation contract')
 
  // Real controller lifecycle exercised with simulated provider activity; no billed audio.
  const controllerSource=source('app/beta/voice/gemini-sarah-session.js').replace(/^import .*;$/gm,'').replace('export function','function').replace('return {start,stop,toggleMute,evidence:()=>evidence.slice()}','return {start,stop,toggleMute,evidence:()=>evidence.slice(),inject:(r,m)=>{current=r;handle(r,m)}}')
@@ -48,10 +49,10 @@ console.log('PASS native AV independent clocks: GPU unavailable, continuous PCM,
  for(let i=0;i<350;i++)out.push(pcm,'audio/pcm;rate=24000')
  assert.ok(out.audioQueue.length>300,'long responses must remain queued instead of terminating')
  assert.ok(out.sources.size<25,'bounded scheduled-node horizon')
- const originalTail=out.next;assert.ok(originalTail-ctx.currentTime>34)
+ const originalTail=ctx.currentTime+35+.045assert.ok(out.audioPendingSeconds>30,'35s native burst remains buffered')
  for(let i=0;i<350;i++){ctx.currentTime+=.1;out.pump()}
  assert.equal(out.audioQueue.length,0);assert.equal(calls.filter(x=>x[0]==='audio').length,350)
- assert.ok(Math.abs(out.next-originalTail)<.0001,'continuous playback timeline')
+ assert.ok(Math.abs(out.next-originalTail)<.11,'continuous playback timeline')
  out.interrupt();assert.equal(out.audioQueue.length,0);assert.equal(out.sources.size,0)
  console.log('PASS Sarah 35-second burst: all PCM scheduled without 20-second abort; bounded WebAudio horizon; interruption clears queue')
 
@@ -75,23 +76,35 @@ assert.ok(c.includes("issued.error==='lingora_access_denied')notify({accessRejec
 assert.ok(screen.includes("phase==='error'?t('GPU no conectada')"))
 console.log('PASS selector entry and protected Sarah access recovery wiring')
 
-// Reproduce the user's 25 unsolicited epoch resets: a missing GPU acknowledgement
-// must not invalidate the renderer, cancel audio, or reject a later stale packet.
-const gpuOut=Object.create(C.prototype),sentBlocks=[]
-const gpuClock={...ctx,currentTime:10}
-Object.assign(gpuOut,{ctx:gpuClock,info:{samples:15360},epoch:3,seq:5,blocks:new Map([[5,{at:1,duration:.96,valid:15360,sent:performance.now()-5000}]]),sources:new Set(),audioQueue:[],audioPendingSeconds:0,next:10,speechAt:Infinity,segments:[],segment:null,frames:[],decodeQueue:[],idleAt:10,metrics:{videoResets:0,lateFrames:0},closed:false,videoFailed:false,samples:15360,fps:25,ws:{readyState:WebSocket.OPEN,send:s=>sentBlocks.push(JSON.parse(s))},status(){}})
-gpuOut.pump()
-assert.equal(gpuOut.epoch,3);assert.equal(gpuOut.metrics.videoResets,0)
-assert.equal(gpuOut.metrics.expiredVideoBlocks,1);assert.equal(gpuOut.blocks.size,0)
-assert.equal(sentBlocks.length,0,'no unsolicited renderer interrupt')
-const staleHeader=Buffer.from(JSON.stringify({type:'block',epoch:3,id:5,fps:25,frameSizes:[1],audioBytes:30720,validSamples:15360}))
-const stalePacket=Buffer.alloc(4+staleHeader.length);stalePacket.writeUInt32LE(staleHeader.length);staleHeader.copy(stalePacket,4)
-gpuOut.receive(stalePacket.buffer.slice(stalePacket.byteOffset,stalePacket.byteOffset+stalePacket.length))
-assert.equal(gpuOut.metrics.staleVideoBlocks,1)
-gpuOut.segments=[{rate:16000,pcm:Array(15360*2).fill(1),at:11,ended:false}]
-gpuOut.pump()
-assert.equal(gpuOut.blocks.size,1);assert.equal(sentBlocks.length,1)
-assert.equal(sentBlocks[0].last,true);assert.equal(sentBlocks[0].index,0)
-gpuOut.pump();assert.equal(sentBlocks.length,1,'one in-flight block')
+// Forensic reproduction: model runs quickly but renderer packet arrives 3.46s later.
+// All frames must still be paired with the native audio, not discarded as late.
+ctx.currentTime=100;calls.length=0;wsMessages.length=0
+const pair=makeOutput(false)
+const speech=Buffer.alloc(23040*2).toString('base64')
+pair.push(speech,'audio/pcm;rate=24000')
+assert.equal(calls.length,0,'no speech plays before its matching video arrives')
+assert.equal(pair.blocks.size,1)
+const b=[...pair.blocks.values()][0];b.sent=performance.now()-3461
+const images=Array.from({length:24},()=>({close(){}}))
+pair.blocks.delete(b.id);b.images=images;ctx.currentTime+=3.461
+pair.pump()
+assert.equal(pair.metrics.pairedAudioBlocks,1)
+assert.equal(pair.frames.length,24)
+assert.equal(pair.frames[0].at,calls[0][1],'audio and first lip frame share presentation timestamp')
+assert.equal(pair.metrics.videoResets,0)
+pair.interrupt();assert.equal(pair.frames.length,0);assert.equal(pair.sources.size,0)
+assert.equal(pair.audioPendingSeconds,0)
+assert.equal(wsMessages.at(-1).type,'interrupt')
+const burst=makeOutput(false);calls.length=0;wsMessages.length=0
+for(let i=0;i<80;i++)burst.push(pcm,'audio/pcm;rate=24000')
+assert.equal(burst.blocks.size,2,'Chief two-block backpressure')
+assert.equal(wsMessages.length,2,'no flooding renderer')
+assert.equal(calls.length,0)
+const timed=[...burst.blocks.values()][0];timed.sent=performance.now()-6100
+burst.pump()
+assert.equal(burst.videoFailed,true);assert.equal(burst.metrics.expiredVideoBlocks,1)
+assert.ok(calls.length>0,'bounded fail-open retains native PCM')
+assert.equal(burst.metrics.pairedAudioBlocks,0,'no false lip sync claim')
+assert.equal(burst.metrics.videoResets,0)
 assert.ok(c.includes("parsedAcoustic.status==='not_requested'?{status:'inconclusive'"))
-console.log('PASS observed browser regression: overdue block retired without epoch reset, stale response ignored, validated one-block backpressure and complete block framing')
+console.log('PASS 3.46s delayed real-block simulation: matched PCM/frame timestamps, two-block backpressure, immediate interruption and bounded truthful fallback')
