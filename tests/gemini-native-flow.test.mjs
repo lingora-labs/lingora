@@ -29,7 +29,7 @@ assert.ok(source('server/api/chat-entry.ts').includes("?'gemini-native-delegatio
 console.log('PASS explicit bounded audio-only fallback, native PCM, interruption and next turn; native delegation contract')
 
  // Real controller lifecycle exercised with simulated provider activity; no billed audio.
- const controllerSource=source('app/beta/voice/gemini-sarah-session.js').replace(/^import .*;$/gm,'').replace('export function','function').replace('return {start,stop,toggleMute,evidence:()=>evidence.slice()}','return {start,stop,toggleMute,evidence:()=>evidence.slice(),inject:(r,m)=>{current=r;handleMessage(r,m)},recover:(r,ws,code)=>{current=r;return recoverGemini(r,ws,code)}}')
+ const controllerSource=source('app/beta/voice/gemini-sarah-session.js').replace(/^import .*;$/gm,'').replace('export function','function').replace('return {start,stop,toggleMute,evidence:()=>evidence.slice()}','return {start,stop,toggleMute,evidence:()=>evidence.slice(),inject:(r,m)=>{current=r;handleMessage(r,m)},recover:(r,ws,code)=>{current=r;return recoverGemini(r,ws,code)},expire:(r,turn)=>{current=r;clearDelegationWatch(r);expireDelegation(r,turn)}}')
  const makeController=new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]))
  const ui=[],controller=makeController(p=>ui.push(p),async()=>'',()=>null)
  let cuts=0
@@ -251,3 +251,225 @@ assert.equal(wire.at(-1).toolResponse.functionResponses[0].response.result,'Cont
 assert.ok(hook.includes("throw new Error('NATIVE_ACOUSTIC_RECEIPT_MISMATCH')"))
 assert.ok(hook.includes('if (!opts?.requireSol) {'))
 console.log('PASS native receipt failure: no unverified Tutor text, no automatic paid retry, next student turn succeeds without GPU restart')
+
+// P0-A: explicit orphan outcome, late/invalid/duplicate tool settlement, next utterance recovers.
+const lifecycleWire=[],lifecycleUi=[];let lifecycleDispatch=0
+const lifecycle=makeController(p=>lifecycleUi.push(p),async()=>{lifecycleDispatch++;return 'Seguimos.'},()=>null)
+const life={metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0}},ws:{readyState:WebSocket.OPEN,send(s){lifecycleWire.push(JSON.parse(s))}}}
+const lifeTool=(id,intent='Hola',name='consultar_sol')=>({toolCall:{functionCalls:[{id,name,args:{intent,acoustic:{status:'not_requested',source:'current'}}}]}})
+lifecycle.inject(life,{voiceActivity:{type:'ACTIVITY_START'}})
+lifecycle.inject(life,{voiceActivity:{type:'ACTIVITY_END'}})
+assert.ok(life.delegationWatch!==undefined)
+lifecycle.expire(life,life.activityTurn)
+assert.equal(life.turns[0].outcome,'no_delegation');assert.equal(life.metrics.noDelegationTurns,1)
+assert.equal(life.approved,false);assert.equal(lifecycleDispatch,0)
+assert.match(lifecycleUi.at(-1).message,/llamada sigue activa/)
+lifecycle.inject(life,lifeTool('late'))
+lifecycle.inject(life,lifeTool('late'))
+assert.equal(lifecycleWire.length,1);assert.equal(life.metrics.toolDuplicates,1)
+assert.equal(lifecycleWire[0].toolResponse.functionResponses[0].response.error,'turn_not_verified')
+lifecycle.inject(life,{voiceActivity:{type:'ACTIVITY_START'}})
+lifecycle.inject(life,{voiceActivity:{type:'ACTIVITY_END'}})
+lifecycle.inject(life,lifeTool('bad',''))
+assert.equal(lifecycleWire.at(-1).toolResponse.functionResponses[0].response.error,'invalid_tool_call')
+assert.equal(lifecycleDispatch,0)
+life.activityEndedAt=performance.now()-500
+lifecycle.inject(life,lifeTool('valid'))
+await new Promise(resolve=>setTimeout(resolve,0))
+assert.equal(lifecycleDispatch,1);assert.equal(life.metrics.solResults,1)
+assert.equal(life.metrics.providerToolCalls,3);assert.equal(life.metrics.toolAnswered,3)
+assert.equal(lifecycleWire.at(-1).toolResponse.functionResponses[0].response.result,'Seguimos.')
+const previousLife=life.activityTurn
+lifecycle.inject(life,{voiceActivity:{type:'ACTIVITY_START'}})
+lifecycle.expire(life,previousLife)
+assert.equal(life.activityTurn.outcome,undefined)
+console.log('PASS P0-A: orphan activity is explicit; correlated tool receipts are unique; no automatic paid retry')
+
+
+// A deterministic clock runs the actual production watchdog callback, not a direct call to expireDelegation.
+function fakeLifecycleClock(){
+ let now=10000,seq=0;const tasks=new Map()
+ return {performance:{now:()=>now},setTimeout(fn,delay){const id=++seq;tasks.set(id,{fn,at:now+delay});return id},clearTimeout(id){tasks.delete(id)},advance(ms){const end=now+ms;for(;;){const next=[...tasks.entries()].filter(([,v])=>v.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;tasks.delete(next[0]);now=next[1].at;next[1].fn()}now=end},pending:()=>tasks.size}
+}
+async function testLifecycleClock(make,deadline){
+ const clock=fakeLifecycleClock(),wire=[],ui=[];let delegates=0
+ const controller=make(clock,p=>ui.push(p),async()=>{delegates++;return 'Respuesta verificada.'})
+ const state={metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0}},ws:{readyState:WebSocket.OPEN,send(s){wire.push(JSON.parse(s))}}}
+ const ev=type=>controller.inject(state,{voiceActivity:{type}})
+ const tool=id=>controller.inject(state,{toolCall:{functionCalls:[{id,name:'consultar_sol',args:{intent:'Hola',acoustic:{status:'not_requested',source:'current'}}}]}})
+ const cancel=id=>controller.inject(state,{toolCallCancellation:{ids:[id]}})
+ const responses=id=>wire.flatMap(m=>m.toolResponse?.functionResponses??[]).filter(x=>x.id===id)
+ const flush=async()=>{for(let i=0;i<16;i++)await Promise.resolve()}
+ ev('ACTIVITY_START');ev('ACTIVITY_END')
+ assert.equal(clock.pending(),1)
+ clock.advance(deadline-1);assert.equal(state.activityTurn.outcome,undefined)
+ clock.advance(1);assert.equal(state.activityTurn.outcome,'no_delegation')
+ assert.equal(state.metrics.noDelegationTurns,1);assert.equal(delegates,0)
+ assert.match(ui.at(-1).message,/llamada sigue activa/)
+ tool('late');tool('late');assert.equal(responses('late').length,1)
+ assert.equal(responses('late')[0].response.error,'turn_not_verified')
+ // A new activity must cancel the old watchdog, not close the new turn.
+ ev('ACTIVITY_START');ev('ACTIVITY_END');const old=state.activityTurn
+ clock.advance(deadline-1);ev('ACTIVITY_START');clock.advance(1)
+ assert.equal(old.outcome,'superseded_before_tool');assert.equal(state.activityTurn.outcome,undefined)
+ // Local VAD interruption: no error injection; explicit provider acknowledgement is tracked.
+ ev('ACTIVITY_END');tool('local-first');ev('ACTIVITY_START');cancel('local-first')
+ await flush()
+ assert.equal(responses('local-first').length,0)
+ assert.equal(state.toolReceipts.get('local-first').state,'cancelled')
+ assert.equal(state.metrics.toolVadCancelled,1)
+ assert.equal(state.metrics.toolVadCancellationAcks,1)
+ assert.equal(delegates,0)
+ // Provider cancellation first: no response to an already cancelled tool.
+ ev('ACTIVITY_END');tool('provider-first');cancel('provider-first');ev('ACTIVITY_START')
+ await flush()
+ assert.equal(responses('provider-first').length,0)
+ assert.equal(state.toolReceipts.get('provider-first').state,'cancelled')
+ assert.equal(delegates,0)
+ // A legitimate new turn still works.
+ ev('ACTIVITY_END');tool('valid');clock.advance(350);await flush()
+ assert.equal(responses('valid').length,1)
+ assert.equal(responses('valid')[0].response.result,'Respuesta verificada.')
+ assert.equal(delegates,1);assert.equal(state.metrics.solResults,1)
+ assert.equal(state.metrics.providerToolCalls,state.metrics.toolAnswered+state.metrics.toolCancelled)
+ assert.equal(clock.pending(),0)
+}
+const deadline=Number(source('app/beta/voice/gemini-sarah-session.js').match(/const NO_DELEGATION_MS=(\d+)/)[1])
+const makeClockController=(clock,notify,delegate)=>new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','performance','setTimeout','clearTimeout',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]),clock.performance,clock.setTimeout,clock.clearTimeout)(notify,delegate,()=>null)
+await testLifecycleClock(makeClockController,deadline)
+console.log('PASS P0-A actual watchdog callback and both cancellation orders (simulated provider)')
+
+
+async function testInFlightCancellation(make){
+ for(const providerFirst of [false,true]){
+  const clock=fakeLifecycleClock(),wire=[],pending=[];let calls=0
+  const ctl=make(clock,()=>{},(q,signal)=>{calls++;return new Promise(resolve=>pending.push({signal,resolve}))})
+  const r={metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0}},ws:{readyState:WebSocket.OPEN,send(s){wire.push(JSON.parse(s))}}}
+  const ev=type=>ctl.inject(r,{voiceActivity:{type}})
+  const tool=id=>ctl.inject(r,{toolCall:{functionCalls:[{id,name:'consultar_sol',args:{intent:'Hola',acoustic:{status:'not_requested',source:'current'}}}]}})
+  const cancel=id=>ctl.inject(r,{toolCallCancellation:{ids:[id]}})
+  const responses=id=>wire.flatMap(m=>m.toolResponse?.functionResponses??[]).filter(x=>x.id===id)
+  const flush=async()=>{for(let i=0;i<24;i++)await Promise.resolve()}
+  ev('ACTIVITY_START');ev('ACTIVITY_END');tool('in-flight');clock.advance(350);await flush()
+  assert.equal(calls,1);assert.equal(pending.length,1);assert.equal(pending[0].signal.aborted,false)
+  if(providerFirst){cancel('in-flight');ev('ACTIVITY_START')}else{ev('ACTIVITY_START');cancel('in-flight')}
+  assert.equal(pending[0].signal.aborted,true)
+  assert.equal(r.approved,false)
+  assert.equal(responses('in-flight').length,0)
+  assert.equal(r.toolReceipts.get('in-flight').state,'cancelled')
+  assert.equal(r.metrics.toolVadCancelled||0,providerFirst?0:1)
+  assert.equal(r.metrics.toolVadCancellationAcks||0,providerFirst?0:1)
+  // The aborted delegate may finish late despite its AbortSignal. It must never approve audio or publish a second receipt.
+  ev('ACTIVITY_END');tool('next');clock.advance(350);await flush()
+  assert.equal(calls,1)
+  pending[0].resolve('STALE ANSWER');await flush()
+  assert.equal(calls,2);assert.equal(r.metrics.solResults,0);assert.equal(r.approved,false)
+  assert.equal(responses('in-flight').length,0)
+  pending[1].resolve('Respuesta nueva.');await flush()
+  assert.equal(r.metrics.solResults,1);assert.equal(r.approved,true)
+  assert.equal(responses('next').length,1)
+  assert.equal(responses('next')[0].response.result,'Respuesta nueva.')
+  assert.equal(wire.some(m=>JSON.stringify(m).includes('STALE ANSWER')),false)
+  assert.equal(clock.pending(),0)
+ }
+}
+
+await testInFlightCancellation(makeClockController)
+console.log('PASS P0-A in-flight cancellation in both orders; stale Sol result cannot authorize audio')
+
+
+async function testBlockedCleanup(make,deadline){
+ const clock=fakeLifecycleClock(),wire=[],ui=[],pending=[];let calls=0
+ const ctl=make(clock,p=>ui.push(p),(q,signal)=>{calls++;return new Promise(resolve=>pending.push({signal,resolve}))})
+ const state={metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0}},ws:{readyState:WebSocket.OPEN,send(s){wire.push(JSON.parse(s))}}}
+ const ev=type=>ctl.inject(state,{voiceActivity:{type}})
+ const tool=id=>ctl.inject(state,{toolCall:{functionCalls:[{id,name:'consultar_sol',args:{intent:'Hola',acoustic:{status:'not_requested',source:'current'}}}]}})
+ const responses=id=>wire.flatMap(m=>m.toolResponse?.functionResponses??[]).filter(x=>x.id===id)
+ const flush=async()=>{for(let i=0;i<32;i++)await Promise.resolve()}
+ ev('ACTIVITY_START');ev('ACTIVITY_END');tool('stuck');clock.advance(350);await flush()
+ assert.equal(calls,1);assert.equal(state.metrics.solCalls,1)
+ ev('ACTIVITY_START');assert.equal(pending[0].signal.aborted,true)
+ ev('ACTIVITY_END');tool('blocked');clock.advance(350);await flush()
+ assert.equal(calls,1);assert.equal(state.metrics.solCalls,1)
+ clock.advance(deadline-1);await flush();assert.equal(responses('blocked').length,0)
+ clock.advance(1);await flush()
+ assert.equal(state.activityTurn.outcome,'cleanup_blocked')
+ assert.equal(state.metrics.tutorCleanupTimeouts,1)
+ assert.equal(state.metrics.maxTutorCleanupWaitMs,deadline)
+ assert.equal(state.approved,false);assert.equal(calls,1);assert.equal(state.metrics.solCalls,1)
+ assert.equal(responses('blocked').length,1)
+ assert.equal(responses('blocked')[0].response.error,'tutor_cleanup_pending')
+ assert.match(ui.at(-1).message,/No se ha enviado otra consulta/)
+ assert.equal(clock.pending(),0)
+ // No automatic bypass or payment, even on a subsequent utterance while cleanup is still blocked.
+ ev('ACTIVITY_START');ev('ACTIVITY_END');tool('blocked-again');clock.advance(350);await flush();clock.advance(deadline);await flush()
+ assert.equal(calls,1);assert.equal(state.metrics.tutorCleanupTimeouts,2)
+ assert.equal(responses('blocked-again').length,1)
+ // Recovery after the real writer finally exits. The stale result never authorizes audio.
+ pending[0].resolve('STALE');await flush();assert.equal(state.approved,false)
+ ev('ACTIVITY_START');ev('ACTIVITY_END');tool('recovered');clock.advance(350);await flush()
+ assert.equal(calls,2);pending[1].resolve('Respuesta nueva.');await flush()
+ assert.equal(state.metrics.solResults,1);assert.equal(state.approved,true)
+ assert.equal(responses('recovered')[0].response.result,'Respuesta nueva.')
+ assert.equal(clock.pending(),0)
+}
+
+const cleanupDeadline=Number(source('app/beta/voice/gemini-sarah-session.js').match(/const TUTOR_CLEANUP_WAIT_MS=(\d+)/)[1])
+await testBlockedCleanup(makeClockController,cleanupDeadline)
+console.log('PASS P0-A blocked cleanup has a bounded visible outcome; no concurrent writer or paid retry')
+
+
+async function testCoalescedCancellationAndAudioAccounting(make){
+ const clock=fakeLifecycleClock(),wire=[],pending=[];let calls=0,played=0
+ const ctl=make(clock,()=>{},(q,signal)=>{calls++;return new Promise(resolve=>pending.push({signal,resolve}))})
+ const r={metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0},push(){played++},endTurn(){}},ws:{readyState:WebSocket.OPEN,send(s){wire.push(JSON.parse(s))}}}
+ const ev=type=>ctl.inject(r,{voiceActivity:{type}})
+ ev('ACTIVITY_START');ev('ACTIVITY_END')
+ ctl.inject(r,{toolCall:{functionCalls:[{id:'same-envelope',name:'consultar_sol',args:{intent:'Hola',acoustic:{status:'not_requested',source:'current'}}}]}})
+ clock.advance(350);for(let i=0;i<24;i++)await Promise.resolve()
+ assert.equal(calls,1)
+ ctl.inject(r,{voiceActivity:{type:'ACTIVITY_START'},toolCallCancellation:{ids:['same-envelope']}})
+ assert.equal(pending[0].signal.aborted,true)
+ assert.equal(r.toolReceipts.get('same-envelope').state,'cancelled')
+ assert.equal(wire.flatMap(m=>m.toolResponse?.functionResponses??[]).length,0)
+ assert.equal(r.activityOpen,true)
+ assert.equal(r.approved,false)
+ // All incoming PCM is counted, even during interruption or in an interrupted envelope.
+ const part={inlineData:{data:'AA==',mimeType:'audio/pcm;rate=24000'}}
+ ctl.inject(r,{serverContent:{modelTurn:{parts:[part,part]}}})
+ assert.equal(r.metrics.discardedAudio,2)
+ ctl.inject(r,{serverContent:{interrupted:true,modelTurn:{parts:[part]}}})
+ assert.equal(r.metrics.discardedAudio,3)
+ assert.equal(played,0)
+ pending[0].resolve('STALE');for(let i=0;i<24;i++)await Promise.resolve()
+ assert.equal(r.approved,false)
+ assert.equal(clock.pending(),0)
+}
+
+await testCoalescedCancellationAndAudioAccounting(makeClockController)
+console.log('PASS P0-A coalesced provider cancellation precedes local activity; every discarded audio chunk is counted')
+
+
+async function testVadWithoutAck(make){
+ const clock=fakeLifecycleClock(),wire=[],pending=[];let calls=0
+ const ctl=make(clock,()=>{},(q,signal)=>{calls++;return new Promise(resolve=>pending.push({signal,resolve}))})
+ const r={metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0}},ws:{readyState:WebSocket.OPEN,send(s){wire.push(JSON.parse(s))}}}
+ const ev=type=>ctl.inject(r,{voiceActivity:{type}})
+ const tool=id=>ctl.inject(r,{toolCall:{functionCalls:[{id,name:'consultar_sol',args:{intent:'Hola',acoustic:{status:'not_requested',source:'current'}}}]}})
+ const flush=async()=>{for(let i=0;i<32;i++)await Promise.resolve()}
+ ev('ACTIVITY_START');ev('ACTIVITY_END');tool('old');clock.advance(350);await flush()
+ assert.equal(calls,1);ev('ACTIVITY_START');assert.equal(pending[0].signal.aborted,true)
+ assert.equal(wire.length,0);assert.equal(r.metrics.toolVadCancelled,1);assert.equal(r.metrics.toolVadCancellationAcks||0,0)
+ pending[0].resolve('STALE');await flush()
+ ev('ACTIVITY_END');clock.advance(5000);await flush()
+ assert.equal(r.activityTurn.outcome,'no_delegation');assert.equal(r.metrics.noDelegationTurns,1)
+ assert.equal(wire.length,0);assert.equal(r.approved,false)
+ ev('ACTIVITY_START');ev('ACTIVITY_END');tool('new');clock.advance(350);await flush()
+ assert.equal(calls,2);pending[1].resolve('Respuesta nueva.');await flush()
+ assert.equal(r.approved,true);assert.equal(r.metrics.solResults,1);assert.equal(wire.length,1)
+ assert.equal(wire[0].toolResponse.functionResponses[0].id,'new')
+ assert.equal(clock.pending(),0)
+}
+
+await testVadWithoutAck(makeClockController)
+console.log('PASS P0-A VAD cancellation without provider acknowledgement: bounded orphan outcome and safe next turn')

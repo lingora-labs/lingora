@@ -2,7 +2,7 @@
 
 Ejecuta el controlador **real** de Sarah (`app/beta/voice/gemini-sarah-session.js`) y
 `lib/voice/call/gemini-protocol.ts` **tal como están en un commit** (por defecto el candidato
-P0-A `37c05ef2ded22d6df887e3c403371879e181e9cc`) contra **Gemini Live real**, con:
+P0-A `012cfd87ee157c3dc9f25a4fe2ade2ed3d47262d`) contra **Gemini Live real**, con:
 
 - token efímero `auth_tokens/…` emitido por la Preview del laboratorio
   (`/api/call/gemini-lab-token`, rama `ae/7-7-sol-6-1-evaluation-gemini-native-lab`, vía
@@ -20,16 +20,16 @@ El candidato no se despliega ni se activa en ningún entorno: el código se lee 
 ## Uso
 
 ```bash
-git fetch origin 37c05ef2ded22d6df887e3c403371879e181e9cc   # el candidato no está en ninguna rama
+git fetch origin 012cfd87ee157c3dc9f25a4fe2ade2ed3d47262d   # el candidato no está en ninguna rama
 npm install --ignore-scripts --no-package-lock               # solo hace falta `typescript`
 export LINGORA_P0A_ACCESS_FILE=/ruta/privada/credencial.txt  # PIN QA o enlace privado; NO versionar
-node tools/p0a/run.mjs --ref 37c05ef2ded22d6df887e3c403371879e181e9cc --out eco2_ops/verify/p0a/runN
+node tools/p0a/run.mjs --ref 012cfd87ee157c3dc9f25a4fe2ade2ed3d47262d --out eco2_ops/verify/p0a/runN
 # un subconjunto:  --scenarios delegacion,sol_tardio
 ```
 
 Variables: `LINGORA_P0A_ACCESS` o `LINGORA_P0A_ACCESS_FILE` (obligatoria; la credencial que acepta
 `pinOk`: `LINGORA_LIVE_TRIAL_PIN` de la Preview o el enlace privado del Director),
-`LINGORA_P0A_PREVIEW` (por defecto el alias de rama del laboratorio). Node ≥ 22 (WebSocket global).
+`LINGORA_P0A_PREVIEW` (por defecto la URL inmutable del baseline). Node ≥ 22 (WebSocket global).
 
 El endpoint limita a 1 token / 10 s por IP e instancia: el script espera 11 s entre sesiones.
 Duración ≈ 12 min para los 9 escenarios. Consumo: cuota gratuita del proyecto Gemini del laboratorio.
@@ -43,8 +43,8 @@ Duración ≈ 12 min para los 9 escenarios. Consumo: cuota gratuita del proyecto
 | `cancelacion_sol_en_curso` | Sol 7 s; interrupción 1,5 s tras despacho; la respuesta tardía no se entrega |
 | `cancelacion_antes_de_despacho` | interrupción 100 ms tras toolCall (guarda 350 ms) |
 | `sol_tardio` | Sol responde a los 15 s; sin audio no autorizado durante la espera |
-| `turno_huerfano` | ruido 600 ms sin intervención; turno cerrado y llamada viva |
-| `limpieza_bloqueada` | Sol cancelado tarda 9 s en cerrar: sin escritor concurrente, tope 5 s |
+| `turno_huerfano` | fragmento vocal y silencio; exige VAD START/END, ausencia de llamada y vencimiento real |
+| `limpieza_bloqueada` | Sol cancelado tarda 18 s en cerrar: sin escritor concurrente, tope 5 s |
 | `recuperacion_1011` | `onclose(1011)` **inyectado localmente** tras un turno; reconexión con token nuevo |
 | `recuperacion_cierre_en_turno` | cierre real (1000, cliente) con Sol en curso; turno `gemini_disconnected` |
 
@@ -64,3 +64,7 @@ audio que el controlador entregó al renderizador fuera de esa ventana (debe ser
 
 PASS de escenario = criterio propio + sin error del arnés + 0 audio no autorizado reproducido + sin
 error de protocolo + llamada viva al final.
+
+## Criterios estrictos AE
+
+PASS exige ruta objetivo ejercitada y criterios cumplidos; INCONCLUSO si no se provoca la ruta sin fallo de seguridad/transporte; FAIL si se ejerce y falla o existe fallo de seguridad/transporte. Código de salida no cero para cualquier resultado no PASS. Identificadores de herramienta correlacionados con delegado simulado. 1011 sigue siendo un cierre inyectado, no un error real del proveedor.
