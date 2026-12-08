@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import {ROOT} from './_ts-loader.mjs'
+import {ROOT,load} from './_ts-loader.mjs'
 const source=name=>fs.readFileSync(path.join(ROOT,name),'utf8')
 const C=new Function(source('app/beta/voice/gemini-gpu-output.js').replace('export class','class')+'\nreturn GeminiGpuOutput')()
 const calls=[]
@@ -30,7 +30,7 @@ console.log('PASS explicit bounded audio-only fallback, native PCM, interruption
 
  // Real controller lifecycle exercised with simulated provider activity; no billed audio.
  const controllerSource=source('app/beta/voice/gemini-sarah-session.js').replace(/^import .*;$/gm,'').replace('export function','function').replace('return {start,stop,toggleMute,evidence:()=>evidence.slice()}','return {start,stop,toggleMute,evidence:()=>evidence.slice(),inject:(r,m)=>{current=r;handleMessage(r,m)},recover:(r,ws,code)=>{current=r;return recoverGemini(r,ws,code)}}')
- const makeController=new Function('MODEL','setupForSession',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}))
+ const makeController=new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]))
  const ui=[],controller=makeController(p=>ui.push(p),async()=>'',()=>null)
  let cuts=0
  const state={metrics:{nativeInterruptions:0},approved:false,interrupted:false,calls:new Map(),gpu:{sources:new Set([1]),interrupt(){cuts++;this.sources.clear();return 1}}}
@@ -106,7 +106,7 @@ assert.equal(burst.videoFailed,true);assert.equal(burst.metrics.expiredVideoBloc
 assert.ok(calls.length>0,'bounded fail-open retains native PCM')
 assert.equal(burst.metrics.pairedAudioBlocks,0,'no false lip sync claim')
 assert.equal(burst.metrics.videoResets,0)
-assert.ok(c.includes("parsedAcoustic.status==='not_requested'?{status:'inconclusive'"))
+assert.ok(c.includes('constrainNativeAcoustic(reported,focus)'))
 console.log('PASS 3.46s delayed real-block simulation: matched PCM/frame timestamps, one-block backpressure, immediate interruption and bounded truthful fallback')
 
 // The reported 6s timeout must not permanently disable the avatar.
@@ -195,3 +195,24 @@ assert.equal(neutral.showNeutral(1000),true);assert.equal(neutral.showNeutral(10
 assert.equal(neutralPaint,1);assert.equal(neutral.metrics.neutralDraws,1);assert.equal(neutral.metrics.neutralHoldMs,40)
 assert.equal(neutral.metrics.frames,undefined,'no artificial motion FPS')
 console.log('PASS IMTalker negotiated real acoustic lookahead, single neutral reference, no fake motion FPS')
+
+// Real controller: resuming a phrase before dispatch prevents the actual Sol request.
+let dispatched=0
+const quiet=makeController(()=>{},async()=>{dispatched++;return 'respuesta'},()=>null)
+const qstate={metrics:{},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set()},ws:{readyState:WebSocket.OPEN,send(){}}}
+quiet.inject(qstate,{voiceActivity:{type:'ACTIVITY_START'}})
+quiet.inject(qstate,{voiceActivity:{type:'ACTIVITY_END'}})
+quiet.inject(qstate,{toolCall:{functionCalls:[{id:'a',name:'consultar_sol',args:{intent:'Esta canción',acoustic:{status:'not_requested',source:'current'}}}]}})
+quiet.inject(qstate,{voiceActivity:{type:'ACTIVITY_START'}})
+await Promise.resolve();await Promise.resolve()
+assert.equal(dispatched,0);assert.equal(qstate.metrics.solPrevented,1)
+assert.equal(qstate.turns[0].outcome,'resumed_before_dispatch')
+quiet.inject(qstate,{voiceActivity:{type:'ACTIVITY_END'}})
+qstate.activityEndedAt=performance.now()-500
+quiet.inject(qstate,{toolCall:{functionCalls:[{id:'b',name:'consultar_sol',args:{intent:'Esta canción me gusta mucho',acoustic:{status:'not_requested',source:'current'}}}]}})
+await new Promise(resolve=>setTimeout(resolve,0))
+assert.equal(dispatched,1);assert.equal(qstate.metrics.solCalls,1);assert.equal(qstate.metrics.solResults,1)
+assert.ok(!JSON.stringify(qstate.turns).includes('cachedReply'))
+quiet.inject(qstate,{toolCall:{functionCalls:[{id:'c',name:'consultar_sol',args:{intent:'Esta canción me gusta mucho',acoustic:{status:'not_requested',source:'current'}}}]}})
+assert.equal(dispatched,1);assert.equal(qstate.metrics.solReused,1)
+console.log('PASS native turn guard: resumed fragments do not dispatch; duplicate completed tool request reuses the Tutor result')

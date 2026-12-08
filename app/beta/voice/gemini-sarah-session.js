@@ -1,6 +1,6 @@
 // Gemini native voice for the isolated Sarah preview. No separate ASR or TTS.
 import {GeminiGpuOutput} from './gemini-gpu-output';
-import {GEMINI_MODEL as MODEL,setupForSession,parseNativeAcousticEvidence} from '../../../lib/voice/call/gemini-protocol';
+import {GEMINI_MODEL as MODEL,setupForSession,parseNativeAcousticEvidence,constrainNativeAcoustic,nativeDispatchDelay} from '../../../lib/voice/call/gemini-protocol';
 const ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 export function createGeminiSarahSession(notify,delegate,getCanvas){
 let current=null,evidence=[],origin=performance.now();
@@ -21,24 +21,36 @@ function completeIfDrained(r){
   const t=r.responseTurn
   if(t?.providerDoneMs!==undefined&&t.playbackMs!==undefined&&!r.gpu?.hasAudio)closeTurn(t,'played')
 }
-function cancel(r,ids=null,reason='cancelled'){for(const [id,c] of r.calls){if(ids===null||ids.includes(id)){closeTurn(c.turn,reason);c.abort();r.calls.delete(id);log('sol_cancelled',{id})}}}
+function cancel(r,ids=null,reason='cancelled'){for(const [id,c] of r.calls){if(ids===null||ids.includes(id)){if(c.dispatched===false){r.metrics.solPrevented=(r.metrics.solPrevented||0)+1;closeTurn(c.turn,'resumed_before_dispatch')}else closeTurn(c.turn,reason);c.abort();r.calls.delete(id);log('sol_cancelled',{id,dispatched:c.dispatched!==false})}}}
+function waitForTurn(signal,delay){
+  if(signal.aborted||delay<=0)return Promise.resolve(!signal.aborted)
+  return new Promise(resolve=>{
+    const done=()=>{clearTimeout(timer);signal.removeEventListener('abort',done);resolve(!signal.aborted)}
+    const timer=setTimeout(done,delay)
+    signal.addEventListener('abort',done,{once:true})
+  })
+}
 function metricMax(r,key,ms){if(Number.isFinite(ms)&&ms>=0)r.metrics[key]=Math.max(r.metrics[key]||0,Math.round(ms))}
 function cutForSpeech(r){
   if(r.interrupted)return false;
   if(!r.calls.size&&!r.approved&&!(r.gpu?.hasAudio??r.gpu?.sources.size))return false;
+  const hadResponse=r.approved||Boolean(r.gpu?.hasAudio??r.gpu?.sources?.size);
   r.interrupted=true;r.approved=false;r.approvedCall=null;
-  closeTurn(r.responseTurn,'activity_start');clearAudio(r);cancel(r,null,'activity_start');r.metrics.activityCutoffs=(r.metrics.activityCutoffs||0)+1;
+  // Pending tool requests have not consumed Sol or queued speech.
+  if(r.responseTurn?.solStartMs!==undefined)closeTurn(r.responseTurn,'activity_start');
+  if(hadResponse)clearAudio(r);
+  cancel(r,null,'activity_start');r.metrics.activityCutoffs=(r.metrics.activityCutoffs||0)+1;
   notify({phase:'listening',message:'Te escucho…'});return true
 }
 function voiceActivity(r,event){
   const now=performance.now();
   if(event.type==='ACTIVITY_START'){
     r.metrics.activityStarts=(r.metrics.activityStarts||0)+1;
-    r.activityEndedAt=null;cutForSpeech(r);
+    r.activityOpen=true;r.activityEndedAt=null;cutForSpeech(r);
     if(r.activityTurn&&r.activityTurn.solStartMs===undefined&&!r.activityTurn.outcome)closeTurn(r.activityTurn,'superseded_before_tool')
     r.turnTiming=null;r.activityTurn=newTurn(r);
   }else if(event.type==='ACTIVITY_END'){
-    r.metrics.activityEnds=(r.metrics.activityEnds||0)+1;r.activityEndedAt=now;if(r.activityTurn)r.activityTurn.activityEndMs=stamp();
+    r.metrics.activityEnds=(r.metrics.activityEnds||0)+1;r.activityOpen=false;r.activityEndedAt=now;if(r.activityTurn)r.activityTurn.activityEndMs=stamp();
   }
 }
 function finish(r,reason){if(current!==r)return;current=null;clearTimeout(r.connectTimer);completeIfDrained(r);for(const t of r.turns||[])closeTurn(t,'call_ended');const turns=r.turns||[];const metrics={...r.metrics,...(r.gpu?.snapshotMetrics?.()??r.gpu?.metrics),sessionMs:Math.round(performance.now()-origin)};void fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.access,metrics,turns}),keepalive:true}).catch(()=>{});cancel(r);if(r.gpu){r.gpu.close();r.gpu=null}else if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect();r.src?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false,gpuVideo:false,report:JSON.stringify({engine:'Gemini Live + GPU',durationMs:metrics.sessionMs,metrics,turns},null,2)});log('session_end',{reason})}
@@ -63,26 +75,51 @@ function play(r,data,mime){
 async function askSol(r,call){
   const id=call.id,name=call.name,q=call.args?.intent;
   if(typeof id!=='string'||name!=='consultar_sol'||typeof q!=='string'||!q.trim()||q.length>4000){log('invalid_tool_call');return}
-  if(r.calls.has(id))return;
+  r.seenToolIds??=new Set()
+  if(r.seenToolIds.has(id))return
+  if(r.seenToolIds.size>=256)r.seenToolIds.delete(r.seenToolIds.values().next().value)
+  r.seenToolIds.add(id);r.metrics.providerToolCalls=(r.metrics.providerToolCalls||0)+1
+  // Repeated provider requests for exactly the same words in one activity may reuse
+  // the already completed Tutor result; they must not buy a second Tutor turn.
+  const cached=r.activityTurn?.cachedReply
+  if(cached&&cached.intent===q.trim()&&r.activityTurn.playbackMs===undefined&&r.activityTurn.firstAudioMs===undefined&&!r.activityTurn.outcome&&!r.activityOpen){
+    if(send(r,{toolResponse:{functionResponses:[{id,name,response:{result:cached.answer}}]}})){
+      r.approved=true;r.approvedCall=id;r.interrupted=false;r.responseTurn=r.activityTurn
+      r.metrics.solReused=(r.metrics.solReused||0)+1
+    }
+    return
+  }
   const rawAcoustic=call.args?.acoustic;
   const parsedAcoustic=parseNativeAcousticEvidence(rawAcoustic);
   const providerMetric=rawAcoustic?.status==='observed'?'acousticProviderObserved':rawAcoustic?.status==='inconclusive'?'acousticProviderInconclusive':'acousticProviderOther';
   r.metrics[providerMetric]=(r.metrics[providerMetric]||0)+1;
   if(rawAcoustic?.status==='observed'&&parsedAcoustic.status!=='observed')r.metrics.acousticMalformed=(r.metrics.acousticMalformed||0)+1;
-  // The sensor provides evidence on every spoken turn; Sol alone decides if it is pedagogically relevant.
   const prior=r.lastAcoustic;
-  const acoustic=parsedAcoustic.source==='previous'?(parsedAcoustic.status==='observed'&&prior?.evidence?.status==='observed'&&prior.evidence.word===parsedAcoustic.word&&prior.evidence.feature===parsedAcoustic.feature?{...prior.evidence,source:'previous'}:{status:'inconclusive',source:'previous'}):parsedAcoustic.status==='not_requested'?{status:'inconclusive',source:parsedAcoustic.source}:parsedAcoustic;
-  const acousticMetric=acoustic.status==='observed'?'acousticObserved':acoustic.status==='inconclusive'?'acousticInconclusive':acoustic.status==='not_requested'?'acousticNotRequested':'acousticUnavailable';r.metrics[acousticMetric]=(r.metrics[acousticMetric]||0)+1;
+  // A focus must be grounded in the last canonical Tutor reply. Keep it when
+  // the sensor omits it while that reply still contains the active target.
+  const tutorText=(r.lastTutorAnswer||'').normalize('NFC').toLocaleLowerCase()
+  const grounded=focus=>Boolean(focus&&tutorText.includes(focus.word.normalize('NFC').toLocaleLowerCase()))
+  const focus=grounded(parsedAcoustic.focus)?parsedAcoustic.focus:grounded(r.acousticFocus)?r.acousticFocus:undefined
+  const reported=parsedAcoustic.source==='previous'?(parsedAcoustic.status==='observed'&&prior?.evidence?.status==='observed'&&prior.evidence.word===parsedAcoustic.word&&prior.evidence.feature===parsedAcoustic.feature?{...prior.evidence,source:'previous'}:{status:'inconclusive',source:'previous'}):parsedAcoustic
+  const acoustic=constrainNativeAcoustic(reported,focus)
+  const acousticMetric=acoustic.status==='observed'?'acousticObserved':acoustic.status==='inconclusive'?'acousticInconclusive':acoustic.status==='not_requested'?'acousticNotRequested':'acousticUnavailable';
   if(r.calls.size||(r.gpu?.hasAudio??r.gpu?.sources.size)){closeTurn(r.responseTurn,'superseded_by_tool');cancel(r,null,'superseded_by_tool');clearAudio(r)}
-  const turn=r.activityTurn&&r.activityTurn.solStartMs===undefined?r.activityTurn:newTurn(r)
-  turn.solStartMs=stamp();turn.acoustic=acoustic.status;r.responseTurn=turn
-  // Preserve the previous concrete observation as provenance, not as a new listening event.
-  if(acoustic.source==='current')r.lastAcoustic={turnId:turn.id,evidence:acoustic}
-  r.interrupted=false;r.metrics.solCalls++;
-  const started=performance.now();const timing={activityEnd:r.activityEndedAt??null,solStart:started,solDone:0,firstAudio:0};r.turnTiming=timing;
-  if(timing.activityEnd!==null){metricMax(r,'maxEndToSolMs',started-timing.activityEnd);r.metrics.timedInputTurns=(r.metrics.timedInputTurns||0)+1;}
-  const ctrl=new AbortController();ctrl.turn=turn;r.calls.set(id,ctrl);r.approved=false;notify({phase:'thinking',message:'Sarah está pensando…'});log('sol_start',{id});
+  const turn=r.activityTurn&&!r.activityTurn.outcome&&r.activityTurn.solStartMs===undefined?r.activityTurn:newTurn(r)
+  if(turn!==r.activityTurn){r.activityTurn=turn;turn.syntheticTool=true;r.metrics.syntheticToolTurns=(r.metrics.syntheticToolTurns||0)+1}
+  turn.acoustic=acoustic.status;r.responseTurn=turn
+  const ctrl=new AbortController();ctrl.turn=turn;ctrl.dispatched=false;r.calls.set(id,ctrl);r.approved=false;
+  r.interrupted=false
   try{
+    if(!await waitForTurn(ctrl.signal,nativeDispatchDelay(r.activityEndedAt,performance.now())))return
+    if(current!==r||r.calls.get(id)!==ctrl||r.activityOpen){if(r.calls.get(id)===ctrl)cancel(r,[id],'activity_start');return}
+    // Only actual dispatch is counted as a Sol call.
+    ctrl.dispatched=true;turn.solStartMs=stamp();r.metrics.solCalls++;
+    r.metrics[acousticMetric]=(r.metrics[acousticMetric]||0)+1
+    r.acousticFocus=focus
+    if(acoustic.source==='current')r.lastAcoustic={turnId:turn.id,evidence:acoustic}
+    const started=performance.now();const timing={activityEnd:r.activityEndedAt??null,solStart:started,solDone:0,firstAudio:0};r.turnTiming=timing
+    if(timing.activityEnd!==null){metricMax(r,'maxEndToSolMs',started-timing.activityEnd);r.metrics.timedInputTurns=(r.metrics.timedInputTurns||0)+1;}
+    notify({phase:'thinking',message:'Sarah está pensando…'});log('sol_start',{id});
     // Wait for an earlier cancelled Tutor request to finish its canonical cleanup.
     const previous=r.delegationTail||Promise.resolve();
     const work=previous.catch(()=>{}).then(()=>ctrl.signal.aborted?undefined:delegate(q,ctrl.signal,acoustic,{id:turn.id,prior}));
@@ -93,6 +130,9 @@ async function askSol(r,call){
     turn.solResultMs=stamp();turn.evidenceAcknowledged=true;timing.solDone=performance.now();metricMax(r,'maxSolMs',timing.solDone-timing.solStart);
     const delivered=send(r,{toolResponse:{functionResponses:[{id,name,response:{result:answer}}]}});
     if(!delivered){closeTurn(turn,'delivery_failed');return;}
+    // Cache only in memory; do not include the canonical reply in exported telemetry.
+    Object.defineProperty(turn,'cachedReply',{value:{intent:q.trim(),answer},configurable:true,enumerable:false})
+    r.lastTutorAnswer=answer
     r.approved=true;r.approvedCall=id;r.interrupted=false;r.metrics.solResults++;turn.delegatedMs=stamp();log('sol_result',{id,model:'gpt-6.1-sol',chars:answer.length})
   }catch(e){if(!ctrl.signal.aborted&&current===r){closeTurn(turn,'sol_failed');log('sol_failure',{id,error:e.message});finish(r,'Sol no entregó una respuesta verificada. Inténtalo nuevamente.')}}
   finally{if(r.calls.get(id)===ctrl)r.calls.delete(id)}
@@ -140,7 +180,7 @@ async function recoverGemini(r,ws,code){
   const incomplete=Boolean(r.calls.size||r.approved||r.activityTurn&&!r.activityTurn.outcome&&r.activityTurn.providerDoneMs===undefined)
   const resume=!incomplete?r.resumeHandle:undefined
   if(incomplete){closeTurn(r.activityTurn,'gemini_disconnected');closeTurn(r.responseTurn,'gemini_disconnected');cancel(r,null,'gemini_disconnected');clearAudio(r)}
-  r.approved=false;r.approvedCall=null;r.interrupted=false;r.activityTurn=null;r.turnTiming=null;r.activityEndedAt=null;r.resumeHandle=undefined
+  r.approved=false;r.approvedCall=null;r.interrupted=false;r.activityTurn=null;r.turnTiming=null;r.activityEndedAt=null;r.activityOpen=false;r.resumeHandle=undefined;r.seenToolIds=new Set()
   r.ws=null;try{ws?.close()}catch{}
   notify({phase:'connecting',message:incomplete?'Reconectando Sarah. Repite tu última frase cuando vuelva.':'Recuperando conexión de voz de Sarah…'})
   try{
