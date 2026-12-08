@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      P0A_REF: 7525d52fe7da79c49a5939ded1207ca0ad15b0a8
+      P0A_REF: 6576493038af5c706c4f4e87c8ebd020ee028434
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -37,19 +37,19 @@ jobs:
         run: |
           if ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y espeak ffmpeg; fi
           espeak --version
-          espeak -q -x -v es 'favórita'
-          espeak -q -x -v es 'favorita'
+          espeak -q -x -v es-la 'favórita'
+          espeak -q -x -v es-la 'favorita'
           mkdir -p tools/p0a/wav
           # Start with the known accepted student1.wav.
-          espeak -v es -s 145 -a 160 -w /tmp/student12.wav 'Ahora voy a repetir la palabra favórita, otra vez, favórita.'
-          espeak -v es -s 145 -a 160 -w /tmp/student13.wav 'Ahora voy a repetir la palabra favorita, otra vez, favorita.'
-          for i in 12 13; do ffmpeg -hide_banner -loglevel error -y -i "/tmp/student$i.wav" -af 'acompressor=threshold=0.05:ratio=3:attack=5:release=80:makeup=2,alimiter=limit=0.9' -ar 48000 -ac 1 -c:a pcm_s16le "tools/p0a/wav/student$i.wav"; done
+          espeak -v es-la -s 145 -a 100 -w /tmp/student12.wav 'Ahora voy a repetir la palabra favórita, otra vez, favórita.'
+          espeak -v es-la -s 145 -a 100 -w /tmp/student13.wav 'Ahora voy a repetir la palabra favorita, otra vez, favorita.'
+          for i in 12 13; do ffmpeg -hide_banner -loglevel error -y -i "/tmp/student$i.wav" -af 'volume=1.5,alimiter=limit=0.9' -ar 48000 -ac 1 -c:a pcm_s16le "tools/p0a/wav/student$i.wav"; done
       - name: Run battery
         env:
           LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
         run: |
           echo "::add-mask::$LINGORA_P0A_ACCESS"
-          node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out --scenarios pronunciation_focus
+          node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out
       - name: Guard — no secret or token in results
         if: always()
         env:
@@ -80,7 +80,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      P0A_REF: 7525d52fe7da79c49a5939ded1207ca0ad15b0a8
+      P0A_REF: 6576493038af5c706c4f4e87c8ebd020ee028434
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -107,8 +107,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      P0A_REF: 7525d52fe7da79c49a5939ded1207ca0ad15b0a8
-      P0A_CERTIFIED: 4d2eead9fb748cba6e1001255ed2af6edcbb0232
+      P0A_REF: 6576493038af5c706c4f4e87c8ebd020ee028434
       BUILD_RESULT: ${{ needs.candidate-regression.result }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -117,20 +116,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - name: Fetch immutable candidates for equivalence check
-        run: git fetch --no-tags origin "$P0A_REF" "$P0A_CERTIFIED"
-      - uses: actions/download-artifact@v4
-        with:
-          name: p0a-results
-          run-id: '48183831273'
-          github-token: ${{ github.token }}
-          path: evidence/prior
       - uses: actions/download-artifact@v4
         with:
           name: p0a-results
           path: evidence/current
       - name: Consolidated release-test readiness
-        run: node tools/p0a/consolidated-audit.mjs evidence/prior evidence/current evidence/final/report.json "$P0A_REF" "$BUILD_RESULT"
+        run: node tools/p0a/consolidated-audit.mjs evidence/current evidence/final/report.json "$P0A_REF" "$BUILD_RESULT"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
