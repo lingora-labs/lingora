@@ -80,5 +80,10 @@ jobs:
         run: git fetch --no-tags origin "$P0A_REF" && git checkout --detach "$P0A_REF"
       - name: Install dependencies without lifecycle scripts
         run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock
-      - name: Full regression and build
+      - name: Full regression and build (offline provider fixture)
+        env:
+          # The Next.js module constructor requires a non-empty key at build time.
+          # This is deliberately invalid; no real credential or billable call.
+          OPENAI_API_KEY: 'ci-invalid-key-not-a-credential'
+          OPENAI_BASE_URL: 'http://127.0.0.1:9/v1'
         run: npm run build
