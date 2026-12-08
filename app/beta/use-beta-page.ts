@@ -402,8 +402,10 @@ export function useBetaPage() {
                 if (segmenter) for (const seg of segmenter.push(parsed.delta)) playerRef.current?.enqueue(seg)
                 if (callSegmenter && !opts?.signal?.aborted) for (const seg of callSegmenter.push(parsed.delta)) opts?.onTutorSegment?.(seg)
                 accumulated += parsed.delta
-                msgsRef.current = msgsRef.current.map(m => m.id === streamId ? { ...m, text: accumulated } : m)
-                setMsgs(msgsRef.current)
+                if (!opts?.requireSol) {
+                  msgsRef.current = msgsRef.current.map(m => m.id === streamId ? { ...m, text: accumulated } : m)
+                  setMsgs(msgsRef.current)
+                }
               }
               if (parsed.done) {
                 sawCompleted = true
@@ -448,7 +450,8 @@ export function useBetaPage() {
           }
         }
         if(!sawCompleted) throw new Error('STREAM_ENDED_WITHOUT_COMPLETION')
-        if(opts?.requireSol && (!verifiedSol || !verifiedNativeReceipt || opts.signal?.aborted)) throw new Error('SOL_IDENTITY_OR_COMPLETION_UNVERIFIED')
+        if(opts?.requireSol && !verifiedNativeReceipt) throw new Error('NATIVE_ACOUSTIC_RECEIPT_MISMATCH')
+        if(opts?.requireSol && (!verifiedSol || opts.signal?.aborted)) throw new Error('SOL_IDENTITY_OR_COMPLETION_UNVERIFIED')
         return accumulated
       }
       if (!res.ok) {
@@ -517,6 +520,13 @@ export function useBetaPage() {
         return
       }
       lastCallFailedRef.current = true
+      if (opts?.requireSol && payload.nativeTurnId) {
+        // Never persist unverified Tutor speech. The call controller owns recovery.
+        msgsRef.current=msgsRef.current.filter(m=>m.id!==activeStreamId||m.complete===true)
+        setMsgs(msgsRef.current)
+        await saveActive(conversationRef.current,msgsRef.current,sessionRef.current,phaseRef.current)
+        throw e
+      }
       if (pdfRequest) { pdfFailure(explainPdfRequestFailure(e)); return }
       const m = e instanceof Error ? e.message : String(e)
       const langNow = langRef.current ?? 'en'

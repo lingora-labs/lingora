@@ -46,7 +46,7 @@ function voiceActivity(r,event){
   const now=performance.now();
   if(event.type==='ACTIVITY_START'){
     r.metrics.activityStarts=(r.metrics.activityStarts||0)+1;
-    r.activityOpen=true;r.activityEndedAt=null;cutForSpeech(r);
+    r.failedActivity=false;r.activityOpen=true;r.activityEndedAt=null;cutForSpeech(r);
     if(r.activityTurn&&r.activityTurn.solStartMs===undefined&&!r.activityTurn.outcome)closeTurn(r.activityTurn,'superseded_before_tool')
     r.turnTiming=null;r.activityTurn=newTurn(r);
   }else if(event.type==='ACTIVITY_END'){
@@ -79,6 +79,11 @@ async function askSol(r,call){
   if(r.seenToolIds.has(id))return
   if(r.seenToolIds.size>=256)r.seenToolIds.delete(r.seenToolIds.values().next().value)
   r.seenToolIds.add(id);r.metrics.providerToolCalls=(r.metrics.providerToolCalls||0)+1
+  if(r.failedActivity){
+    // No automatic paid retry and no second Tutor. Wait for the student's next utterance.
+    r.metrics.solRetriesSuppressed=(r.metrics.solRetriesSuppressed||0)+1
+    return
+  }
   // Repeated provider requests for exactly the same words in one activity may reuse
   // the already completed Tutor result; they must not buy a second Tutor turn.
   const cached=r.activityTurn?.cachedReply
@@ -138,7 +143,20 @@ async function askSol(r,call){
     Object.defineProperty(turn,'cachedReply',{value:{intent:q.trim(),answer},configurable:true,enumerable:false})
     r.lastTutorAnswer=answer
     r.approved=true;r.approvedCall=id;r.interrupted=false;r.metrics.solResults++;turn.delegatedMs=stamp();log('sol_result',{id,model:'gpt-6.1-sol',chars:answer.length})
-  }catch(e){if(!ctrl.signal.aborted&&current===r){closeTurn(turn,'sol_failed');log('sol_failure',{id,error:e.message});finish(r,'Sol no entregó una respuesta verificada. Inténtalo nuevamente.')}}
+  }catch(e){
+    if(!ctrl.signal.aborted&&current===r&&r.calls.get(id)===ctrl){
+      const failure=e?.message==='NATIVE_ACOUSTIC_RECEIPT_MISMATCH'?'acoustic_receipt':e?.message==='STREAM_ENDED_WITHOUT_COMPLETION'?'stream_incomplete':e?.message==='SOL_IDENTITY_OR_COMPLETION_UNVERIFIED'||e?.message==='sol_identity_or_completion_unverified'?'tutor_unverified':'request_failed'
+      closeTurn(turn,'sol_failed');turn.failure=failure
+      r.metrics.solTurnFailures=(r.metrics.solTurnFailures||0)+1
+      if(failure==='acoustic_receipt')r.metrics.acousticReceiptFailures=(r.metrics.acousticReceiptFailures||0)+1
+      r.failedActivity=true;r.approved=false;r.approvedCall=null;r.interrupted=true;r.turnTiming=null
+      log('sol_failure',{id,failure})
+      // Release the pending provider call, but do not authorize any speech for
+      // an unverified turn. Keep the microphone, GPU and conversation alive.
+      send(r,{toolResponse:{functionResponses:[{id,name,response:{error:'turn_not_verified',retry:'next_student_utterance'}}]}})
+      notify({phase:'listening',message:'No se pudo verificar esta respuesta. Repite tu última frase; la llamada sigue activa.'})
+    }
+  }
   finally{if(r.calls.get(id)===ctrl)r.calls.delete(id)}
 }
 function handleMessage(r,m){
@@ -184,7 +202,7 @@ async function recoverGemini(r,ws,code){
   const incomplete=Boolean(r.calls.size||r.approved||r.activityTurn&&!r.activityTurn.outcome&&r.activityTurn.providerDoneMs===undefined)
   const resume=!incomplete?r.resumeHandle:undefined
   if(incomplete){closeTurn(r.activityTurn,'gemini_disconnected');closeTurn(r.responseTurn,'gemini_disconnected');cancel(r,null,'gemini_disconnected');clearAudio(r)}
-  r.approved=false;r.approvedCall=null;r.interrupted=false;r.activityTurn=null;r.turnTiming=null;r.activityEndedAt=null;r.activityOpen=false;r.resumeHandle=undefined;r.seenToolIds=new Set()
+  r.approved=false;r.approvedCall=null;r.interrupted=false;r.activityTurn=null;r.turnTiming=null;r.activityEndedAt=null;r.activityOpen=false;r.failedActivity=false;r.resumeHandle=undefined;r.seenToolIds=new Set()
   r.ws=null;try{ws?.close()}catch{}
   notify({phase:'connecting',message:incomplete?'Reconectando Sarah. Repite tu última frase cuando vuelva.':'Recuperando conexión de voz de Sarah…'})
   try{

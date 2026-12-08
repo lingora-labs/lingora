@@ -216,3 +216,38 @@ assert.ok(!JSON.stringify(qstate.turns).includes('cachedReply'))
 quiet.inject(qstate,{toolCall:{functionCalls:[{id:'c',name:'consultar_sol',args:{intent:'Esta canción me gusta mucho',acoustic:{status:'not_requested',source:'current'}}}]}})
 assert.equal(dispatched,1);assert.equal(qstate.metrics.solReused,1)
 console.log('PASS native turn guard: resumed fragments do not dispatch; duplicate completed tool request reuses the Tutor result')
+
+// A rejected acoustic receipt is a failed turn, not a failed call.
+const notices=[],wire=[];let requestsAfterFailure=0
+const recoverTurn=makeController(p=>notices.push(p),async()=>{
+  requestsAfterFailure++
+  if(requestsAfterFailure===1)throw Error('NATIVE_ACOUSTIC_RECEIPT_MISMATCH')
+  return 'Continuamos.'
+},()=>null)
+let gpuCuts=0,gpuCloses=0
+const liveState={metrics:{solCalls:0,solResults:0,discardedAudio:0},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set(),interrupt(){gpuCuts++;return 0},close(){gpuCloses++}},ws:{readyState:WebSocket.OPEN,send(s){wire.push(JSON.parse(s))}}}
+const requestTurn=id=>({toolCall:{functionCalls:[{id,name:'consultar_sol',args:{intent:'Practiquemos español',acoustic:{status:'inconclusive',source:'current'}}}]}})
+recoverTurn.inject(liveState,{voiceActivity:{type:'ACTIVITY_START'}})
+recoverTurn.inject(liveState,{voiceActivity:{type:'ACTIVITY_END'}})
+liveState.activityEndedAt=performance.now()-500
+recoverTurn.inject(liveState,requestTurn('failed'))
+await new Promise(resolve=>setTimeout(resolve,0))
+assert.equal(liveState.turns[0].outcome,'sol_failed')
+assert.equal(liveState.turns[0].failure,'acoustic_receipt')
+assert.equal(liveState.metrics.acousticReceiptFailures,1)
+assert.equal(liveState.approved,false)
+assert.equal(wire.at(-1).toolResponse.functionResponses[0].response.error,'turn_not_verified')
+assert.equal(gpuCloses,0);assert.equal(gpuCuts,0)
+recoverTurn.inject(liveState,requestTurn('duplicate'))
+assert.equal(requestsAfterFailure,1);assert.equal(liveState.metrics.solRetriesSuppressed,1)
+recoverTurn.inject(liveState,{voiceActivity:{type:'ACTIVITY_START'}})
+recoverTurn.inject(liveState,{voiceActivity:{type:'ACTIVITY_END'}})
+liveState.activityEndedAt=performance.now()-500
+recoverTurn.inject(liveState,requestTurn('next'))
+await new Promise(resolve=>setTimeout(resolve,0))
+assert.equal(requestsAfterFailure,2);assert.equal(liveState.metrics.solResults,1)
+assert.equal(liveState.approved,true);assert.equal(gpuCloses,0)
+assert.equal(wire.at(-1).toolResponse.functionResponses[0].response.result,'Continuamos.')
+assert.ok(hook.includes("throw new Error('NATIVE_ACOUSTIC_RECEIPT_MISMATCH')"))
+assert.ok(hook.includes('if (!opts?.requireSol) {'))
+console.log('PASS native receipt failure: no unverified Tutor text, no automatic paid retry, next student turn succeeds without GPU restart')
