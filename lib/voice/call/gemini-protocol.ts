@@ -33,7 +33,7 @@ export function parseNativeAcousticEvidence(value:unknown):NativeAcousticEvidenc
   const x=value as Record<string,unknown>
   if(x.source!=='current'&&x.source!=='previous')return fallback
   const source=x.source,focus=parseNativeFocus(x.focus),scoped=focus?{focus}:{}
-  const inconclusive={status:'inconclusive' as const,source,...scoped}
+  const inconclusive:NativeAcousticEvidence={status:'inconclusive',source,...scoped}
   if(x.focus!==undefined&&!focus)return inconclusive
   if(x.status==='not_requested'||x.status==='inconclusive'||x.status==='unavailable')return {...(focus?inconclusive:{status:x.status,source})}
   if(x.status!=='observed'||!NATIVE_ACOUSTIC_FEATURES.some(f=>f===x.feature))return fallback
