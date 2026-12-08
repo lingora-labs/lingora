@@ -47,8 +47,11 @@ let depth=0,pj=pi+'patch=>'.length;for(;pj<gpuLine.length;pj++){if(gpuLine[pj]==
 const patchFn=gpuLine.slice(pi,pj+1)
 ctl=ctl.replace(/^import .*;$/gm,'').replace('export function','function').replace(RET,RET.slice(0,-1)+
  `,__p0a:{connect:(r,t)=>{current=r;connectGemini(r,t)},mic:(r,__chunk)=>{const e={data:__chunk};${body}},gpuPatch:(r,patch)=>(${patchFn})(patch),finish:(r,m)=>finish(r,m),current:()=>current}}`)
-const makeController=new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','GeminiGpuOutput',ctl+'\nreturn createGeminiSarahSession')(
- proto.GEMINI_MODEL,proto.setupForSession,proto.parseNativeAcousticEvidence,proto.constrainNativeAcoustic,proto.nativeDispatchDelay,class{constructor(){throw Error('GPU renderer not used in P0-A')}})
+const filterTarget='handleMessage(r,JSON.parse(s))'
+if(!ctl.includes(filterTarget))throw Error('controller wire handler changed')
+ctl=ctl.replace(filterTarget,'handleMessage(r,filterP0A(r,JSON.parse(s)))')
+const makeController=new Function('filterP0A','MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','GeminiGpuOutput',ctl+'\nreturn createGeminiSarahSession')(
+ filterP0A,proto.GEMINI_MODEL,proto.setupForSession,proto.parseNativeAcousticEvidence,proto.constrainNativeAcoustic,proto.nativeDispatchDelay,class{constructor(){throw Error('GPU renderer not used in P0-A')}})
 
 // ---------- wav io ----------
 function readWav(file){
@@ -71,6 +74,24 @@ if(!STUDENT[1])throw Error('student WAVs not found in '+WAVDIR)
 // ---------- recorder / taps ----------
 const realFetch=globalThis.fetch.bind(globalThis),RealWS=globalThis.WebSocket
 let rec=null,lastTokenAt=0
+// QA fault injection ONLY. Provider taps still record the original wire message.
+function filterP0A(r,m){
+ const R=rec
+ if(R?.name!=='orphan_replay_injected'||!m.toolCall)return m
+ const calls=m.toolCall.functionCalls||[]
+ const valid=calls.filter(x=>x.name==='consultar_sol'&&typeof x.id==='string')
+ if(R.faultArmed&&valid.length){
+   R.faultProbe??={ids:[],turnId:r.activityTurn?.id??null}
+   for(const c of valid)if(!R.faultProbe.ids.includes(c.id))R.faultProbe.ids.push(c.id)
+ }
+ const ids=R.faultProbe?.ids||[]
+ const kept=calls.filter(x=>!ids.includes(x.id))
+ if(kept.length===calls.length)return m
+ R.ev('injected_tool_delivery_loss',{ids:calls.filter(x=>ids.includes(x.id)).map(x=>x.id)})
+ if(kept.length)return {...m,toolCall:{...m.toolCall,functionCalls:kept}}
+ const {toolCall,...rest}=m
+ return rest
+}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 function newRec(name){
  const t0=performance.now()
@@ -193,7 +214,13 @@ async function session(name,script){
  const waitFor=async(pred,ms,label)=>{const end=performance.now()+ms;while(performance.now()<end){if(pred())return true;await sleep(5)}R.ev('wait_timeout',{label});return false}
  const played=()=>(r.turns||[]).filter(t=>t.outcome==='played').length
  const after=(t)=> (r.turns||[]).find(x=>x.activityStartMs>=t-100)
- const sayTurn=async(i,opts={})=>{const t=R.t();await say(i,opts);await waitFor(()=>Boolean(after(t)?.outcome),40000,'specific_turn_terminal');return after(t)}
+ const sayTurn=async(i,opts={})=>{
+   const before=new Set((r.turns||[]).map(x=>x.id))
+   const target=()=>(r.turns||[]).find(x=>!before.has(x.id))
+   await say(i,opts)
+   await waitFor(()=>Boolean(target()?.outcome),40000,'specific_turn_terminal')
+   return target()
+ }
  const ctx={R,r,controller,say,noise,sleep,waitFor,played,sayTurn,after,from:()=>R.t()}
  let error=null
  try{
@@ -236,30 +263,51 @@ const S={
  sol_tardio:{desc:'Sol responde a los 15 s sin interrupción: sin audio no autorizado durante la espera; respuesta tardía hablada; turno siguiente OK.',sol:k=>k===1?{delayMs:15000}:{delayMs:800},
   run:async c=>{await c.say(4);await c.waitFor(()=>c.played()>=1,50000,'late_played');await c.sleep(1500);await c.say(2);await c.waitFor(()=>c.played()>=2,30000,'next_played');await c.sleep(1000)},
   pass:(o,c)=>c.played>=2},
- turno_huerfano:{desc:'Buscar un turno real sin delegacion, esperar su watchdog y repetir exactamente su audio una sola vez como experimento de recuperacion nativa.',sol:()=>({delayMs:800}),
+ turno_huerfano:{desc:'Fallo espontaneo del proveedor: watchdog y una repeticion del audio original, incluyendo interrupcion con Sol en curso si los primeros turnos son normales.',sol:k=>k===4?{delayMs:30000,cleanupMs:18000}:{delayMs:800},
   exercised:R=>Boolean(R.orphanProbe?.orphanId),
   run:async c=>{
-    // A preceding completed turn reproduces the state observed in run 48157639995.
+    const recover=async(turn,i,opts)=>{
+      c.R.orphanProbe={kind:'natural',orphanId:turn.id,clip:i,options:opts,orphanEnd:turn.finishedMs}
+      if(c.R.sol.some(x=>x.turnId===turn.id)){c.R.orphanProbe.unexpectedSol=true;return}
+      if(!await c.waitFor(()=>c.R.activeSol===0,30000,'prior_sol_settled'))return
+      if(!await c.waitFor(()=>c.R.timeline.some(x=>x.ev==='turn_complete'&&x.t>=turn.activityEndMs),12000,'orphan_provider_terminal'))return
+      c.R.ev('native_replay_probe',{orphanId:turn.id,utterance:i})
+      const replay=await c.sayTurn(i,opts)
+      c.R.orphanProbe.replayId=replay?.id??null
+      c.R.orphanProbe.replayOutcome=replay?.outcome??null
+    }
     for(const [i,opts] of [[5,{maxMs:700}],[10,{}],[6,{}]]){
       const turn=await c.sayTurn(i,opts)
       if(!turn||!turn.outcome)return
-      if(turn.outcome==='no_delegation'){
-        c.R.orphanProbe={orphanId:turn.id,clip:i,options:opts,orphanEnd:turn.finishedMs}
-        // Never replay while the original generation is still streaming.
-        const terminal=await c.waitFor(()=>c.R.timeline.some(x=>x.ev==='turn_complete'&&x.t>=turn.activityEndMs),12000,'orphan_provider_terminal')
-        if(!terminal)return
-        if(c.R.sol.some(x=>x.turnId===turn.id)){c.R.orphanProbe.unexpectedSol=true;return}
-        c.R.ev('native_replay_probe',{orphanId:turn.id,utterance:i})
-        const replay=await c.sayTurn(i,opts)
-        c.R.orphanProbe.replayId=replay?.id??null
-        c.R.orphanProbe.replayOutcome=replay?.outcome??null
-        return
-      }
+      if(turn.outcome==='no_delegation'){await recover(turn,i,opts);return}
       if(turn.outcome!=='played')return
       await c.sleep(1500)
     }
+    await c.say(5)
+    if(!await c.waitFor(()=>c.R.sol.some(x=>x.n===4),30000,'fourth_sol_dispatch'))return
+    await c.sleep(1500)
+    const turn=await c.sayTurn(6)
+    if(turn?.outcome==='no_delegation')await recover(turn,6,{})
+    else await c.waitFor(()=>c.R.activeSol===0,30000,'cleanup_before_finish')
   },
   pass:(o,c)=>Boolean(c.orphanExpired&&o.R.orphanProbe?.replayOutcome==='played'&&!o.R.orphanProbe?.unexpectedSol&&o.R.sol.filter(x=>x.turnId===o.R.orphanProbe?.replayId).length===1&&c.noOverlap)},
+ orphan_replay_injected:{desc:'Control de fallo inducido: ocultar al controlador una llamada REAL de Gemini, comprobar el watchdog y reenviar exactamente el mismo audio una sola vez. No equivale a fallo espontaneo.',sol:()=>({delayMs:800}),
+  exercised:R=>Boolean(R.faultProbe?.ids?.length),
+  run:async c=>{
+    c.R.faultArmed=true
+    const original=await c.sayTurn(5)
+    c.R.faultArmed=false
+    if(!original||!c.R.faultProbe)return
+    c.R.orphanProbe={kind:'injected_delivery_loss',orphanId:original.id,orphanOutcome:original.outcome??null,clip:5,originalSol:c.R.sol.filter(x=>x.turnId===original.id).length}
+    if(original.outcome!=='no_delegation'||c.R.orphanProbe.originalSol!==0)return
+    // The remote provider may still be waiting on its lost tool receipt.
+    // The new real activity must interrupt it; do not fabricate cancellation.
+    c.R.ev('native_replay_probe',{orphanId:original.id,utterance:5,kind:'injected_delivery_loss'})
+    const replay=await c.sayTurn(5)
+    c.R.orphanProbe.replayId=replay?.id??null
+    c.R.orphanProbe.replayOutcome=replay?.outcome??null
+  },
+  pass:(o,c)=>Boolean(c.orphanExpired&&o.R.orphanProbe?.orphanOutcome==='no_delegation'&&o.R.orphanProbe?.originalSol===0&&o.R.orphanProbe?.replayOutcome==='played'&&o.R.sol.filter(x=>x.turnId===o.R.orphanProbe?.replayId).length===1&&!o.R.faultProbe.ids.some(id=>hasResult(o.R,id))&&c.noOverlap)},
  limpieza_bloqueada:{desc:'Sol 1 cancelado tarda 24 s en cerrar (persistencia): el turno 2 no debe solapar escritor; tope 5 s (cleanup_blocked); turno 3 tras cierre OK.',sol:k=>k===1?{delayMs:40000,cleanupMs:24000}:{delayMs:800},
   exercised:R=>{const a=firstEvent(R,'sol_abort_signal'),z=firstEvent(R,'sol_aborted_settled');return Boolean(a&&z&&R.timeline.some(x=>x.ev==='tool_call'&&x.t>a.t&&x.t+5350<=z.t))},
   run:async c=>{await c.say(5);await c.waitFor(()=>c.R.has('sol_dispatch'),30000,'dispatch');await c.sleep(1500);await c.say(4);await c.waitFor(()=>c.R.has('sol_aborted_settled'),40000,'cleanup');await c.sleep(1500);await c.say(7);await c.waitFor(()=>c.played()>=1,30000,'turn3_played');await c.sleep(1000)},
@@ -314,9 +362,9 @@ for(const [name,sc] of Object.entries(S)){
  const o=await session(name,sc.run),a=analyse(name,o),R=o.R
  const dir=path.join(OUT,name);fs.mkdirSync(dir,{recursive:true})
  for(const [k,v] of Object.entries(R.audio))if(v.length)writeWav(path.join(dir,`audio_${k}.wav`),v,24000)
- const doc={scenario:name,description:sc.desc,orphanProbe:R.orphanProbe??null,ref:SHA,startedAt:R.startedAt,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,derived:a.derived,error:o.error,counts:R.counts,closes:R.closes,labApi:R.lab,sol:R.sol,maxConcurrentSol:R.maxConcurrentSol,usage:R.usage||null,timings:a.timings,turns:a.turns,controllerMetrics:a.metrics,controllerEvidence:o.controller.evidence(),ui:R.ui.map(u=>({t:u.t,phase:u.phase,message:u.message})),timeline:R.timeline}
+ const doc={scenario:name,description:sc.desc,orphanProbe:R.orphanProbe??null,faultProbe:R.faultProbe??null,ref:SHA,startedAt:R.startedAt,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,derived:a.derived,error:o.error,counts:R.counts,closes:R.closes,labApi:R.lab,sol:R.sol,maxConcurrentSol:R.maxConcurrentSol,usage:R.usage||null,timings:a.timings,turns:a.turns,controllerMetrics:a.metrics,controllerEvidence:o.controller.evidence(),ui:R.ui.map(u=>({t:u.t,phase:u.phase,message:u.message})),timeline:R.timeline}
  fs.writeFileSync(path.join(dir,'log.json'),JSON.stringify(doc,null,1))
- const row={scenario:name,orphanProbe:R.orphanProbe??null,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,error:o.error,played:a.derived.played,toolCalls:R.counts.toolCalls,toolResults:R.counts.toolResults,toolErrors:R.counts.toolErrors,toolCancellations:R.counts.toolCancellations,providerInterruptions:R.counts.interruptedEvents,unauthorizedProviderAudioMs:Math.round(R.counts.unauthorizedAudioMs),playedUnauthorizedChunks:R.counts.playedUnauthorizedChunks,discardedAudio:a.metrics.discardedAudio,providerErrors:R.counts.providerErrors,closes:R.closes.map(x=>x.code+(x.reason?':'+x.reason:'')),labApi:R.lab.map(x=>x.kind+':'+x.status+(x.error?':'+x.error:'')),outcomes:a.turns.map(t=>t.outcome+(t.failure?'/'+t.failure:'')),medianStudentEndToFirstAudioMs:median(a.timings.map(t=>t.studentEndToFirstAudioMs)),medianResultToFirstAudioMs:median(a.timings.map(t=>t.resultSentToFirstAudioMs)),medianStudentEndToToolCallMs:median(a.timings.map(t=>t.studentEndToToolCallMs)),timings:a.timings,maxTutorCleanupWaitMs:a.metrics.maxTutorCleanupWaitMs??null,geminiReconnects:a.metrics.geminiReconnects??0}
+ const row={scenario:name,orphanProbe:R.orphanProbe??null,faultProbe:R.faultProbe??null,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,error:o.error,played:a.derived.played,toolCalls:R.counts.toolCalls,toolResults:R.counts.toolResults,toolErrors:R.counts.toolErrors,toolCancellations:R.counts.toolCancellations,providerInterruptions:R.counts.interruptedEvents,unauthorizedProviderAudioMs:Math.round(R.counts.unauthorizedAudioMs),playedUnauthorizedChunks:R.counts.playedUnauthorizedChunks,discardedAudio:a.metrics.discardedAudio,providerErrors:R.counts.providerErrors,closes:R.closes.map(x=>x.code+(x.reason?':'+x.reason:'')),labApi:R.lab.map(x=>x.kind+':'+x.status+(x.error?':'+x.error:'')),outcomes:a.turns.map(t=>t.outcome+(t.failure?'/'+t.failure:'')),medianStudentEndToFirstAudioMs:median(a.timings.map(t=>t.studentEndToFirstAudioMs)),medianResultToFirstAudioMs:median(a.timings.map(t=>t.resultSentToFirstAudioMs)),medianStudentEndToToolCallMs:median(a.timings.map(t=>t.studentEndToToolCallMs)),timings:a.timings,maxTutorCleanupWaitMs:a.metrics.maxTutorCleanupWaitMs??null,geminiReconnects:a.metrics.geminiReconnects??0}
  summary.scenarios.push(row);console.log(JSON.stringify({scenario:name,verdict:a.verdict,pass:a.pass,checks:a.checks,outcomes:row.outcomes,closes:row.closes,error:o.error}))
  fs.writeFileSync(path.join(OUT,'summary.json'),JSON.stringify(summary,null,1))
  if(R.counts.providerErrors>=2||R.closes.some(x=>x.code!==1000&&!(name==='recuperacion_1011'&&x.code===1011))){summary.stopReason='provider_error_or_unexpected_close';break}
