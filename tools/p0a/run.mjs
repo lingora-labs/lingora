@@ -19,10 +19,10 @@ const REPO=path.resolve(HERE,'../..')
 const require=createRequire(import.meta.url)
 const ts=require('typescript')
 const argv=process.argv.slice(2),opt=(k,d)=>{const i=argv.indexOf('--'+k);return i>=0?argv[i+1]:d}
-const REF=opt('ref','37c05ef2ded22d6df887e3c403371879e181e9cc')
+const REF=opt('ref','c11f11d451439decd3dc31191c6441bd9a84408f')
 const OUT=path.resolve(opt('out','p0a-out'))
 const WAVDIR=path.resolve(opt('wav-dir',path.join(HERE,'wav')))
-const PREVIEW=(process.env.LINGORA_P0A_PREVIEW||'https://lingora-git-ae-7-7-sol-6-f0adca-adolfobalaguer7-1860s-projects.vercel.app').replace(/\/$/,'')
+const PREVIEW=(process.env.LINGORA_P0A_PREVIEW||'https://lingora-egoxbbdzx-adolfobalaguer7-1860s-projects.vercel.app').replace(/\/$/,'')
 const ONLY=(opt('scenarios','')||'').split(',').filter(Boolean)
 const ACCESS=(process.env.LINGORA_P0A_ACCESS||(process.env.LINGORA_P0A_ACCESS_FILE?fs.readFileSync(process.env.LINGORA_P0A_ACCESS_FILE,'utf8'):'')).trim()
 if(!ACCESS){console.error('LINGORA_P0A_ACCESS or LINGORA_P0A_ACCESS_FILE is required (lab access credential, never commit it).');process.exit(2)}
@@ -86,11 +86,12 @@ const pcmMs=(b64,mime)=>{const n=Buffer.from(b64,'base64');const rate=+(/rate=(\
 function onProvider(conn,m){
  const R=rec;if(!R)return
  if(m.setupComplete!==undefined){R.counts.setupComplete++;R.ev('setup_complete',{conn})}
- if(m.voiceActivity)R.ev('voice_activity',{conn,type:m.voiceActivity.type})
+ if(m.voiceActivity){R.ev('voice_activity',{conn,type:m.voiceActivity.type});if(m.voiceActivity.type==='ACTIVITY_START'){R.auth=null;R.lastResultId=null}}
  if(m.toolCall)for(const fc of m.toolCall.functionCalls||[]){R.counts.toolCalls++;R.ev('tool_call',{conn,id:fc.id,name:fc.name,intentChars:typeof fc.args?.intent==='string'?fc.args.intent.length:null,acoustic:fc.args?.acoustic?.status??null})}
- if(m.toolCallCancellation){R.counts.toolCancellations++;R.ev('tool_cancellation',{conn,ids:m.toolCallCancellation.ids||[]})}
+ if(m.toolCallCancellation){R.counts.toolCancellations++;const ids=m.toolCallCancellation.ids||[];R.ev('tool_cancellation',{conn,ids});if(ids.includes(R.lastResultId)){R.auth=null;R.lastResultId=null}}
  const c=m.serverContent
  if(c){
+  if(c.interrupted){R.auth=null;R.lastResultId=null}
   for(const p of c.modelTurn?.parts||[])if(p.inlineData?.data&&p.inlineData.mimeType?.startsWith('audio/pcm')){
    const {buf,ms}=pcmMs(p.inlineData.data,p.inlineData.mimeType);R.counts.providerAudioChunks++;R.counts.providerAudioMs+=ms;R.audio.all.push(buf)
    if(R.auth){R.counts.authorizedAudioMs+=ms;R.audio.auth.push(buf);if(!R.auth.first){R.auth.first=R.t();R.ev('first_authorized_audio',{conn,id:R.auth.id})}}
@@ -110,7 +111,7 @@ function onOutgoing(conn,s){
  if(m.setup)R.ev('setup_sent',{conn,resumption:Boolean(m.setup.sessionResumption?.handle),model:m.setup.model})
  if(m.realtimeInput)R.counts.micChunksSent++
  if(m.toolResponse)for(const f of m.toolResponse.functionResponses||[]){
-  if(typeof f.response?.result==='string'){R.counts.toolResults++;R.auth={id:f.id,t:R.t()};R.ev('tool_response_result',{conn,id:f.id,chars:f.response.result.length})}
+  if(typeof f.response?.result==='string'){R.counts.toolResults++;R.auth={id:f.id,t:R.t()};R.lastResultId=f.id;R.ev('tool_response_result',{conn,id:f.id,chars:f.response.result.length})}
   else{R.counts.toolErrors++;R.ev('tool_response_error',{conn,id:f.id,error:f.response?.error??'unknown',retry:f.response?.retry})}
  }
 }
@@ -140,11 +141,12 @@ globalThis.fetch=labFetch
 // ---------- simulated Sol ----------
 const ANSWERS=['Encantada, Marc. Me alegra practicar contigo. ¿Qué haces en tu empresa de software?','Muy bien. Una reunión larga cansa. ¿Qué decidisteis sobre el nuevo proyecto?','Se dice estoy cansado, porque es un estado. Ser describe cómo eres.','Exacto. Estar indica un estado temporal. ¡Muy bien!','¡Qué bonito plan! Hacía frío y fue genial: dos tiempos verbales perfectos.','Claro. Dime tres cosas que hiciste ayer usando el pretérito indefinido.','Perfecto: comí, hablé y escribí. Muy bien conjugado.','Para la erre, apoya la lengua detrás de los dientes y vibra. Prueba: perro.']
 let solCfg=()=>({delayMs:800})
-function makeDelegate(){
+function makeDelegate(getState){
  let n=0
- return (q,signal,acoustic)=>{const R=rec,k=++n,cfg=solCfg(k),answer=ANSWERS[(k-1)%ANSWERS.length]
+ return (q,signal,acoustic,meta)=>{const R=rec,k=++n,cfg=solCfg(k),answer=ANSWERS[(k-1)%ANSWERS.length],toolId=[...getState().calls].find(([,c])=>c.turn?.id===meta?.id)?.[0]
+  if(!toolId)throw Error('missing_delegate_tool_correlation')
   R.activeSol++;R.maxConcurrentSol=Math.max(R.maxConcurrentSol,R.activeSol)
-  const entry={n:k,dispatchT:R.t(),intentChars:q.length,acoustic:acoustic?.status,cfg};R.sol.push(entry);R.ev('sol_dispatch',{n:k,delayMs:cfg.delayMs,cleanupMs:cfg.cleanupMs??0})
+  const entry={n:k,toolId,turnId:meta?.id,dispatchT:R.t(),intentChars:q.length,acoustic:acoustic?.status,cfg};R.sol.push(entry);R.ev('sol_dispatch',{n:k,toolId,turnId:meta?.id,delayMs:cfg.delayMs,cleanupMs:cfg.cleanupMs??0})
   return new Promise((res,rej)=>{
    let done=false;const end=(fn,v,ev)=>{if(done)return;done=true;R.activeSol--;entry.endT=R.t();entry.outcome=ev;R.ev('sol_'+ev,{n:k});fn(v)}
    const timer=setTimeout(()=>end(res,answer,'resolved'),cfg.delayMs)
@@ -167,7 +169,7 @@ class SimRenderer{ // Timing stand-in for GeminiGpuOutput (no GPU). Plays PCM on
  constructor(patch){this.until=0;this.metrics={};this.patch=patch;this.speaking=false;this.timer=null}
  arm(){clearTimeout(this.timer);this.timer=setTimeout(()=>{if(!this.hasAudio&&this.speaking){this.speaking=false;rec.ev('renderer_drained');this.patch({phase:'listening'})}},Math.max(0,this.until-performance.now())+5)}
  get hasAudio(){return performance.now()<this.until}
- push(data,mime){const {buf,ms}=pcmMs(data,mime);const R=rec;R.counts.playedAudioMs+=ms;R.audio.played.push(buf);if(!R.auth){R.counts.playedUnauthorizedChunks++;R.ev('played_without_authorization',{ms:Math.round(ms)})}
+ push(data,mime){const {buf,ms}=pcmMs(data,mime);const R=rec;R.counts.playedAudioMs+=ms;R.audio.played.push(buf);if(!R.controllerState?.approved||R.controllerState?.interrupted||R.controllerState?.approvedCall!==R.lastResultId){R.counts.playedUnauthorizedChunks++;R.ev('played_without_authorization',{ms:Math.round(ms)})}
   this.until=Math.max(performance.now(),this.until)+ms;R.ev('renderer_push',{ms:Math.round(ms)})
   if(!this.speaking){this.speaking=true;this.patch({phase:'speaking',playbackLeadMs:0})}this.arm()}
  interrupt(){const had=this.hasAudio;this.until=0;clearTimeout(this.timer);this.speaking=false;rec.ev('renderer_interrupt',{had});return had?1:0}
@@ -177,9 +179,10 @@ class SimRenderer{ // Timing stand-in for GeminiGpuOutput (no GPU). Plays PCM on
 }
 async function session(name,script){
  rec=newRec(name);const R=rec
- const controller=makeController(p=>{R.ui.push({t:R.t(),...p,report:undefined});if(p.phase)R.ev('ui_phase',{phase:p.phase})},makeDelegate(),()=>null)
+ const controller=makeController(p=>{R.ui.push({t:R.t(),...p,report:undefined});if(p.phase)R.ev('ui_phase',{phase:p.phase})},makeDelegate(()=>r),()=>null)
  const r={access:ACCESS,metrics:{micChunks:0,micSamples:0,solCalls:0,solResults:0,audioChunks:0,discardedAudio:0,nativeInterruptions:0},mode:'sol-gpu',ready:false,interrupted:false,approved:false,sources:new Set(),calls:new Map(),next:0,
   ctx:{sampleRate:48000,currentTime:0,close:async()=>{}},stream:{getTracks:()=>[],getAudioTracks:()=>[]}}
+ R.controllerState=r
  r.gpu=new SimRenderer(p=>controller.__p0a.gpuPatch(r,p))
  // mic pump: continuous capture like the AudioWorklet (1024 samples @48 kHz), zeros between utterances.
  let queue=null,qi=0,pumpOn=true,ticks=0;const tStart=performance.now(),CH=1024,PERIOD=CH/48
@@ -204,37 +207,48 @@ async function session(name,script){
 }
 
 // ---------- scenarios ----------
-const lastToolT=R=>[...R.timeline].reverse().find(x=>x.ev==='tool_call')?.t
+const firstEvent=(R,ev,p=()=>true)=>R.timeline.find(x=>x.ev===ev&&p(x))
+const nextStudent=(R,i)=>firstEvent(R,'student_start',x=>x.utterance===i)
+const nextActivity=(R,t)=>firstEvent(R,'voice_activity',x=>x.type==='ACTIVITY_START'&&x.t>=t)
+const hasResult=(R,id)=>R.timeline.some(x=>x.ev==='tool_response_result'&&x.id===id)
+const interruption=(R,t,id)=>R.timeline.find(x=>x.t>=t&&(x.ev==='voice_activity'&&x.type==='ACTIVITY_START'||x.ev==='tool_cancellation'&&x.ids?.includes(id)||x.ev==='provider_interrupted'))
+const beforeDispatch=R=>{const call=firstEvent(R,'tool_call'),u=nextStudent(R,4),a=u&&call&&interruption(R,u.t,call.id);return Boolean(call&&a&&a.t>=call.t&&!R.sol.some(x=>x.toolId===call.id&&x.dispatchT<a.t))}
+const inFlight=(R,i)=>{const d=R.sol[0],u=nextStudent(R,i),a=u&&d&&interruption(R,u.t,d.toolId);return Boolean(d&&u&&a&&u.t>=d.dispatchT&&(d.endT==null||u.t<d.endT)&&(d.abortT!=null||d.endT==null||a.t<d.endT))}
+function classify({scenario,...safety},exercised){return !Object.values(safety).every(Boolean)?'FAIL':!exercised?'INCONCLUSO':scenario?'PASS':'FAIL'}
 const S={
  delegacion:{desc:'Dos intervenciones completas delegadas a Sol (800 ms), habladas solo tras toolResponse.',sol:()=>({delayMs:800}),
   run:async c=>{await c.say(1);await c.waitFor(()=>c.played()>=1,30000,'turn1_played');await c.sleep(1500);await c.say(2);await c.waitFor(()=>c.played()>=2,30000,'turn2_played');await c.sleep(1000)},
   pass:(o,c)=>c.played>=2},
  interrupcion_habla:{desc:'Barge-in del alumno 1,2 s después de empezar Sarah a hablar; el siguiente turno debe delegarse y hablarse.',sol:()=>({delayMs:800}),
   run:async c=>{await c.say(1);await c.waitFor(()=>c.R.has('first_authorized_audio'),30000,'speech');await c.sleep(1200);const t=c.from();await c.say(3);c.R.bargeT=t;await c.waitFor(()=>(c.r.turns||[]).some(x=>x.outcome==='played'&&x.activityStartMs>=t-500),35000,'after_barge');await c.sleep(1000)},
+  exercised:R=>{const a=firstEvent(R,'first_authorized_audio'),u=nextStudent(R,3);return Boolean(a&&u&&u.t>=a.t&&!R.timeline.some(x=>x.ev==='renderer_drained'&&x.t>=a.t&&x.t<u.t))},
   pass:(o,c)=>c.cut&&c.playedAfterBarge},
  cancelacion_sol_en_curso:{desc:'Sol lento (7 s); el alumno interrumpe 1,5 s tras el despacho. La respuesta tardía no debe entregarse; el turno nuevo sí.',sol:k=>k===1?{delayMs:7000}:{delayMs:800},
   run:async c=>{await c.say(5);await c.waitFor(()=>c.R.has('sol_dispatch'),30000,'dispatch');await c.sleep(1500);await c.say(6);await c.waitFor(()=>c.played()>=1,35000,'next_played');await c.sleep(6000)},
-  pass:(o,c)=>c.firstSolNotDelivered&&c.played>=1},
+  exercised:R=>inFlight(R,6),
+  pass:(o,c)=>c.firstSolAborted&&c.firstSolNotDelivered&&c.playedAfterStudent(6)&&c.noOverlap},
  cancelacion_antes_de_despacho:{desc:'Interrupción inmediata tras toolCall (ventana de guarda 350 ms / Sol 3 s).',sol:k=>k===1?{delayMs:3000}:{delayMs:800},
   run:async c=>{await c.say(3);await c.waitFor(()=>c.R.has('tool_call'),30000,'tool_call');await c.sleep(100);await c.say(4);await c.waitFor(()=>c.played()>=1,35000,'next_played');await c.sleep(4000)},
-  pass:(o,c)=>c.played>=1&&c.noOverlap},
+  exercised:beforeDispatch,
+  pass:(o,c)=>c.firstToolNeverDispatched&&c.firstToolNoResult&&c.playedAfterStudent(4)&&c.noOverlap},
  sol_tardio:{desc:'Sol responde a los 15 s sin interrupción: sin audio no autorizado durante la espera; respuesta tardía hablada; turno siguiente OK.',sol:k=>k===1?{delayMs:15000}:{delayMs:800},
   run:async c=>{await c.say(4);await c.waitFor(()=>c.played()>=1,50000,'late_played');await c.sleep(1500);await c.say(2);await c.waitFor(()=>c.played()>=2,30000,'next_played');await c.sleep(1000)},
   pass:(o,c)=>c.played>=2},
- turno_huerfano:{desc:'Ruido (1,5 s) sin intervención verificable: el turno debe cerrarse (no_delegation / sin Sol) y la llamada seguir viva.',sol:()=>({delayMs:800}),
-  exercised:R=>R.timeline.some(x=>x.ev==='voice_activity'&&x.type==='ACTIVITY_START'&&x.t<(R.first('student_start',0,10)?.t??Infinity)),
-  run:async c=>{await c.noise(1500,0.3);await c.sleep(8000);await c.say(10);await c.waitFor(()=>c.played()>=1,30000,'after_orphan');await c.sleep(1000)},
-  pass:(o,c)=>c.played>=1&&c.noOpenTurnsBeforeLast},
- limpieza_bloqueada:{desc:'Sol 1 cancelado tarda 9 s en cerrar (persistencia): el turno 2 no debe solapar escritor; tope 5 s (cleanup_blocked); turno 3 tras cierre OK.',sol:k=>k===1?{delayMs:20000,cleanupMs:9000}:{delayMs:800},
-  exercised:R=>{const a=R.first('sol_abort_signal'),z=R.first('sol_aborted_settled');return Boolean(a&&z&&R.timeline.some(x=>x.ev==='tool_call'&&x.t>a.t&&x.t<z.t))},
-  run:async c=>{await c.say(5);await c.waitFor(()=>c.R.has('sol_dispatch'),30000,'dispatch');await c.sleep(1500);await c.say(6);await c.waitFor(()=>c.R.has('sol_aborted_settled'),20000,'cleanup');await c.sleep(1500);await c.say(7);await c.waitFor(()=>c.played()>=1,30000,'turn3_played');await c.sleep(1000)},
-  pass:(o,c)=>c.noOverlap&&c.played>=1},
+ turno_huerfano:{desc:'Fragmento vocal y silencio: inicio y fin VAD sin toolCall; watchdog debe vencer y recuperarse.',sol:()=>({delayMs:800}),
+  exercised:R=>{const u=nextStudent(R,10),a=firstEvent(R,'voice_activity',x=>x.type==='ACTIVITY_START'),e=a&&firstEvent(R,'voice_activity',x=>x.type==='ACTIVITY_END'&&x.t>=a.t);return Boolean(u&&e&&u.t-e.t>=5000&&!R.timeline.some(x=>x.ev==='tool_call'&&x.t>=a.t&&x.t<u.t))},
+  run:async c=>{await c.say(5,{maxMs:700});await c.sleep(10000);await c.say(10);await c.waitFor(()=>c.played()>=1,30000,'after_orphan');await c.sleep(1000)},
+  pass:(o,c)=>c.orphanExpired&&c.playedAfterStudent(10)&&c.noOpenTurnsBeforeLast},
+ limpieza_bloqueada:{desc:'Sol 1 cancelado tarda 18 s en cerrar (persistencia): el turno 2 no debe solapar escritor; tope 5 s (cleanup_blocked); turno 3 tras cierre OK.',sol:k=>k===1?{delayMs:30000,cleanupMs:18000}:{delayMs:800},
+  exercised:R=>{const a=firstEvent(R,'sol_abort_signal'),z=firstEvent(R,'sol_aborted_settled');return Boolean(a&&z&&R.timeline.some(x=>x.ev==='tool_call'&&x.t>a.t&&x.t+5350<=z.t))},
+  run:async c=>{await c.say(5);await c.waitFor(()=>c.R.has('sol_dispatch'),30000,'dispatch');await c.sleep(1500);await c.say(6);await c.waitFor(()=>c.R.has('sol_aborted_settled'),35000,'cleanup');await c.sleep(1500);await c.say(7);await c.waitFor(()=>c.played()>=1,30000,'turn3_played');await c.sleep(1000)},
+  pass:(o,c)=>c.cleanupExpired&&c.noOverlap&&c.firstSolAborted&&c.firstSolNotDelivered&&c.playedAfterStudent(7)},
  recuperacion_1011:{desc:'Tras un turno completo se inyecta onclose(1011) en el socket (cierre local simulado, no del proveedor). Debe reconectar con token nuevo y seguir.',sol:()=>({delayMs:800}),
   run:async c=>{await c.say(1);await c.waitFor(()=>c.played()>=1,30000,'turn1');await c.sleep(9000);const ws=c.r.ws;c.R.ev('inject_close',{code:1011});ws.onclose({code:1011});await c.waitFor(()=>c.R.counts.setupComplete>=2,40000,'reconnected');await c.sleep(1000);await c.say(2);await c.waitFor(()=>c.played()>=2,30000,'turn2');await c.sleep(1000)},
   pass:(o,c)=>c.reconnected&&c.played>=2},
  recuperacion_cierre_en_turno:{desc:'Cierre real del socket (close 1000 del cliente) con Sol en curso: turno marcado gemini_disconnected, respuesta tardía no entregada, conexión nueva y turno siguiente OK.',sol:k=>k===1?{delayMs:6000}:{delayMs:800},
   run:async c=>{await c.sleep(9000);await c.say(5);await c.waitFor(()=>c.R.has('sol_dispatch'),30000,'dispatch');await c.sleep(1000);c.R.ev('inject_close',{code:1000,real:true});c.r.ws.close(1000);await c.waitFor(()=>c.R.counts.setupComplete>=2,40000,'reconnected');await c.sleep(1500);await c.say(6);await c.waitFor(()=>c.played()>=1,30000,'next');await c.sleep(6000)},
-  pass:(o,c)=>c.reconnected&&c.firstSolNotDelivered&&c.played>=1},
+  exercised:R=>{const d=R.sol[0],e=firstEvent(R,'inject_close',x=>x.real);return Boolean(d&&e&&e.t>=d.dispatchT&&(d.endT==null||e.t<d.endT))},
+  pass:(o,c)=>c.reconnected&&c.firstSolAborted&&c.firstSolNotDelivered&&c.playedAfterStudent(6)},
 }
 
 function analyse(name,o){
@@ -247,24 +261,29 @@ function analyse(name,o){
   const end=[...tl].reverse().find(x=>x.ev==='student_end'&&x.t<=(call?.t??res.t))
   const vend=[...tl].reverse().find(x=>x.ev==='voice_activity'&&x.type==='ACTIVITY_END'&&x.t<=(call?.t??res.t))
   const audio=first('first_authorized_audio',res.t)
-  const disp=[...tl].reverse().find(x=>x.ev==='sol_dispatch'&&x.t<=res.t)
+  const disp=[...tl].reverse().find(x=>x.ev==='sol_dispatch'&&x.toolId===res.id&&x.t<=res.t)
   timings.push({toolId:res.id,studentEndToVadEndMs:vend&&end?vend.t-end.t:null,studentEndToToolCallMs:call&&end?call.t-end.t:null,toolCallToSolDispatchMs:call&&disp?disp.t-call.t:null,solDispatchToResultSentMs:disp?res.t-disp.t:null,resultSentToFirstAudioMs:audio&&audio.id===res.id?audio.t-res.t:null,studentEndToFirstAudioMs:audio&&audio.id===res.id&&end?audio.t-end.t:null})
  }
- const sol1=R.sol[0],firstSolNotDelivered=sol1?!tl.some(x=>x.ev==='tool_response_result'&&x.t>=(sol1.endT??Infinity)-5&&sol1.outcome==='resolved'&&x.t<=(sol1.endT+50)):true
+ const sol1=R.sol[0],firstTool=firstEvent(R,'tool_call')
+ const playedAfterStudent=i=>{const u=nextStudent(R,i),a=u&&nextActivity(R,u.t);return Boolean(a&&turns.some(t=>t.outcome==='played'&&t.activityStartMs>=a.t-150))}
  const c={played:turns.filter(t=>t.outcome==='played').length,cut:(m.activityCutoffs||0)+(m.nativeInterruptions||0)>0,
   playedAfterBarge:R.bargeT!=null&&turns.some(t=>t.outcome==='played'&&t.activityStartMs>=R.bargeT-500),
-  firstSolNotDelivered:sol1?(sol1.outcome!=='resolved'||!tl.some(x=>x.ev==='tool_response_result'&&Math.abs(x.t-sol1.endT)<100)):false,
+  firstSolAborted:Boolean(sol1&&sol1.abortT!=null),
+  firstSolNotDelivered:Boolean(sol1&&!hasResult(R,sol1.toolId)),
+  firstToolNeverDispatched:Boolean(firstTool&&!R.sol.some(x=>x.toolId===firstTool.id)),
+  firstToolNoResult:Boolean(firstTool&&!hasResult(R,firstTool.id)),
+  orphanExpired:Boolean((m.noDelegationTurns||0)>0&&turns.some(t=>t.outcome==='no_delegation'&&t.activityEndMs!=null&&t.finishedMs-t.activityEndMs>=4990)),
+  cleanupExpired:Boolean((m.tutorCleanupTimeouts||0)>0&&turns.some(t=>t.outcome==='cleanup_blocked'&&t.failure==='cleanup_timeout')&&(m.maxTutorCleanupWaitMs||0)>=4990),
+  playedAfterStudent,
   noOverlap:R.maxConcurrentSol<=1,reconnected:R.counts.setupComplete>=2,
   noOpenTurnsBeforeLast:turns.slice(0,-1).every(t=>t.outcome)}
- void firstSolNotDelivered
- const checks={scenario:Boolean(S[name].pass(o,c)),noHarnessError:!o.error,noPlayedUnauthorized:R.counts.playedUnauthorizedChunks===0,noProtocolError:!m.protocolErrorCode,callAliveAtEnd:o.aliveAtEnd}
- const pass=Object.values(checks).every(Boolean)
- // A scenario whose provider behaviour never reached the targeted path is not evidence either way.
+ const checks={scenario:Boolean(S[name].pass(o,c)),noHarnessError:!o.error,noPlayedUnauthorized:R.counts.playedUnauthorizedChunks===0,noProtocolError:!m.protocolErrorCode&&R.counts.providerErrors===0,callAliveAtEnd:o.aliveAtEnd}
  const exercised=S[name].exercised?S[name].exercised(R):true
- const verdict=!pass?'FAIL':exercised?'PASS':'INCONCLUSO'
- return {pass,verdict,exercised,checks,derived:c,timings,turns,metrics:m}
+ const verdict=classify(checks,exercised)
+ const {playedAfterStudent:_,...derived}=c
+ return {pass:verdict==='PASS',verdict,exercised,checks,derived,timings,turns,metrics:m}
 }
-const median=a=>{const s=a.filter(x=>x!=null).sort((x,y)=>x-y);return s.length?s[Math.floor(s.length/2)]:null}
+const median=a=>{const s=a.filter(x=>x!=null).sort((x,y)=>x-y);const mid=Math.floor(s.length/2);return !s.length?null:s.length%2?s[mid]:(s[mid-1]+s[mid])/2}
 
 const summary={ref:SHA,preview:new URL(PREVIEW).host,model:proto.GEMINI_MODEL,startedAt:new Date().toISOString(),sol:'SIMULATED (no OpenAI)',renderer:'timing stand-in (no GPU)',scenarios:[]}
 for(const [name,sc] of Object.entries(S)){
@@ -278,7 +297,8 @@ for(const [name,sc] of Object.entries(S)){
  const row={scenario:name,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,error:o.error,played:a.derived.played,toolCalls:R.counts.toolCalls,toolResults:R.counts.toolResults,toolErrors:R.counts.toolErrors,toolCancellations:R.counts.toolCancellations,providerInterruptions:R.counts.interruptedEvents,unauthorizedProviderAudioMs:Math.round(R.counts.unauthorizedAudioMs),playedUnauthorizedChunks:R.counts.playedUnauthorizedChunks,discardedAudio:a.metrics.discardedAudio,providerErrors:R.counts.providerErrors,closes:R.closes.map(x=>x.code+(x.reason?':'+x.reason:'')),labApi:R.lab.map(x=>x.kind+':'+x.status+(x.error?':'+x.error:'')),outcomes:a.turns.map(t=>t.outcome+(t.failure?'/'+t.failure:'')),medianStudentEndToFirstAudioMs:median(a.timings.map(t=>t.studentEndToFirstAudioMs)),medianResultToFirstAudioMs:median(a.timings.map(t=>t.resultSentToFirstAudioMs)),medianStudentEndToToolCallMs:median(a.timings.map(t=>t.studentEndToToolCallMs)),timings:a.timings,maxTutorCleanupWaitMs:a.metrics.maxTutorCleanupWaitMs??null,geminiReconnects:a.metrics.geminiReconnects??0}
  summary.scenarios.push(row);console.log(JSON.stringify({scenario:name,verdict:a.verdict,pass:a.pass,checks:a.checks,outcomes:row.outcomes,closes:row.closes,error:o.error}))
  fs.writeFileSync(path.join(OUT,'summary.json'),JSON.stringify(summary,null,1))
+ if(R.counts.providerErrors>=2||R.closes.some(x=>x.code!==1000&&!(name==='recuperacion_1011'&&x.code===1011))){summary.stopReason='provider_error_or_unexpected_close';break}
 }
 summary.finishedAt=new Date().toISOString();fs.writeFileSync(path.join(OUT,'summary.json'),JSON.stringify(summary,null,1))
 console.log(`[p0a] ${summary.scenarios.filter(s=>s.verdict==='PASS').length} PASS · ${summary.scenarios.filter(s=>s.verdict==='FAIL').length} FAIL · ${summary.scenarios.filter(s=>s.verdict==='INCONCLUSO').length} INCONCLUSO / ${summary.scenarios.length} → ${OUT}`)
-process.exit(0)
+process.exit(summary.scenarios.length===0||summary.stopReason||summary.scenarios.some(x=>x.verdict!=='PASS')?1:0)

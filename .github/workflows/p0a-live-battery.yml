@@ -19,18 +19,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      P0A_REF: 37c05ef2ded22d6df887e3c403371879e181e9cc
+      P0A_REF: c11f11d451439decd3dc31191c6441bd9a84408f
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          persist-credentials: true
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - name: Fetch candidate commit (read only, not deployed)
         run: git fetch --no-tags origin "$P0A_REF" && git cat-file -t "$P0A_REF"
       - name: Install typescript only
-        run: npm install --no-save --no-audit --no-fund --no-package-lock typescript@5
+        run: npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5
       - name: Run battery
         env:
           LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
