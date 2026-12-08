@@ -374,3 +374,44 @@ async function testInFlightCancellation(make){
 
 await testInFlightCancellation(makeClockController)
 console.log('PASS P0-A in-flight cancellation in both orders; stale Sol result cannot authorize audio')
+
+
+async function testBlockedCleanup(make,deadline){
+ const clock=fakeLifecycleClock(),wire=[],ui=[],pending=[];let calls=0
+ const ctl=make(clock,p=>ui.push(p),(q,signal)=>{calls++;return new Promise(resolve=>pending.push({signal,resolve}))})
+ const state={metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0}},ws:{readyState:WebSocket.OPEN,send(s){wire.push(JSON.parse(s))}}}
+ const ev=type=>ctl.inject(state,{voiceActivity:{type}})
+ const tool=id=>ctl.inject(state,{toolCall:{functionCalls:[{id,name:'consultar_sol',args:{intent:'Hola',acoustic:{status:'not_requested',source:'current'}}}]}})
+ const responses=id=>wire.flatMap(m=>m.toolResponse?.functionResponses??[]).filter(x=>x.id===id)
+ const flush=async()=>{for(let i=0;i<32;i++)await Promise.resolve()}
+ ev('ACTIVITY_START');ev('ACTIVITY_END');tool('stuck');clock.advance(350);await flush()
+ assert.equal(calls,1);assert.equal(state.metrics.solCalls,1)
+ ev('ACTIVITY_START');assert.equal(pending[0].signal.aborted,true)
+ ev('ACTIVITY_END');tool('blocked');clock.advance(350);await flush()
+ assert.equal(calls,1);assert.equal(state.metrics.solCalls,1)
+ clock.advance(deadline-1);await flush();assert.equal(responses('blocked').length,0)
+ clock.advance(1);await flush()
+ assert.equal(state.activityTurn.outcome,'cleanup_blocked')
+ assert.equal(state.metrics.tutorCleanupTimeouts,1)
+ assert.equal(state.metrics.maxTutorCleanupWaitMs,deadline)
+ assert.equal(state.approved,false);assert.equal(calls,1);assert.equal(state.metrics.solCalls,1)
+ assert.equal(responses('blocked').length,1)
+ assert.equal(responses('blocked')[0].response.error,'tutor_cleanup_pending')
+ assert.match(ui.at(-1).message,/No se ha enviado otra consulta/)
+ assert.equal(clock.pending(),0)
+ // No automatic bypass or payment, even on a subsequent utterance while cleanup is still blocked.
+ ev('ACTIVITY_START');ev('ACTIVITY_END');tool('blocked-again');clock.advance(350);await flush();clock.advance(deadline);await flush()
+ assert.equal(calls,1);assert.equal(state.metrics.tutorCleanupTimeouts,2)
+ assert.equal(responses('blocked-again').length,1)
+ // Recovery after the real writer finally exits. The stale result never authorizes audio.
+ pending[0].resolve('STALE');await flush();assert.equal(state.approved,false)
+ ev('ACTIVITY_START');ev('ACTIVITY_END');tool('recovered');clock.advance(350);await flush()
+ assert.equal(calls,2);pending[1].resolve('Respuesta nueva.');await flush()
+ assert.equal(state.metrics.solResults,1);assert.equal(state.approved,true)
+ assert.equal(responses('recovered')[0].response.result,'Respuesta nueva.')
+ assert.equal(clock.pending(),0)
+}
+
+const cleanupDeadline=Number(source('app/beta/voice/gemini-sarah-session.js').match(/const TUTOR_CLEANUP_WAIT_MS=(\d+)/)[1])
+await testBlockedCleanup(makeClockController,cleanupDeadline)
+console.log('PASS P0-A blocked cleanup has a bounded visible outcome; no concurrent writer or paid retry')

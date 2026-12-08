@@ -3,6 +3,8 @@ import {GeminiGpuOutput} from './gemini-gpu-output';
 import {GEMINI_MODEL as MODEL,setupForSession,parseNativeAcousticEvidence,constrainNativeAcoustic,nativeDispatchDelay} from '../../../lib/voice/call/gemini-protocol';
 // Isolated laboratory only. One activity deadline, never a session or spending limit.
 const NO_DELEGATION_MS=5000;
+// A blocked persistence cleanup must never silently hold a new student turn.
+const TUTOR_CLEANUP_WAIT_MS=5000;
 const ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 export function createGeminiSarahSession(notify,delegate,getCanvas){
 let current=null,evidence=[],origin=performance.now();
@@ -62,6 +64,18 @@ function waitForTurn(signal,delay){
     const done=()=>{clearTimeout(timer);signal.removeEventListener('abort',done);resolve(!signal.aborted)}
     const timer=setTimeout(done,delay)
     signal.addEventListener('abort',done,{once:true})
+  })
+}
+function waitForCleanup(previous,signal){
+  if(signal.aborted)return Promise.resolve('aborted')
+  if(!previous)return Promise.resolve('ready')
+  return new Promise(resolve=>{
+    let done=false
+    const finish=result=>{if(done)return;done=true;clearTimeout(timer);signal.removeEventListener('abort',onAbort);resolve(result)}
+    const onAbort=()=>finish('aborted')
+    const timer=setTimeout(()=>finish('timeout'),TUTOR_CLEANUP_WAIT_MS)
+    signal.addEventListener('abort',onAbort,{once:true})
+    previous.then(()=>finish('ready'),()=>finish('ready'))
   })
 }
 function metricMax(r,key,ms){if(Number.isFinite(ms)&&ms>=0)r.metrics[key]=Math.max(r.metrics[key]||0,Math.round(ms))}
@@ -158,6 +172,22 @@ async function askSol(r,call){
   try{
     if(!await waitForTurn(ctrl.signal,nativeDispatchDelay(r.activityEndedAt,performance.now())))return
     if(current!==r||r.calls.get(id)!==ctrl||r.activityOpen){if(r.calls.get(id)===ctrl)cancel(r,[id],'activity_start');return}
+    // Preserve serialization of canonical persistence. Never race a stuck
+    // cancelled delegate against another writer or purchase a hidden retry.
+    const queueStart=performance.now()
+    const cleanup=await waitForCleanup(r.delegationTail,ctrl.signal)
+    metricMax(r,'maxTutorCleanupWaitMs',performance.now()-queueStart)
+    if(current!==r||r.calls.get(id)!==ctrl||ctrl.signal.aborted)return
+    if(cleanup==='timeout'){
+      closeTurn(turn,'cleanup_blocked');turn.failure='cleanup_timeout'
+      r.metrics.tutorCleanupTimeouts=(r.metrics.tutorCleanupTimeouts||0)+1
+      r.failedActivity=true;r.approved=false;r.approvedCall=null;r.interrupted=true;r.turnTiming=null
+      settleTool(r,id,{error:'tutor_cleanup_pending',retry:'next_student_utterance'})
+      notify({phase:'listening',message:'La respuesta anterior sigue cerrándose. No se ha enviado otra consulta. Si persiste, finaliza la llamada.'})
+      log('tutor_cleanup_timeout',{id})
+      return
+    }
+    if(cleanup!=='ready'||r.activityOpen){cancel(r,[id],'activity_start');return}
     // Only actual dispatch is counted as a Sol call.
     ctrl.dispatched=true;turn.solStartMs=stamp();r.metrics.solCalls++;
     r.metrics[acousticMetric]=(r.metrics[acousticMetric]||0)+1
@@ -166,10 +196,10 @@ async function askSol(r,call){
     const started=performance.now();const timing={activityEnd:r.activityEndedAt??null,solStart:started,solDone:0,firstAudio:0};r.turnTiming=timing
     if(timing.activityEnd!==null){metricMax(r,'maxEndToSolMs',started-timing.activityEnd);r.metrics.timedInputTurns=(r.metrics.timedInputTurns||0)+1;}
     notify({phase:'thinking',message:'Sarah está pensando…'});log('sol_start',{id});
-    // Wait for an earlier cancelled Tutor request to finish its canonical cleanup.
-    const previous=r.delegationTail||Promise.resolve();
-    const work=previous.catch(()=>{}).then(()=>ctrl.signal.aborted?undefined:delegate(q,ctrl.signal,acoustic,{id:turn.id,prior}));
-    r.delegationTail=work.then(()=>{},()=>{});
+    const work=Promise.resolve(delegate(q,ctrl.signal,acoustic,{id:turn.id,prior}));
+    const tail=work.then(()=>{},()=>{})
+    r.delegationTail=tail
+    void tail.then(()=>{if(r.delegationTail===tail)r.delegationTail=undefined})
     const answer=await work;
     if(current!==r||ctrl.signal.aborted||r.calls.get(id)!==ctrl)return;
     if(typeof answer!=='string'||!answer.trim())throw Error('sol_identity_or_completion_unverified');
