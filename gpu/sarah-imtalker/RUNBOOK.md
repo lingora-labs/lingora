@@ -111,3 +111,12 @@ Es una copia local de Chief, no está en esta rama.
 - `env/`: `pip freeze` de los dos venv y `ENVIRONMENT.md`.
 - `IMTALKER_UPSTREAM.md`: upstream sin parches y pesos.
 - `MANIFEST.sha256`: sha256 de cada fichero.
+
+## 10. Calibración Ingeniería — escucha neutra y contexto futuro
+
+El MANIFEST.sha256 conserva la huella de la entrega original de Chief; los ficheros modificados después se identifican por commit Git. La nueva variante `imt-v2-acoustic-context` negocia `neutral-hold-v1` y `lookahead-v1` con el navegador. No tocar 8091, ECO A, ECO 2, Anam o producción. No activar watchdog sin permiso.
+
+- Escucha: el renderer reconstruye una única pose neutra de la referencia; no ejecuta inferencia de habla sobre silencio ni cuenta copias como FPS. No es todavía escucha expresiva validada.
+- Habla: hasta 0,48 s de PCM futuro real de la misma intervención condiciona el bloque sin reproducirse dos veces. Fin real e interrupción limpian contexto. El efecto fonético debe probarse, no asumirse.
+- Instalar únicamente los dos Python modificados de `imtalker_8092/` en la ruta efectiva del proceso 8092, conservando copia del original. Renovar solo el lease de IMTalker dentro de la autorización vigente, reiniciar únicamente 8092. Confirmar /health variant `imt-v2-acoustic-context`, handshake y vídeo/voz. Si cambia el túnel, actualizar exclusivamente SARAH_GPU_URL de la rama experimental y redesplegar. No reiniciar la instancia ni 8091.
+- Prueba: silencio, habla en español (p/b/m y vocales), interrupción y continuación. Comparar fonemas contra el audio real y medir latencia del lookahead. Un ACK no acredita sincronización fonética; no aprobar sin grabación real. Si no mejora, revertir el cambio de contexto y conservar la separación escucha/habla.

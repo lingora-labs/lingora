@@ -17,11 +17,13 @@ export class GeminiGpuOutput {
   connect(info){
     if(this.closed)return
     this.info=info;this.gpuReady=false;this.videoFailed=false;this.recovering=false;this.epoch=0
+    this.lookaheadSamples=0;this.neutralMode=false;this.neutralShown=false
+    if(this.neutralImage){this.neutralImage.close();this.neutralImage=null}
     const connection=++this.connection,ws=new WebSocket(info.url)
     this.ws=ws;ws.binaryType='arraybuffer'
     clearTimeout(this.timer)
     this.timer=setTimeout(()=>{if(this.connection===connection&&!this.gpuReady)this.recover('La GPU no confirmó la conexión.')},10000)
-    ws.onopen=()=>{if(this.connection===connection&&!this.closed)ws.send(JSON.stringify({type:'auth',token:info.token}))}
+    ws.onopen=()=>{if(this.connection===connection&&!this.closed)ws.send(JSON.stringify({type:'auth',token:info.token,capabilities:['neutral-hold-v1','lookahead-v1']}))}
     ws.onmessage=e=>{try{
       if(this.closed||this.videoFailed||this.recovering||this.connection!==connection)return
       if(typeof e.data==='string'){
@@ -29,6 +31,8 @@ export class GeminiGpuOutput {
         if(m.type==='error')throw Error('gpu_error')
         if(m.type==='ready'){
           if(this.gpuReady||!Number.isSafeInteger(m.samples)||m.samples!==this.samples||m.fps!==25)throw Error('gpu_geometry')
+          this.neutralMode=m.idleHold===true&&m.lookaheadSamples===this.samples&&this.samples<=8000
+          this.lookaheadSamples=this.neutralMode?this.samples:0
           this.gpuReady=true;clearTimeout(this.timer)
           this.status({gpuLabel:'GPU conectada · preparando vídeo',gpuVideo:this.started})
           this.pump()
@@ -159,10 +163,19 @@ export class GeminiGpuOutput {
         const need=Math.round(this.samples*s.rate/16000)
         if(!s.pcm.length){if(s.ended){this.segments.shift();continue}return}
         if(s.pcm.length<need&&!s.ended)return
+        const futureNeed=Math.round((this.lookaheadSamples||0)*s.rate/16000)
+        if(futureNeed&&!s.ended&&s.pcm.length<need+futureNeed)return
         const original=Int16Array.from(s.pcm.splice(0,need)),{pcm,valid}=this.rendererPcm(original,s.rate),id=++this.seq
+        let lookaheadPcm
+        if(futureNeed&&s.pcm.length){
+          const future=this.rendererPcm(Int16Array.from(s.pcm.slice(0,futureNeed)),s.rate)
+          lookaheadPcm=btoa(String.fromCharCode(...future.pcm.subarray(0,future.valid*2)))
+          this.metrics.lookaheadBlocks=(this.metrics.lookaheadBlocks||0)+1
+        }
+        const final=this.neutralMode?s.ended&&s.pcm.length===0:true
         const b={id,pcm:original,rate:s.rate,valid,sent:performance.now(),images:null}
         this.blocks.set(id,b);this.playQueue.push(b)
-        this.ws.send(JSON.stringify({type:'audio',epoch:this.epoch,id,index:0,validSamples:valid,last:true,pcm:btoa(String.fromCharCode(...pcm))}))
+        this.ws.send(JSON.stringify({type:'audio',epoch:this.epoch,id,index:0,validSamples:valid,last:final,pcm:btoa(String.fromCharCode(...pcm)),...(lookaheadPcm?{lookaheadPcm}:{})}))
         this.metrics.gpuSentBlocks=(this.metrics.gpuSentBlocks||0)+1;this.metrics.maxGpuBufferedBytes=Math.max(this.metrics.maxGpuBufferedBytes||0,this.ws.bufferedAmount||0)
       }
     }catch{void this.recover('La GPU no pudo recibir el audio nativo.')}
@@ -183,6 +196,7 @@ export class GeminiGpuOutput {
     this.metrics.transportBytes=(this.metrics.transportBytes||0)+buffer.byteLength
     if(Number.isSafeInteger(m.q))this.metrics.minJpegQuality=Math.min(this.metrics.minJpegQuality||100,m.q);if(Number.isSafeInteger(m.px))this.metrics.minVideoPx=Math.min(this.metrics.minVideoPx||4096,m.px)
     if(m.type!=='block'||m.epoch!==this.epoch)return
+    const neutral=m.id===0&&m.idleHold===true&&this.neutralMode
     if(m.fps!==this.fps||!Array.isArray(m.frameSizes)||m.frameSizes.length<1||m.frameSizes.length>64||m.audioBytes!==this.samples*2)throw Error('invalid_geometry')
     const block=m.id===0?null:this.blocks.get(m.id)
     if(m.id!==0&&(!block||block.decoding)){this.metrics.staleVideoBlocks++;return}
@@ -194,8 +208,9 @@ export class GeminiGpuOutput {
       if(Number.isFinite(m.modelMs))this.metrics.maxGpuBlockMs=Math.max(this.metrics.maxGpuBlockMs,Math.round(m.modelMs))
     }else{
       this.metrics.idleBlocks++
-      if(this.lastIdleArrival)this.metrics.maxIdleArrivalGapMs=Math.max(this.metrics.maxIdleArrivalGapMs||0,Math.round(started-this.lastIdleArrival));this.lastIdleArrival=started
-      if(this.idleDecode||this.sources.size||this.playQueue.some(b=>b.decoding)||this.idleAt>now+1.2){this.metrics.idleDropped++;return}
+      if(neutral&&m.frameSizes.length!==1)throw Error('invalid_neutral_geometry')
+      if(!neutral&&this.lastIdleArrival)this.metrics.maxIdleArrivalGapMs=Math.max(this.metrics.maxIdleArrivalGapMs||0,Math.round(started-this.lastIdleArrival));this.lastIdleArrival=started
+      if(!neutral&&(this.idleDecode||this.sources.size||this.playQueue.some(b=>b.decoding)||this.idleAt>now+1.2)){this.metrics.idleDropped++;return}
       this.idleDecode=true
     }
     let cursor=4+n+m.audioBytes
@@ -217,6 +232,11 @@ export class GeminiGpuOutput {
         if(this.blocks.get(m.id)!==block){this.closeImages(images);return}
         this.blocks.delete(m.id);block.images=images;this.recoveryAttempts=0;this.pump()
       }else{
+        if(neutral){
+          if(this.neutralImage)this.neutralImage.close()
+          this.neutralImage=images[0];this.neutralShown=false
+          return
+        }
         if(this.sources.size){this.closeImages(images);this.metrics.idleDropped++;return}
         const at=Math.max(this.ctx.currentTime+.02,this.idleAt)
         images.forEach((image,i)=>this.frames.push({image,at:at+i/this.fps,speech:false}))
@@ -233,6 +253,23 @@ export class GeminiGpuOutput {
     this.metrics.maxAudioClockOffsetMs=Math.max(this.metrics.maxAudioClockOffsetMs||0,Math.round((renderTime-actual)*1000))
     return actual
   }
+  showNeutral(wall){
+    if(!this.neutralImage||this.videoFailed)return false
+    if(!this.neutralShown){
+      const im=this.neutralImage
+      if(this.canvas.width!==im.width||this.canvas.height!==im.height){this.canvas.width=im.width;this.canvas.height=im.height}
+      const c=this.canvas.getContext('2d');if(!c)return false
+      if(this.lastDraw){const gap=Math.max(0,Math.round(wall-this.lastDraw));this.metrics.maxFrameGapMs=Math.max(this.metrics.maxFrameGapMs||0,gap);this.frozenMs=(this.frozenMs||0)+Math.max(0,gap-650)}
+      c.drawImage(im,0,0);this.neutralShown=true;this.visible=true
+      this.metrics.neutralDraws=(this.metrics.neutralDraws||0)+1
+      if(!this.started){this.started=true;clearTimeout(this.timer);this.resolve()}
+      this.status({gpuVideo:true,gpuLabel:this.canvas.width+' × '+this.canvas.height+' · escucha neutra'})
+    }else if(this.lastDraw){
+      this.metrics.neutralHoldMs=(this.metrics.neutralHoldMs||0)+Math.max(0,Math.round(wall-this.lastDraw))
+    }
+    this.lastDraw=wall
+    return true
+  }
   draw=()=>{
     if(this.closed)return
     let frame;const now=this.presentationTime()
@@ -243,6 +280,7 @@ export class GeminiGpuOutput {
     }
     const wall=performance.now()
     if(frame){
+      if(this.neutralShown){this.neutralShown=false;this.visible=false}
       const im=frame.image
       if(this.canvas.width!==im.width||this.canvas.height!==im.height){this.canvas.width=im.width;this.canvas.height=im.height}
       const c=this.canvas.getContext('2d');if(!c){im.close();this.error('Canvas no disponible');return}
@@ -253,6 +291,8 @@ export class GeminiGpuOutput {
       this.lastDraw=wall
       if(!this.visible){this.visible=true;this.status({gpuVideo:true,gpuLabel:this.canvas.width+' × '+this.canvas.height+' · GPU '+(this.info?.engine||'FlashHead')+' persistente'})}
       if(!this.started){this.started=true;clearTimeout(this.timer);this.resolve()}
+    }else if(this.neutralMode&&(now>=this.next||(Number.isFinite(this.speechAt)&&now<this.speechAt))&&this.showNeutral(wall)){
+      // Deliberately stationary listening is not a rendered motion frame.
     }else if(!this.videoFailed&&this.visible&&wall-this.lastDraw>650){this.visible=false;this.status({gpuVideo:this.started,gpuLabel:'Último fotograma · vídeo retrasado'})}
     this.raf=requestAnimationFrame(this.draw)
   }
@@ -270,6 +310,7 @@ export class GeminiGpuOutput {
     for(const s of this.sources){s.onended=null;try{s.stop()}catch{};try{s.disconnect()}catch{}}
     this.sources.clear();this.blocks.clear();for(const b of this.playQueue)this.closeImages(b.images)
     this.playQueue=[];this.segments=[];this.audioQueue=[];this.audioPendingSeconds=0;this.clearFrames()
+    if(this.neutralImage){this.neutralImage.close();this.neutralImage=null}
     try{if(this.ws.readyState===WebSocket.OPEN)this.ws.send(JSON.stringify({type:'close'}));this.ws.close()}catch{}
     this.reject(Error('closed'))
   }

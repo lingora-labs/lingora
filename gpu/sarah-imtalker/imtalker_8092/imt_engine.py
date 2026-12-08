@@ -27,6 +27,10 @@ class IMTBase:
             self.f_r,self.g_r=self.R.dense_feature_encoder(s); t=self.R.latent_token_encoder(s)
             self.t_lat=t[0] if isinstance(t,tuple) else t
             self.m_r=self.R.latent_token_decoder(self.R.adapt(self.t_lat,self.g_r))
+            # Reconstruct the reference pose, not a stochastic speech sample.
+            neutral=self.R.decode(self.m_r,self.m_r,self.f_r).float()
+            neutral=(neutral.clamp(-1,1)+1)/2 if neutral.min()<0 else neutral.clamp(0,1)
+            self.neutral_frame=(neutral[0].permute(1,2,0)*255).byte().cpu().numpy()
         from transformers import Wav2Vec2FeatureExtractor
         self.fe=self.dp.wav2vec_preprocessor if hasattr(self.dp,'wav2vec_preprocessor') else Wav2Vec2FeatureExtractor.from_pretrained(os.path.join(IMT,'checkpoints/wav2vec2-base-960h'))
 class IMTSession:
@@ -36,16 +40,26 @@ class IMTSession:
         self.hist=np.zeros(int(self.CTX_S*self.SR),'float32'); self.prev_x=None; self.prev_a=None
         self.gen=torch.Generator('cuda'); self.gen.manual_seed(seed)
     def interrupt(self):
-        self.hist[:]=0  # keep motion latents for visual continuity, drop stale audio context
+        self.hist[:]=0
+        self.prev_x=None
+        self.prev_a=None
     @torch.no_grad()
-    def push_complete_chunk(self, pcm, first_sample_at=0, complete_chunk_at=0):
+    def push_complete_chunk(self, pcm, first_sample_at=0, complete_chunk_at=0, lookahead=None):
         b=self.b; G=b.G; R=b.R; N=G.num_frames_for_clip; P=self.PREV
         torch.cuda.synchronize(); t0=time.perf_counter()
-        pad=np.zeros(int((N-self.F)*self.SR/self.FPS),'float32')
-        win=np.concatenate([self.hist,pcm.astype('float32'),pad])          # past ctx + block + lookahead pad
+        if self.F<P or self.F>N or len(pcm)!=self.samples_per_chunk:
+            raise ValueError('invalid_stream_geometry')
+        pad=np.zeros((N-self.F)*self.SR//self.FPS,'float32')
+        if lookahead is not None:
+            future=np.asarray(lookahead,dtype='float32')
+            if future.ndim!=1 or len(future)>len(pad): raise ValueError('invalid_lookahead')
+            pad[:len(future)]=future
+        # Future audio is conditioning only, never committed to the past twice.
+        win=np.concatenate([self.hist,pcm.astype('float32'),pad])
         a=torch.from_numpy(b.fe(win,sampling_rate=16000,return_tensors='np').input_values[0]).unsqueeze(0).cuda()
         T=int(round(len(win)*self.FPS/self.SR)); fa=G.audio_projection(G.audio_encoder.inference(a,seq_len=T))
         c0=int(self.CTX_S*self.FPS); a_t=fa[:,c0:c0+N]
+        if a_t.shape[1]!=N: raise ValueError('audio_motion_window_mismatch')
         if self.prev_a is None: self.prev_a=torch.zeros(1,P,fa.shape[-1],device='cuda'); self.prev_x=torch.zeros(1,P,G.opt.dim_c,device='cuda')
         torch.cuda.synchronize(); t1=time.perf_counter()
         z=lambda n: torch.zeros(1,n,G.opt.dim_c,device='cuda')

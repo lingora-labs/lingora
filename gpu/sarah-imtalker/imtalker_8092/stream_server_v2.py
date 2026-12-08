@@ -44,11 +44,13 @@ class Engine:
         warm=self.create('warmup')
         for _ in range(2): warm.push_complete_chunk(np.zeros(warm.samples_per_chunk,dtype='float32'))
         self.samples=warm.samples_per_chunk
+        self.lookahead_samples=self.samples if self.samples<=8000 and self.base.G.num_frames_for_clip>=2*warm.F else 0
+        self.neutral_frame=self.base.neutral_frame
         print(json.dumps({'event':'imt_model_ready','samples':self.samples,'fps':25}),flush=True)
     def create(self,name): return self.cls(self.base,name)
-    def generate(self,session,pcm,reset=False):
+    def generate(self,session,pcm,reset=False,lookahead=None):
         if reset: session.interrupt()
-        start=time.perf_counter();block=session.push_complete_chunk(pcm)
+        start=time.perf_counter();block=session.push_complete_chunk(pcm,lookahead=lookahead)
         return block.frames,(time.perf_counter()-start)*1000
 
 class Service:
@@ -58,16 +60,17 @@ class Service:
         self.max_seconds=max_seconds
     def log(self,**data):
         with self.log_path.open('a') as f:f.write(json.dumps({'at':time.time(),**data})+'\n')
-    async def health(self,request): return web.json_response({'ready':True,'engine':'IMTalker','variant':'imt-v1-flow','resolution':self.engine.size,'jpegQuality':JPEG_QUALITY,'slots':1,'busy':self.occupied,'fps':25,'blockSamples':self.engine.samples})
+    async def health(self,request): return web.json_response({'ready':True,'engine':'IMTalker','variant':'imt-v2-acoustic-context','resolution':self.engine.size,'jpegQuality':JPEG_QUALITY,'slots':1,'busy':self.occupied,'fps':25,'blockSamples':self.engine.samples})
     async def websocket(self,request):
         ws=web.WebSocketResponse(heartbeat=20,max_msg_size=65536)
         await ws.prepare(request)
         claimed=False;worker=None;queue=asyncio.Queue(maxsize=3);epoch=0;reset_pending=False;closed=False
         started=time.monotonic();frames_sent=0;session=None
+        neutral_mode=False;lookahead_samples=0;neutral_epoch=None
         fc={'seq':0,'inflight':{},'flow':False,'lvl':0,'q':JPEG_QUALITY,'good':0,'min_rtt':None,'bytes':0}
         dur=self.engine.samples/16000
         async def send_blocks():
-            nonlocal reset_pending,frames_sent
+            nonlocal reset_pending,frames_sent,neutral_epoch
             next_idle=time.monotonic()
             loop=asyncio.get_running_loop()
             while not closed and not ws.closed:
@@ -78,25 +81,42 @@ class Service:
                 try: item=queue.get_nowait()
                 except asyncio.QueueEmpty:
                     now=time.monotonic(); blocked=fc['flow'] and len(inf)>=2
+                    if neutral_mode and neutral_epoch==epoch:
+                        try: item=await asyncio.wait_for(queue.get(),timeout=.1)
+                        except asyncio.TimeoutError: continue
                     timeout=.02 if blocked else max(.001,next_idle-now)
-                    try: item=await asyncio.wait_for(queue.get(),timeout=timeout)
-                    except asyncio.TimeoutError:
-                        if blocked: continue
-                        item={'id':0,'epoch':epoch,'validSamples':self.engine.samples,'last':False,'pcm':bytes(self.engine.samples*2)}
+                    if item is None:
+                        try: item=await asyncio.wait_for(queue.get(),timeout=timeout)
+                        except asyncio.TimeoutError:
+                            if blocked: continue
+                            item={'id':0,'epoch':epoch,'validSamples':self.engine.samples,'last':False,'pcm':bytes(self.engine.samples*2)}
                 if item['epoch']!=epoch: continue
                 if item['id'] and fc['flow']:
                     t_wait=time.monotonic()
                     while len(fc['inflight'])>=3 and time.monotonic()-t_wait<3 and not ws.closed: await asyncio.sleep(.01)
-                generation=epoch;reset=reset_pending;reset_pending=False
-                pcm=np.frombuffer(item['pcm'],dtype='<i2').astype('float32')/32768
-                frames,model_ms=await loop.run_in_executor(self.pool,self.engine.generate,session,pcm,reset)
+                generation=epoch
+                neutral=neutral_mode and item['id']==0
+                if neutral:
+                    # One actual reference image per epoch; no CUDA speech inference during silence.
+                    frames=[self.engine.neutral_frame];model_ms=0
+                else:
+                    reset=reset_pending;reset_pending=False
+                    pcm=np.frombuffer(item['pcm'],dtype='<i2').astype('float32')/32768
+                    frames,model_ms=await loop.run_in_executor(self.pool,self.engine.generate,session,pcm,reset,item.get('lookahead'))
                 if generation!=epoch or ws.closed:continue
                 fc['seq']+=1;seq=fc['seq'];px,q=LADDER[fc['lvl']]
                 meta={'type':'block','id':item['id'],'epoch':epoch,'index':item.get('index',0),'last':item['last'],'validSamples':item['validSamples'],'fps':25,'modelMs':model_ms,'seq':seq,'q':q,'px':px}
+                if neutral: meta['idleHold']=True
                 data=await loop.run_in_executor(self.pool,packet,meta,item['pcm'],frames,q,px)
+                if generation!=epoch or ws.closed:continue
                 fc['inflight'][seq]=(time.monotonic(),len(data),bool(item['id']));fc['bytes']+=len(data)
                 await ws.send_bytes(data);frames_sent+=len(frames)
-                if item['id']:self.log(event='block',epoch=epoch,segment=item['id'],index=item.get('index',0),frames=len(frames),model_ms=model_ms,bytes=len(data),q=q,seq=seq,prepare_calls=session.prepare_calls)
+                if neutral:
+                    neutral_epoch=generation
+                    self.log(event='neutral_reference',epoch=generation,seq=seq,bytes=len(data))
+                elif item['id']:
+                    self.log(event='block',epoch=epoch,segment=item['id'],index=item.get('index',0),frames=len(frames),model_ms=model_ms,bytes=len(data),q=q,seq=seq,prepare_calls=session.prepare_calls,lookahead_samples=0 if item.get('lookahead') is None else len(item['lookahead']))
+                    if neutral_mode and item['last']: reset_pending=True
                 else: next_idle=max(next_idle+dur,time.monotonic())
         def on_ack(data):
             v=fc['inflight'].pop(data.get('seq'),None)
@@ -114,12 +134,16 @@ class Service:
         try:
             auth=await asyncio.wait_for(ws.receive_json(),timeout=10)
             claims=verify_token(auth.get('token',''),self.key)
+            caps=auth.get('capabilities')
+            if not isinstance(caps,list): caps=[]
+            neutral_mode='neutral-hold-v1' in caps and 'lookahead-v1' in caps and self.engine.lookahead_samples>0
+            lookahead_samples=self.engine.lookahead_samples if neutral_mode else 0
             self.used={k:v for k,v in self.used.items() if v>time.time()}
             if claims['sid'] in self.used: raise ValueError('token_already_used')
             if self.occupied: await ws.send_json({'type':'error','message':'Sarah está en otra sesión de evaluación.'});return ws
             self.occupied=True;claimed=True;self.used[claims['sid']]=claims['exp']
             loop=asyncio.get_running_loop();session=await loop.run_in_executor(self.pool,self.engine.create,claims['sid'])
-            await ws.send_json({'type':'ready','samples':self.engine.samples,'fps':25,'maxSeconds':self.max_seconds,'flow':'ack'})
+            await ws.send_json({'type':'ready','samples':self.engine.samples,'fps':25,'maxSeconds':self.max_seconds,'flow':'ack','idleHold':neutral_mode,'lookaheadSamples':lookahead_samples})
             self.log(event='session_open',prepare_calls=session.prepare_calls)
             async def guarded_worker():
                 try: await send_blocks()
@@ -146,7 +170,13 @@ class Service:
                     valid=data.get('validSamples',self.engine.samples)
                     if not isinstance(valid,int) or not 0<valid<=self.engine.samples:raise ValueError('invalid_length')
                     if queue.full():raise ValueError('input_backpressure')
-                    queue.put_nowait({**data,'validSamples':valid,'pcm':pcm,'last':data.get('last') is True})
+                    future=None
+                    if 'lookaheadPcm' in data:
+                        if not lookahead_samples: raise ValueError('lookahead_not_negotiated')
+                        raw=base64.b64decode(data['lookaheadPcm'],validate=True)
+                        if not 0<len(raw)<=lookahead_samples*2 or len(raw)%2: raise ValueError('invalid_lookahead')
+                        future=np.frombuffer(raw,dtype='<i2').astype('float32')/32768
+                    queue.put_nowait({**data,'validSamples':valid,'pcm':pcm,'lookahead':future,'last':data.get('last') is True})
                 elif data.get('type')=='ack':on_ack(data)
                 elif data.get('type')=='close':break
         except (ValueError,KeyError,TypeError,asyncio.TimeoutError):

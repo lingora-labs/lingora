@@ -172,3 +172,26 @@ try{
  assert.equal(r.geminiRecovering,false)
 }finally{globalThis.fetch=oldFetch;globalThis.WebSocket=oldWS}
 console.log('PASS output hardware clock, bounded fallback, no premature completion, isolated 1011 reconnect with fresh restricted voice token')
+
+// Only negotiated IMTalker sessions wait for real future audio. It is never played twice.
+ctx.currentTime=200;calls.length=0;wsMessages.length=0
+const look=makeOutput(false);look.samples=7680;look.lookaheadSamples=7680;look.neutralMode=true
+const firstHalf=Buffer.alloc(11520*2,1),nextHalf=Buffer.alloc(11520*2,2)
+look.push(firstHalf.toString('base64'),'audio/pcm;rate=24000')
+assert.equal(wsMessages.length,0)
+look.push(nextHalf.toString('base64'),'audio/pcm;rate=24000')
+assert.equal(wsMessages.length,1);assert.equal(wsMessages[0].last,false)
+assert.equal(Buffer.from(wsMessages[0].lookaheadPcm,'base64').length,15360)
+assert.equal(look.playQueue[0].pcm.length,11520);assert.equal(look.segments[0].pcm.length,11520)
+look.endTurn()
+assert.equal(wsMessages.length,2);assert.equal(wsMessages[1].last,true)
+assert.equal(wsMessages[1].lookaheadPcm,undefined);assert.equal(look.audioPendingSeconds,.96)
+look.interrupt()
+let neutralPaint=0
+const neutral=makeOutput(false);neutral.neutralMode=true;neutral.neutralImage={width:512,height:512,close(){}}
+neutral.canvas={width:512,height:512,getContext:()=>({drawImage(){neutralPaint++}})}
+neutral.started=true
+assert.equal(neutral.showNeutral(1000),true);assert.equal(neutral.showNeutral(1040),true)
+assert.equal(neutralPaint,1);assert.equal(neutral.metrics.neutralDraws,1);assert.equal(neutral.metrics.neutralHoldMs,40)
+assert.equal(neutral.metrics.frames,undefined,'no artificial motion FPS')
+console.log('PASS IMTalker negotiated real acoustic lookahead, single neutral reference, no fake motion FPS')
