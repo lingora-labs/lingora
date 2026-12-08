@@ -66,6 +66,8 @@ export class GeminiGpuOutput {
       this.recovering=false;this.error('No se pudo recuperar el vídeo de Sarah.')
     }
   }
+  // Bounded fallback chunks (0.5 s): never one long pre-scheduled buffer.
+  queueAudio(pcm,rate){const n=Math.max(1,Math.round(rate*.5));for(let i=0;i<pcm.length;i+=n)this.audioQueue.push({pcm:pcm.subarray(i,i+n),rate})}
   get hasAudio(){return this.sources.size>0||this.audioPendingSeconds>0}
   closeImages(images){for(const im of images||[])im.close()}
   clearFrames(){for(const f of this.frames)f.image.close();this.frames=[];this.idleAt=this.ctx.currentTime}
@@ -74,9 +76,9 @@ export class GeminiGpuOutput {
     this.videoFailed=true;this.recovering=false;this.connection=(this.connection||0)+1;this.metrics.videoFailures=(this.metrics.videoFailures||0)+1;clearTimeout(this.timer);this.reject(Error(message))
     this.blocks.clear();this.clearFrames()
     // Preserve every queued native sample in its original order, never an unmatched mouth animation.
-    for(const b of this.playQueue){this.closeImages(b.images);this.audioQueue.push({pcm:b.pcm,rate:b.rate})}
+    for(const b of this.playQueue){this.closeImages(b.images);this.queueAudio(Int16Array.from(b.pcm),b.rate)}
     this.playQueue=[]
-    for(const s of this.segments)if(s.pcm.length)this.audioQueue.push({pcm:Int16Array.from(s.pcm),rate:s.rate})
+    for(const s of this.segments)if(s.pcm.length)this.queueAudio(Int16Array.from(s.pcm),s.rate)
     this.segments=[];this.segment=null
     try{this.ws.close()}catch{}
     this.status({gpuVideo:false,gpuLabel:message+' · solo audio',message})
@@ -147,7 +149,7 @@ export class GeminiGpuOutput {
     try{
       // Pace one real renderer acknowledgement at a time. The idle stream may
       // already be filling the tunnel; never add a second outstanding request.
-      while(this.blocks.size<1&&this.playQueue.length<3&&this.next-now<2.2){
+      while(this.blocks.size<(this.samples<=8000?2:1)&&this.playQueue.length<4&&this.next-now<2.2){
         const s=this.segments[0];if(!s)return
         const need=Math.round(this.samples*s.rate/16000)
         if(!s.pcm.length){if(s.ended){this.segments.shift();continue}return}
@@ -171,6 +173,10 @@ export class GeminiGpuOutput {
     const n=new DataView(buffer).getUint32(0,true)
     if(n>4096||4+n>buffer.byteLength)throw Error('invalid_header')
     const m=JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,4,n)))
+    // Flow control: acknowledge every packet on arrival so the GPU never queues video the link cannot carry.
+    if(Number.isSafeInteger(m.seq)&&this.ws?.readyState===WebSocket.OPEN){this.ws.send(JSON.stringify({type:'ack',seq:m.seq}));this.metrics.acks=(this.metrics.acks||0)+1}
+    this.metrics.transportBytes=(this.metrics.transportBytes||0)+buffer.byteLength
+    if(Number.isSafeInteger(m.q))this.metrics.minJpegQuality=Math.min(this.metrics.minJpegQuality||100,m.q);if(Number.isSafeInteger(m.px))this.metrics.minVideoPx=Math.min(this.metrics.minVideoPx||4096,m.px)
     if(m.type!=='block'||m.epoch!==this.epoch)return
     if(m.fps!==this.fps||!Array.isArray(m.frameSizes)||m.frameSizes.length<1||m.frameSizes.length>64||m.audioBytes!==this.samples*2)throw Error('invalid_geometry')
     const block=m.id===0?null:this.blocks.get(m.id)
@@ -230,7 +236,7 @@ export class GeminiGpuOutput {
       const lane=frame.speech?'speechFrames':'idleFrames';this.metrics[lane]++
       if(this.lastDraw){const gap=Math.round(wall-this.lastDraw);this.metrics.maxFrameGapMs=Math.max(this.metrics.maxFrameGapMs,gap);this.frozenMs+=Math.max(0,gap-650)}
       this.lastDraw=wall
-      if(!this.visible){this.visible=true;this.status({gpuVideo:true,gpuLabel:this.canvas.width+' × '+this.canvas.height+' · GPU FlashHead persistente'})}
+      if(!this.visible){this.visible=true;this.status({gpuVideo:true,gpuLabel:this.canvas.width+' × '+this.canvas.height+' · GPU '+(this.info?.engine||'FlashHead')+' persistente'})}
       if(!this.started){this.started=true;clearTimeout(this.timer);this.resolve()}
     }else if(!this.videoFailed&&this.visible&&wall-this.lastDraw>650){this.visible=false;this.status({gpuVideo:this.started,gpuLabel:'Último fotograma · vídeo retrasado'})}
     this.raf=requestAnimationFrame(this.draw)
