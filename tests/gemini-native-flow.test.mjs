@@ -621,3 +621,26 @@ async function testPhysicalLiveness(make){
 }
 await testPhysicalLiveness(makeReplayController)
 console.log('PASS P0-A physical liveness: lost provider activity, noise/playback exclusion, premature provider end, bounded native replay')
+
+
+async function testPartialReplayRefused(make){
+ const clock=fakeLifecycleClock(),wire=[];let delegates=0
+ const WS=class{static OPEN=1;constructor(){this.readyState=1}send(s){wire.push(JSON.parse(s))}close(){this.readyState=3}}
+ const ctl=make(clock,()=>{},async()=>{delegates++;return 'No debe hablar.'},WS,async()=>({ok:true,json:async()=>({token:'auth_tokens/test'})}))
+ const r={access:'test',ready:true,tokenRequestMs:-20000,metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,ctx:{sampleRate:48000},gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0},push(){},endTurn(){}},ws:new WS()}
+ const flush=async()=>{for(let i=0;i<48;i++)await Promise.resolve()}
+ const frame=async(voiced,n)=>{for(let i=0;i<n;i++){clock.advance(20);ctl.physical(r,{data:'AAAA',ms:20,at:clock.performance.now(),voiced},voiced?-22:-90);await flush()}}
+ const ev=type=>ctl.inject(r,{voiceActivity:{type}})
+ await frame(true,30);await frame(false,95);assert.equal(r.nativeReplay.phase,'connecting')
+ ctl.inject(r,{setupComplete:{}});await flush();ev('ACTIVITY_START')
+ clock.advance(20);await flush();ev('ACTIVITY_END')
+ ctl.inject(r,{toolCall:{functionCalls:[{id:'truncated',name:'consultar_sol',args:{intent:'H',acoustic:{status:'not_requested',source:'current'}}}]}})
+ await flush()
+ for(let i=0;i<200&&r.nativeReplay;i++){clock.advance(20);await flush()}
+ assert.equal(delegates,0,'a truncated replay cannot buy a Tutor response')
+ assert.equal(r.metrics.nativeReplayFailures,1)
+ assert.equal(r.turns.at(-1).failure,'replay_unverified')
+ assert.equal(wire.flatMap(x=>x.toolResponse?.functionResponses??[]).length,0)
+}
+await testPartialReplayRefused(makeReplayController)
+console.log('PASS P0-A replay integrity: premature completion after only a fragment never dispatches Sol')

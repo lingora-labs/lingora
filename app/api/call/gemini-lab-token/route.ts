@@ -54,7 +54,7 @@ export async function POST(req:NextRequest){
         if(t.evidenceAcknowledged===true)row.evidenceAcknowledged=true
         if(t.replayAttempted===true)row.replayAttempted=true
         if(typeof t.replayOf==='string'&&/^[a-z0-9-]{1,80}$/.test(t.replayOf))row.replayOf=t.replayOf
-        if(['acoustic_receipt','stream_incomplete','tutor_unverified','request_failed','cleanup_timeout','first_speech_timeout','provider_activity_missing','provider_ended_during_voice'].includes(t.failure))row.failure=t.failure
+        if(['acoustic_receipt','stream_incomplete','tutor_unverified','request_failed','cleanup_timeout','first_speech_timeout','provider_activity_missing','provider_ended_during_voice','replay_unverified'].includes(t.failure))row.failure=t.failure
         for(const k of ['activityStartMs','activityEndMs','physicalEndMs','solStartMs','solResultMs','delegatedMs','firstAudioMs','playbackMs','providerDoneMs','finishedMs'])if(Number.isSafeInteger(t[k])&&t[k]>=0&&t[k]<=1000000000)row[k]=t[k]
         console.info('[sarah-av-turn]',JSON.stringify(row))
       }

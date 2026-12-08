@@ -120,7 +120,7 @@ function observePhysicalCapture(r,frame,db){
   }
 }
 function captureActivity(r,turn){
-  if(r.nativeReplay){turn.replayOf=r.nativeReplay.originalId;r.nativeReplay.activityId=turn.id;return}
+  if(r.nativeReplay){turn.replayOf=r.nativeReplay.originalId;r.nativeReplay.activityId=turn.id;r.nativeReplay.activityCount=(r.nativeReplay.activityCount||0)+1;return}
   const frames=(r.captureRing||[]).filter(f=>f.at>=(r.previousActivityEndAt??-Infinity)).slice()
   r.nativeCapture={turnId:turn.id,frames,ms:frames.reduce((sum,f)=>sum+f.ms,0),voiced:frames.some(f=>f.voiced),complete:false,overflow:false}
 }
@@ -155,6 +155,7 @@ async function feedNativeReplay(r,job,ws){
   try{
     for(const frame of job.frames){
       if(current!==r||r.nativeReplay!==job||job.cancelled||r.ws!==ws||!r.ready)return
+      if(frame.voiced&&r.activityTurn?.replayOf===job.originalId&&r.activityTurn.activityEndMs!==undefined)job.postEndVoicedMs=(job.postEndVoicedMs||0)+frame.ms
       if(!send(r,{realtimeInput:{audio:{data:frame.data,mimeType:'audio/pcm;rate=16000'}}}))throw Error('replay_send_failed')
       await new Promise(resolve=>setTimeout(resolve,frame.ms))
     }
@@ -336,7 +337,9 @@ async function askSol(r,call){
     if(replay){
       await replay.feedDone
       if(current!==r||r.nativeReplay!==replay||replay.cancelled||r.calls.get(id)!==ctrl||ctrl.signal.aborted)return
-      if(turn.activityEndMs===undefined){closeTurn(turn,'no_delegation');settleTool(r,id,null,'cancelled');replayFailure(r,replay);return}
+      if(turn.activityEndMs===undefined||replay.activityCount!==1||replay.activityId!==turn.id||(replay.postEndVoicedMs||0)>=POST_END_VOICE_MS){
+        closeTurn(turn,'no_delegation');turn.failure='replay_unverified';settleTool(r,id,null,'cancelled');replayFailure(r,replay);return
+      }
     }
     if(!await waitForTurn(ctrl.signal,nativeDispatchDelay(r.activityEndedAt,performance.now())))return
     if(current!==r||r.calls.get(id)!==ctrl||r.activityOpen){if(r.calls.get(id)===ctrl)cancel(r,[id],'activity_start',r.activityOpen);return}
