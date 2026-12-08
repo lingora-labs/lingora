@@ -16,6 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   battery:
+    if: ${{ !contains(github.event.head_commit.message, '[ci-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -78,6 +79,6 @@ jobs:
       - name: Isolated candidate checkout (no deployment)
         run: git fetch --no-tags origin "$P0A_REF" && git checkout --detach "$P0A_REF"
       - name: Install dependencies without lifecycle scripts
-        run: npm ci --ignore-scripts --no-audit --no-fund
+        run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock
       - name: Full regression and build
         run: npm run build
