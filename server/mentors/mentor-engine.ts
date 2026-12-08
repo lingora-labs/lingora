@@ -662,7 +662,7 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
      const reply=(closed as {reply:string}).reply
      if(!spoken.trim()&&reply.trim()){spoken=reply;yield reply}
      signals.push(...(closed as {artifacts:ArtifactSignal[]}).artifacts)
-     if(nativeFocusEnabled&&!params.signal?.aborted)wrapped.nativeTutorFocus=resolveNativeFocusDeclarations(nativeFocusDeclarations,spoken)
+     if(nativeFocusEnabled&&!params.signal?.aborted)box.w!.nativeTutorFocus=resolveNativeFocusDeclarations(nativeFocusDeclarations,spoken)
    }else if(!spoken.trim()){fail('empty_response');yield fallback}
  })() as MentorStream
  box.w=wrapped
