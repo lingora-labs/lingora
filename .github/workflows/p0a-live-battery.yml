@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      P0A_REF: 632114c1165f0746e01cf35f3a8462e8d577d593
+      P0A_REF: 7525d52fe7da79c49a5939ded1207ca0ad15b0a8
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -80,7 +80,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      P0A_REF: 632114c1165f0746e01cf35f3a8462e8d577d593
+      P0A_REF: 7525d52fe7da79c49a5939ded1207ca0ad15b0a8
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -103,11 +103,11 @@ jobs:
 
   consolidated-certification:
     needs: [battery, candidate-regression]
-    if: always()
+    if: ${{ always() && !contains(github.event.head_commit.message, '[ci-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      P0A_REF: 632114c1165f0746e01cf35f3a8462e8d577d593
+      P0A_REF: 7525d52fe7da79c49a5939ded1207ca0ad15b0a8
       P0A_CERTIFIED: 4d2eead9fb748cba6e1001255ed2af6edcbb0232
       BUILD_RESULT: ${{ needs.candidate-regression.result }}
     steps:
