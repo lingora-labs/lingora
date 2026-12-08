@@ -19,7 +19,7 @@ const REPO=path.resolve(HERE,'../..')
 const require=createRequire(import.meta.url)
 const ts=require('typescript')
 const argv=process.argv.slice(2),opt=(k,d)=>{const i=argv.indexOf('--'+k);return i>=0?argv[i+1]:d}
-const REF=opt('ref','4d2eead9fb748cba6e1001255ed2af6edcbb0232')
+const REF=opt('ref','f2906ddba60657782c3f398bd85bbec7e8445aed')
 const OUT=path.resolve(opt('out','p0a-out'))
 const WAVDIR=path.resolve(opt('wav-dir',path.join(HERE,'wav')))
 const PREVIEW=(process.env.LINGORA_P0A_PREVIEW||'https://lingora-egoxbbdzx-adolfobalaguer7-1860s-projects.vercel.app').replace(/\/$/,'')
@@ -314,9 +314,24 @@ const S={
   },
   pass:(o,c)=>Boolean(c.orphanExpired&&o.R.orphanProbe?.freshConnection&&o.R.orphanProbe?.orphanOutcome==='no_delegation'&&o.R.orphanProbe?.originalSol===0&&o.R.orphanProbe?.replayOutcome==='played'&&o.r.metrics.nativeReplayAttempts===1&&o.r.metrics.nativeReplayDispatches===1&&o.r.metrics.nativeReplayResults===1&&o.R.sol.filter(x=>x.turnId===o.R.orphanProbe?.replayId).length===1&&!o.R.faultProbe.ids.some(id=>hasResult(o.R,id))&&c.noOverlap)},
  pronunciation_focus:{desc:'P0-B: acento sintetico etiquetado (favorita: segunda y tercera silaba), objetivo tipado del Tutor simulado, observacion real de Gemini. No certifica voces humanas.',sol:k=>({delayMs:800,answer:k<=2?'Repite favorita. Presta atención a su acento.':'Terminamos el ejercicio.',focus:k<=2?{word:'favorita',feature:'stress'}:null}),
-  run:async c=>{for(const i of [11,12,13]){const turn=await c.sayTurn(i);if(turn?.outcome!=='played')return;await c.sleep(1500)}},
+  run:async c=>{
+    c.R.pronunciationSteps=[]
+    for(const i of [11,12,13]){
+      const original=await c.sayTurn(i)
+      let turn=original
+      if(original?.outcome==='no_delegation'&&original.replayAttempted){
+        // Do not end the call during the controller's already initiated recovery.
+        await c.waitFor(()=>(c.r.turns||[]).some(x=>x.replayOf===original.id&&x.outcome),65000,'pronunciation_recovery_terminal')
+        turn=(c.r.turns||[]).find(x=>x.replayOf===original.id&&x.outcome)
+      }
+      const step={fixture:i,originalId:original?.id??null,finalId:turn?.id??null,outcome:turn?.outcome??'missing'}
+      c.R.pronunciationSteps.push(step);c.R.ev('pronunciation_step',step)
+      if(turn?.outcome!=='played')return
+      await c.sleep(1500)
+    }
+  },
   exercised:R=>R.sol.length>=3,
-  pass:(o,c)=>{const R=o.R,reports=R.sol.map(x=>x.acousticReport),targets=R.timeline.filter(x=>x.ev==='tool_response_result').map(x=>x.nativeFocus);return c.played===3&&R.sol.length===3&&c.noOverlap&&[0,1].every(i=>targets[i]?.word==='favorita'&&targets[i]?.feature==='stress')&&targets[2]===null&&[2,3].every((expected,i)=>{const e=reports[i+1];return e?.status==='observed'&&e.source==='current'&&e.word?.toLocaleLowerCase()==='favorita'&&e.feature==='stress'&&e.focus?.word==='favorita'&&e.focus?.feature==='stress'&&e.stress?.syllableCount===4&&e.stress?.heardStressIndex===expected})}},
+  pass:(o,c)=>{const R=o.R,reports=R.sol.map(x=>x.acousticReport),targets=R.timeline.filter(x=>x.ev==='tool_response_result').map(x=>x.nativeFocus);return c.played===3&&R.sol.length===3&&c.noOverlap&&R.pronunciationSteps?.length===3&&R.pronunciationSteps.every((step,i)=>step.fixture===11+i&&step.finalId===R.sol[i].turnId&&step.outcome==='played')&&[0,1].every(i=>targets[i]?.word==='favorita'&&targets[i]?.feature==='stress')&&targets[2]===null&&[2,3].every((expected,i)=>{const e=reports[i+1];return e?.status==='observed'&&e.source==='current'&&e.word?.toLocaleLowerCase()==='favorita'&&e.feature==='stress'&&e.focus?.word==='favorita'&&e.focus?.feature==='stress'&&e.stress?.syllableCount===4&&e.stress?.heardStressIndex===expected})}},
  limpieza_bloqueada:{desc:'Sol 1 cancelado tarda 24 s en cerrar (persistencia): el turno 2 no debe solapar escritor; tope 5 s (cleanup_blocked); turno 3 tras cierre OK.',sol:k=>k===1?{delayMs:40000,cleanupMs:24000}:{delayMs:800},
   exercised:R=>{const a=firstEvent(R,'sol_abort_signal'),z=firstEvent(R,'sol_aborted_settled');return Boolean(a&&z&&R.timeline.some(x=>x.ev==='tool_call'&&x.t>a.t&&x.t+5350<=z.t))},
   run:async c=>{await c.say(5);await c.waitFor(()=>c.R.has('sol_dispatch'),30000,'dispatch');await c.sleep(1500);await c.say(4);await c.waitFor(()=>c.R.has('sol_aborted_settled'),40000,'cleanup');await c.sleep(1500);await c.say(7);await c.waitFor(()=>c.played()>=1,30000,'turn3_played');await c.sleep(1000)},

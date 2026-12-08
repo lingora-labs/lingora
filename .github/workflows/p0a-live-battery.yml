@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      P0A_REF: 4d2eead9fb748cba6e1001255ed2af6edcbb0232
+      P0A_REF: f2906ddba60657782c3f398bd85bbec7e8445aed
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -48,7 +48,7 @@ jobs:
           LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
         run: |
           echo "::add-mask::$LINGORA_P0A_ACCESS"
-          node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out
+          node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out --scenarios pronunciation_focus
       - name: Guard — no secret or token in results
         if: always()
         env:
@@ -79,7 +79,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      P0A_REF: 4d2eead9fb748cba6e1001255ed2af6edcbb0232
+      P0A_REF: f2906ddba60657782c3f398bd85bbec7e8445aed
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
