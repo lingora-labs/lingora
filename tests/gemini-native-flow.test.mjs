@@ -29,8 +29,8 @@ assert.ok(source('server/api/chat-entry.ts').includes("?'gemini-native-delegatio
 console.log('PASS explicit bounded audio-only fallback, native PCM, interruption and next turn; native delegation contract')
 
  // Real controller lifecycle exercised with simulated provider activity; no billed audio.
- const controllerSource=source('app/beta/voice/gemini-sarah-session.js').replace(/^import .*;$/gm,'').replace('export function','function').replace('return {start,stop,toggleMute,evidence:()=>evidence.slice()}','return {start,stop,toggleMute,evidence:()=>evidence.slice(),inject:(r,m)=>{current=r;handleMessage(r,m)},recover:(r,ws,code)=>{current=r;return recoverGemini(r,ws,code)},expire:(r,turn)=>{current=r;clearDelegationWatch(r);expireDelegation(r,turn)},capture:(r,frame)=>{current=r;rememberNativeCapture(r,frame)},gate:(r,voiced)=>replayMicGate(r,voiced)}')
- const makeController=new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]))
+ const controllerSource=source('app/beta/voice/gemini-sarah-session.js').replace(/^import .*;$/gm,'').replace('export function','function').replace('return {start,stop,toggleMute,evidence:()=>evidence.slice()}','return {start,stop,toggleMute,evidence:()=>evidence.slice(),inject:(r,m)=>{current=r;handleMessage(r,m)},recover:(r,ws,code)=>{current=r;return recoverGemini(r,ws,code)},expire:(r,turn)=>{current=r;clearDelegationWatch(r);expireDelegation(r,turn)},capture:(r,frame)=>{current=r;rememberNativeCapture(r,frame)},physical:(r,frame,db)=>{current=r;if(!r.nativeReplay){rememberNativeCapture(r,frame);observePhysicalCapture(r,frame,db)}},gate:(r,voiced)=>replayMicGate(r,voiced)}')
+ const makeController=new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus','Vad','VAD_DEFAULTS',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]),load('app/beta/voice/vad.ts').Vad,load('app/beta/voice/vad.ts').VAD_DEFAULTS)
  const ui=[],controller=makeController(p=>ui.push(p),async()=>'',()=>null)
  let cuts=0
  const state={metrics:{nativeInterruptions:0},approved:false,interrupted:false,calls:new Map(),gpu:{sources:new Set([1]),interrupt(){cuts++;this.sources.clear();return 1}}}
@@ -336,7 +336,7 @@ async function testLifecycleClock(make,deadline){
  assert.equal(clock.pending(),0)
 }
 const deadline=Number(source('app/beta/voice/gemini-sarah-session.js').match(/const NO_DELEGATION_MS=(\d+)/)[1])
-const makeClockController=(clock,notify,delegate)=>new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus','performance','setTimeout','clearTimeout',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]),clock.performance,clock.setTimeout,clock.clearTimeout)(notify,delegate,()=>null)
+const makeClockController=(clock,notify,delegate)=>new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus','Vad','VAD_DEFAULTS','performance','setTimeout','clearTimeout',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]),load('app/beta/voice/vad.ts').Vad,load('app/beta/voice/vad.ts').VAD_DEFAULTS,clock.performance,clock.setTimeout,clock.clearTimeout)(notify,delegate,()=>null)
 await testLifecycleClock(makeClockController,deadline)
 console.log('PASS P0-A actual watchdog callback and both cancellation orders (simulated provider)')
 
@@ -518,7 +518,7 @@ async function testAutomaticNativeReplay(make){
  assert.equal(clock2.pending(),0)
 }
 
-const makeReplayController=(clock,notify,delegate,WS,fetcher)=>new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus','performance','setTimeout','clearTimeout','WebSocket','fetch',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]),clock.performance,clock.setTimeout,clock.clearTimeout,WS,fetcher)(notify,delegate,()=>null)
+const makeReplayController=(clock,notify,delegate,WS,fetcher)=>new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus','Vad','VAD_DEFAULTS','performance','setTimeout','clearTimeout','WebSocket','fetch',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]),load('app/beta/voice/vad.ts').Vad,load('app/beta/voice/vad.ts').VAD_DEFAULTS,clock.performance,clock.setTimeout,clock.clearTimeout,WS,fetcher)(notify,delegate,()=>null)
 await testAutomaticNativeReplay(makeReplayController)
 console.log('PASS P0-A bounded automatic native replay and physical speech precedence')
 
@@ -585,3 +585,39 @@ async function testCanonicalNativeFocus(make){
 }
 await testCanonicalNativeFocus(makeClockController)
 console.log('PASS P0-B canonical Tutor focus: no sensor-selected target, mismatched feature inconclusive, explicit clear')
+
+
+async function testPhysicalLiveness(make){
+ const clock=fakeLifecycleClock(),wire=[];let delegates=0,tokens=0
+ const WS=class{static OPEN=1;constructor(){this.readyState=1}send(s){wire.push(JSON.parse(s))}close(){this.readyState=3}}
+ const ctl=make(clock,()=>{},async()=>{delegates++;return 'Respuesta.'},WS,async()=>{tokens++;return {ok:true,json:async()=>({token:'auth_tokens/test'})}})
+ const state=()=>({access:'test',ready:true,tokenRequestMs:-20000,metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,ctx:{sampleRate:48000},gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0},push(){},endTurn(){}},ws:new WS()})
+ const r=state(),flush=async()=>{for(let i=0;i<48;i++)await Promise.resolve()}
+ const frame=async(st,voiced,n)=>{for(let i=0;i<n;i++){clock.advance(20);ctl.physical(st,{data:'AAAA',ms:20,at:clock.performance.now(),voiced},voiced?-22:-90);await flush()}}
+ const ev=(st,type)=>ctl.inject(st,{voiceActivity:{type}})
+ const tool=(st,id)=>ctl.inject(st,{toolCall:{functionCalls:[{id,name:'consultar_sol',args:{intent:'Hola',acoustic:{status:'not_requested',source:'current'}}}]}})
+ await frame(r,true,3);await frame(r,false,110);assert.equal(tokens,0,'short noise')
+ r.gpu.hasAudio=true;await frame(r,true,25);r.gpu.hasAudio=false;await frame(r,false,110);assert.equal(tokens,0,'playback echo')
+ await frame(r,true,30);await frame(r,false,95);await flush()
+ assert.equal(tokens,1,'missing VAD fresh token');assert.equal(delegates,0,'no unverified dispatch');assert.equal(r.activityTurn,null)
+ assert.equal(r.turns[0].outcome,'no_provider_activity');assert.equal(r.metrics.physicalMissingActivities,1)
+ assert.equal(r.nativeReplay.phase,'connecting')
+ ctl.inject(r,{setupComplete:{}});await flush();ev(r,'ACTIVITY_START')
+ for(let i=0;i<200&&r.nativeReplay?.phase==='feeding';i++){clock.advance(20);await flush()}
+ assert.equal(r.nativeReplay.phase,'awaiting')
+ ev(r,'ACTIVITY_END');tool(r,'recovered');await flush();clock.advance(350);await flush()
+ assert.equal(delegates,1,'replay delegated');assert.equal(r.metrics.nativeReplayResults,1)
+ assert.equal(r.activityTurn.replayOf,r.turns[0].id)
+ ctl.inject(r,{serverContent:{modelTurn:{parts:[{inlineData:{data:'AAAA',mimeType:'audio/pcm;rate=24000'}}]}}})
+ r.responseTurn.playbackMs=clock.performance.now();ctl.inject(r,{serverContent:{turnComplete:true}})
+ assert.equal(r.activityTurn.outcome,'played')
+ const early=state();await frame(early,true,12);ev(early,'ACTIVITY_START');await frame(early,true,20)
+ ev(early,'ACTIVITY_END');tool(early,'partial');await flush();await frame(early,true,35)
+ assert.equal(delegates,1,'partial text never delegated')
+ await frame(early,false,60);await flush()
+ assert.equal(early.turns[0].outcome,'premature_provider_end');assert.equal(early.metrics.physicalEarlyEnds,1)
+ assert.equal(early.nativeReplay.phase,'connecting');assert.equal(tokens,2,'premature closure fresh token')
+ assert.equal(delegates,1);assert.equal(wire.flatMap(x=>x.toolResponse?.functionResponses??[]).filter(x=>x.id==='partial').length,0)
+}
+await testPhysicalLiveness(makeReplayController)
+console.log('PASS P0-A physical liveness: lost provider activity, noise/playback exclusion, premature provider end, bounded native replay')
