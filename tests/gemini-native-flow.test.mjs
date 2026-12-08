@@ -312,12 +312,13 @@ async function testLifecycleClock(make,deadline){
  ev('ACTIVITY_START');ev('ACTIVITY_END');const old=state.activityTurn
  clock.advance(deadline-1);ev('ACTIVITY_START');clock.advance(1)
  assert.equal(old.outcome,'superseded_before_tool');assert.equal(state.activityTurn.outcome,undefined)
- // Local interruption before provider cancellation: exactly one local terminal reply.
+ // Local VAD interruption: no error injection; explicit provider acknowledgement is tracked.
  ev('ACTIVITY_END');tool('local-first');ev('ACTIVITY_START');cancel('local-first')
  await flush()
- assert.equal(responses('local-first').length,1)
- assert.equal(responses('local-first')[0].response.error,'turn_cancelled')
- assert.equal(state.toolReceipts.get('local-first').state,'answered')
+ assert.equal(responses('local-first').length,0)
+ assert.equal(state.toolReceipts.get('local-first').state,'cancelled')
+ assert.equal(state.metrics.toolVadCancelled,1)
+ assert.equal(state.metrics.toolVadCancellationAcks,1)
  assert.equal(delegates,0)
  // Provider cancellation first: no response to an already cancelled tool.
  ev('ACTIVITY_END');tool('provider-first');cancel('provider-first');ev('ACTIVITY_START')
@@ -354,15 +355,16 @@ async function testInFlightCancellation(make){
   if(providerFirst){cancel('in-flight');ev('ACTIVITY_START')}else{ev('ACTIVITY_START');cancel('in-flight')}
   assert.equal(pending[0].signal.aborted,true)
   assert.equal(r.approved,false)
-  assert.equal(responses('in-flight').length,providerFirst?0:1)
-  assert.equal(r.toolReceipts.get('in-flight').state,providerFirst?'cancelled':'answered')
-  if(!providerFirst)assert.equal(responses('in-flight')[0].response.error,'turn_cancelled')
+  assert.equal(responses('in-flight').length,0)
+  assert.equal(r.toolReceipts.get('in-flight').state,'cancelled')
+  assert.equal(r.metrics.toolVadCancelled||0,providerFirst?0:1)
+  assert.equal(r.metrics.toolVadCancellationAcks||0,providerFirst?0:1)
   // The aborted delegate may finish late despite its AbortSignal. It must never approve audio or publish a second receipt.
   ev('ACTIVITY_END');tool('next');clock.advance(350);await flush()
   assert.equal(calls,1)
   pending[0].resolve('STALE ANSWER');await flush()
   assert.equal(calls,2);assert.equal(r.metrics.solResults,0);assert.equal(r.approved,false)
-  assert.equal(responses('in-flight').length,providerFirst?0:1)
+  assert.equal(responses('in-flight').length,0)
   pending[1].resolve('Respuesta nueva.');await flush()
   assert.equal(r.metrics.solResults,1);assert.equal(r.approved,true)
   assert.equal(responses('next').length,1)
@@ -446,3 +448,28 @@ async function testCoalescedCancellationAndAudioAccounting(make){
 
 await testCoalescedCancellationAndAudioAccounting(makeClockController)
 console.log('PASS P0-A coalesced provider cancellation precedes local activity; every discarded audio chunk is counted')
+
+
+async function testVadWithoutAck(make){
+ const clock=fakeLifecycleClock(),wire=[],pending=[];let calls=0
+ const ctl=make(clock,()=>{},(q,signal)=>{calls++;return new Promise(resolve=>pending.push({signal,resolve}))})
+ const r={metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0}},ws:{readyState:WebSocket.OPEN,send(s){wire.push(JSON.parse(s))}}}
+ const ev=type=>ctl.inject(r,{voiceActivity:{type}})
+ const tool=id=>ctl.inject(r,{toolCall:{functionCalls:[{id,name:'consultar_sol',args:{intent:'Hola',acoustic:{status:'not_requested',source:'current'}}}]}})
+ const flush=async()=>{for(let i=0;i<32;i++)await Promise.resolve()}
+ ev('ACTIVITY_START');ev('ACTIVITY_END');tool('old');clock.advance(350);await flush()
+ assert.equal(calls,1);ev('ACTIVITY_START');assert.equal(pending[0].signal.aborted,true)
+ assert.equal(wire.length,0);assert.equal(r.metrics.toolVadCancelled,1);assert.equal(r.metrics.toolVadCancellationAcks||0,0)
+ pending[0].resolve('STALE');await flush()
+ ev('ACTIVITY_END');clock.advance(5000);await flush()
+ assert.equal(r.activityTurn.outcome,'no_delegation');assert.equal(r.metrics.noDelegationTurns,1)
+ assert.equal(wire.length,0);assert.equal(r.approved,false)
+ ev('ACTIVITY_START');ev('ACTIVITY_END');tool('new');clock.advance(350);await flush()
+ assert.equal(calls,2);pending[1].resolve('Respuesta nueva.');await flush()
+ assert.equal(r.approved,true);assert.equal(r.metrics.solResults,1);assert.equal(wire.length,1)
+ assert.equal(wire[0].toolResponse.functionResponses[0].id,'new')
+ assert.equal(clock.pending(),0)
+}
+
+await testVadWithoutAck(makeClockController)
+console.log('PASS P0-A VAD cancellation without provider acknowledgement: bounded orphan outcome and safe next turn')

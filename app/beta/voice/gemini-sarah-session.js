@@ -36,11 +36,21 @@ function settleTool(r,id,response,terminal){
   const key=sent?'toolAnswered':'toolUndelivered';r.metrics[key]=(r.metrics[key]||0)+1
   return sent
 }
-function cancel(r,ids=null,reason='cancelled'){
+function cancel(r,ids=null,reason='cancelled',providerActivity=false){
   for(const [id,c] of r.calls)if(ids===null||ids.includes(id)){
     if(c.dispatched===false){r.metrics.solPrevented=(r.metrics.solPrevented||0)+1;closeTurn(c.turn,'resumed_before_dispatch')}else closeTurn(c.turn,reason)
     c.abort();r.calls.delete(id)
-    settleTool(r,id,{error:'turn_cancelled'},reason==='provider_cancelled'||reason==='provider_interrupted'?'cancelled':reason==='gemini_disconnected'||current!==r?'undelivered':undefined)
+    // ACTIVITY_START comes from Gemini's VAD (START_OF_ACTIVITY_INTERRUPTS).
+    // Do not inject a tool error into the newly spoken turn. Track the local
+    // cancellation separately from an explicit acknowledgement by the provider.
+    if(providerActivity){
+      const receipt=r.toolReceipts?.get(id)
+      if(receipt?.state==='pending'){
+        receipt.vadCancelled=true
+        r.metrics.toolVadCancelled=(r.metrics.toolVadCancelled||0)+1
+      }
+      settleTool(r,id,null,'cancelled')
+    }else settleTool(r,id,{error:'turn_cancelled'},reason==='provider_cancelled'||reason==='provider_interrupted'?'cancelled':reason==='gemini_disconnected'||current!==r?'undelivered':undefined)
     log('sol_cancelled',{id,dispatched:c.dispatched!==false})
   }
 }
@@ -79,22 +89,22 @@ function waitForCleanup(previous,signal){
   })
 }
 function metricMax(r,key,ms){if(Number.isFinite(ms)&&ms>=0)r.metrics[key]=Math.max(r.metrics[key]||0,Math.round(ms))}
-function cutForSpeech(r){
-  if(r.interrupted)return false;
+function cutForSpeech(r,providerActivity=false){
+  if(r.interrupted&&!r.calls.size)return false;
   if(!r.calls.size&&!r.approved&&!(r.gpu?.hasAudio??r.gpu?.sources.size))return false;
   const hadResponse=r.approved||Boolean(r.gpu?.hasAudio??r.gpu?.sources?.size);
   r.interrupted=true;r.approved=false;r.approvedCall=null;
   // Pending tool requests have not consumed Sol or queued speech.
   if(r.responseTurn?.solStartMs!==undefined)closeTurn(r.responseTurn,'activity_start');
   if(hadResponse)clearAudio(r);
-  cancel(r,null,'activity_start');r.metrics.activityCutoffs=(r.metrics.activityCutoffs||0)+1;
+  cancel(r,null,'activity_start',providerActivity);r.metrics.activityCutoffs=(r.metrics.activityCutoffs||0)+1;
   notify({phase:'listening',message:'Te escucho…'});return true
 }
 function voiceActivity(r,event){
   const now=performance.now();
   if(event.type==='ACTIVITY_START'){
     r.metrics.activityStarts=(r.metrics.activityStarts||0)+1;
-    clearDelegationWatch(r);r.failedActivity=false;r.activityOpen=true;r.activityEndedAt=null;cutForSpeech(r);
+    clearDelegationWatch(r);r.failedActivity=false;r.activityOpen=true;r.activityEndedAt=null;cutForSpeech(r,true);
     if(r.activityTurn&&r.activityTurn.solStartMs===undefined&&!r.activityTurn.outcome)closeTurn(r.activityTurn,'superseded_before_tool')
     r.turnTiming=null;r.activityTurn=newTurn(r);
   }else if(event.type==='ACTIVITY_END'){
@@ -171,7 +181,7 @@ async function askSol(r,call){
   r.interrupted=false
   try{
     if(!await waitForTurn(ctrl.signal,nativeDispatchDelay(r.activityEndedAt,performance.now())))return
-    if(current!==r||r.calls.get(id)!==ctrl||r.activityOpen){if(r.calls.get(id)===ctrl)cancel(r,[id],'activity_start');return}
+    if(current!==r||r.calls.get(id)!==ctrl||r.activityOpen){if(r.calls.get(id)===ctrl)cancel(r,[id],'activity_start',r.activityOpen);return}
     // Preserve serialization of canonical persistence. Never race a stuck
     // cancelled delegate against another writer or purchase a hidden retry.
     const queueStart=performance.now()
@@ -187,7 +197,7 @@ async function askSol(r,call){
       log('tutor_cleanup_timeout',{id})
       return
     }
-    if(cleanup!=='ready'||r.activityOpen){cancel(r,[id],'activity_start');return}
+    if(cleanup!=='ready'||r.activityOpen){cancel(r,[id],'activity_start',r.activityOpen);return}
     // Only actual dispatch is counted as a Sol call.
     ctrl.dispatched=true;turn.solStartMs=stamp();r.metrics.solCalls++;
     r.metrics[acousticMetric]=(r.metrics[acousticMetric]||0)+1
@@ -231,7 +241,7 @@ function handleMessage(r,m){
   if(m.error){log('provider_error',{code:m.error.code,status:m.error.status});if([429,500,503].includes(m.error.code)||['INTERNAL','UNAVAILABLE','RESOURCE_EXHAUSTED'].includes(m.error.status)){void recoverGemini(r,r.ws,1011)}else finish(r,'Error de Gemini');return}
   if(m.setupComplete!==undefined){clearTimeout(r.connectTimer);r.ready=true;r.geminiRecovering=false;notify({phase:r.gpu?.hasAudio?'speaking':'listening',message:r.gpu?.hasAudio?'Sarah está hablando…':'Te escucho…'});log('setup_complete',{model:MODEL,mode:r.mode});return}
   if(m.sessionResumptionUpdate){const u=m.sessionResumptionUpdate;r.resumeHandle=u.resumable===true&&typeof u.newHandle==='string'&&u.newHandle.length<=1800?u.newHandle:undefined}
-  if(m.toolCallCancellation){const ids=m.toolCallCancellation.ids||[];const active=ids.some(id=>r.calls.has(id)||r.approvedCall===id);cancel(r,ids,'provider_cancelled');if(active){closeTurn(r.responseTurn,'provider_cancelled');r.approved=false;if(!r.interrupted){r.interrupted=true;clearAudio(r)}notify({phase:'listening',message:'Te escucho…'})}log('tool_cancellation',{ids})}
+  if(m.toolCallCancellation){const ids=m.toolCallCancellation.ids||[];for(const id of ids){const entry=r.toolReceipts?.get(id);if(entry?.vadCancelled&&!entry.providerAcknowledged){entry.providerAcknowledged=true;r.metrics.toolVadCancellationAcks=(r.metrics.toolVadCancellationAcks||0)+1}}const active=ids.some(id=>r.calls.has(id)||r.approvedCall===id);cancel(r,ids,'provider_cancelled');if(active){closeTurn(r.responseTurn,'provider_cancelled');r.approved=false;if(!r.interrupted){r.interrupted=true;clearAudio(r)}notify({phase:'listening',message:'Te escucho…'})}log('tool_cancellation',{ids})}
   if(m.voiceActivity)voiceActivity(r,m.voiceActivity);
   const c=m.serverContent;
   if(c){
