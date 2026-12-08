@@ -29,7 +29,7 @@ assert.ok(source('server/api/chat-entry.ts').includes("?'gemini-native-delegatio
 console.log('PASS explicit bounded audio-only fallback, native PCM, interruption and next turn; native delegation contract')
 
  // Real controller lifecycle exercised with simulated provider activity; no billed audio.
- const controllerSource=source('app/beta/voice/gemini-sarah-session.js').replace(/^import .*;$/gm,'').replace('export function','function').replace('return {start,stop,toggleMute,evidence:()=>evidence.slice()}','return {start,stop,toggleMute,evidence:()=>evidence.slice(),inject:(r,m)=>{current=r;handleMessage(r,m)},recover:(r,ws,code)=>{current=r;return recoverGemini(r,ws,code)},expire:(r,turn)=>{current=r;clearDelegationWatch(r);expireDelegation(r,turn)}}')
+ const controllerSource=source('app/beta/voice/gemini-sarah-session.js').replace(/^import .*;$/gm,'').replace('export function','function').replace('return {start,stop,toggleMute,evidence:()=>evidence.slice()}','return {start,stop,toggleMute,evidence:()=>evidence.slice(),inject:(r,m)=>{current=r;handleMessage(r,m)},recover:(r,ws,code)=>{current=r;return recoverGemini(r,ws,code)},expire:(r,turn)=>{current=r;clearDelegationWatch(r);expireDelegation(r,turn)},capture:(r,frame)=>{current=r;rememberNativeCapture(r,frame)},gate:(r,voiced)=>replayMicGate(r,voiced)}')
  const makeController=new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]))
  const ui=[],controller=makeController(p=>ui.push(p),async()=>'',()=>null)
  let cuts=0
@@ -473,3 +473,48 @@ async function testVadWithoutAck(make){
 
 await testVadWithoutAck(makeClockController)
 console.log('PASS P0-A VAD cancellation without provider acknowledgement: bounded orphan outcome and safe next turn')
+
+
+async function testAutomaticNativeReplay(make){
+ const clock=fakeLifecycleClock(),wire=[],ui=[];let delegates=0,tokens=0
+ const WS=class{static OPEN=1;constructor(){this.readyState=1}send(s){wire.push(JSON.parse(s))}close(){this.readyState=3}}
+ const ctl=make(clock,p=>ui.push(p),async()=>{delegates++;return 'Respuesta nueva.'},WS,async()=>{tokens++;return {ok:true,json:async()=>({token:'auth_tokens/test'})}})
+ const makeState=()=>({access:'test',ready:true,tokenRequestMs:-20000,metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,ctx:{sampleRate:48000},gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0}},ws:new WS()})
+ const state=makeState()
+ const flush=async()=>{for(let i=0;i<48;i++)await Promise.resolve()}
+ const ev=type=>ctl.inject(state,{voiceActivity:{type}})
+ const tool=id=>ctl.inject(state,{toolCall:{functionCalls:[{id,name:'consultar_sol',args:{intent:'Hola',acoustic:{status:'not_requested',source:'current'}}}]}})
+ const frame=()=>({data:'AAAA',ms:20,at:clock.performance.now(),voiced:true})
+ ctl.capture(state,frame());ev('ACTIVITY_START');ctl.capture(state,frame());ev('ACTIVITY_END')
+ const original=state.activityTurn
+ clock.advance(5000);await flush()
+ assert.equal(original.outcome,'no_delegation','watchdog')
+ assert.equal(original.replayAttempted,true,'eligible');assert.equal(tokens,1,'token requested')
+ assert.equal(delegates,0,'no original dispatch');assert.equal(state.nativeReplay.phase,'connecting','connecting')
+ ctl.inject(state,{setupComplete:{}});await flush()
+ ev('ACTIVITY_START');clock.advance(20);await flush();clock.advance(20);await flush()
+ assert.equal(state.nativeReplay.phase,'awaiting','feeding complete')
+ ev('ACTIVITY_END');tool('replayed');await flush();clock.advance(350);await flush()
+ assert.equal(delegates,1,'one replay delegate');assert.equal(state.metrics.nativeReplayAttempts,1)
+ assert.equal(state.metrics.nativeReplayDispatches,1);assert.equal(state.metrics.nativeReplayResults,1)
+ assert.equal(state.activityTurn.replayOf,original.id)
+ assert.equal(state.nativeReplay,undefined);assert.equal(state.nativeCapture,undefined)
+ assert.equal(wire.filter(m=>m.realtimeInput?.audio).length,2)
+ assert.equal(wire.flatMap(m=>m.toolResponse?.functionResponses??[]).filter(x=>x.response.result).length,1)
+ tool('duplicate-replay');await flush();assert.equal(delegates,1)
+ assert.equal(clock.pending(),0)
+ // New physical speech during reconnection invalidates the old replay.
+ const clock2=fakeLifecycleClock();let tokens2=0
+ const ctl2=make(clock2,()=>{},async()=>{throw Error('must not delegate')},WS,async()=>{tokens2++;return {ok:true,json:async()=>({token:'auth_tokens/test'})}})
+ const r=makeState()
+ ctl2.capture(r,{data:'AAAA',ms:20,at:clock2.performance.now(),voiced:true});ctl2.inject(r,{voiceActivity:{type:'ACTIVITY_START'}});ctl2.inject(r,{voiceActivity:{type:'ACTIVITY_END'}})
+ clock2.advance(5000);await flush();assert.equal(tokens2,1,'second token requested');assert.equal(r.nativeReplay.phase,'connecting')
+ assert.equal(ctl2.gate(r,true),true);assert.equal(r.nativeReplay.cancelled,true)
+ ctl2.inject(r,{setupComplete:{}});await flush()
+ assert.equal(r.nativeReplay,undefined);assert.equal(r.metrics.solCalls,0);assert.equal(r.metrics.nativeReplaySuperseded,1)
+ assert.equal(clock2.pending(),0)
+}
+
+const makeReplayController=(clock,notify,delegate,WS,fetcher)=>new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','performance','setTimeout','clearTimeout','WebSocket','fetch',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]),clock.performance,clock.setTimeout,clock.clearTimeout,WS,fetcher)(notify,delegate,()=>null)
+await testAutomaticNativeReplay(makeReplayController)
+console.log('PASS P0-A bounded automatic native replay and physical speech precedence')
