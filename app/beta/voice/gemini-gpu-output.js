@@ -3,7 +3,7 @@
 // explicitly reported audio-only fallback preserves native audio if the renderer fails.
 export class GeminiGpuOutput {
   constructor(ctx,canvas,info,onStatus,onFailure,renew){
-    this.ctx=ctx;this.canvas=canvas;this.info=info;this.status=onStatus;this.fail=onFailure;this.renew=renew;this.connection=0;this.recovering=false;this.recoveryAttempts=0;this.maxRecoveries=2
+    this.ctx=ctx;this.canvas=canvas;this.info=info;this.status=onStatus;this.fail=onFailure;this.renew=renew;this.connection=0;this.recovering=false;this.recoveryAttempts=0;this.maxRecoveries=4
     this.epoch=0;this.seq=0;this.samples=info.samples;this.fps=25;this.gpuReady=false
     this.blocks=new Map();this.playQueue=[];this.segments=[];this.segment=null;this.sources=new Set();this.frames=[]
     this.audioQueue=[];this.audioPendingSeconds=0;this.next=ctx.currentTime;this.idleAt=ctx.currentTime;this.speechAt=Infinity
@@ -63,7 +63,10 @@ export class GeminiGpuOutput {
     }catch{
       if(this.closed||this.connection!==generation)return
       this.metrics.gpuReconnectFailures=(this.metrics.gpuReconnectFailures||0)+1
-      this.recovering=false;this.error('No se pudo recuperar el vídeo de Sarah.')
+      this.recovering=false
+      // Transient network stalls: retry with backoff while attempts remain; audio stays queued meanwhile.
+      if(this.recoveryAttempts<this.maxRecoveries){setTimeout(()=>{if(!this.closed&&this.connection===generation)void this.recover(message)},1500*this.recoveryAttempts);return}
+      this.error('No se pudo recuperar el vídeo de Sarah.')
     }
   }
   // Bounded fallback chunks (0.5 s): never one long pre-scheduled buffer.
