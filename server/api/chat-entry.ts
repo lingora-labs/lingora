@@ -296,9 +296,14 @@ export async function POST(req: NextRequest): Promise<NextResponse | Response> {
       const { sanitizeSpeechSamples } = await import('../tools/speech-perception');
       const speechSamples = sanitizeSpeechSamples(body.callSpeech);
       const nativeEvidence = process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF==='ae/7-7-sol-6-1-evaluation-gemini-native-lab'&&(body as {nativeAudioTransport?:unknown}).nativeAudioTransport==='gemini-live' ? (await import('../../lib/voice/call/gemini-protocol')).parseNativeAcousticEvidence((body as {nativeAcoustic?:unknown}).nativeAcoustic) : undefined;
-      if(nativeEvidence) console.info('[native-acoustic]',JSON.stringify({status:nativeEvidence.status,source:nativeEvidence.source,...(nativeEvidence.status==='observed'?{feature:nativeEvidence.feature}:{})}));
+      const nativeBody=body as {nativeTurnId?:unknown;nativePriorAcoustic?:unknown};
+      const nativeTurnId=nativeEvidence&&typeof nativeBody.nativeTurnId==='string'&&/^[a-z0-9-]{1,80}$/.test(nativeBody.nativeTurnId)?nativeBody.nativeTurnId:undefined;
+      const priorRaw=nativeBody.nativePriorAcoustic as {turnId?:unknown;evidence?:unknown}|undefined;
+      const nativePriorAcoustic=nativeTurnId&&priorRaw&&typeof priorRaw.turnId==='string'&&/^[a-z0-9-]{1,80}$/.test(priorRaw.turnId)&&priorRaw.turnId!==nativeTurnId
+        ? {turnId:priorRaw.turnId,evidence:(await import('../../lib/voice/call/gemini-protocol')).parseNativeAcousticEvidence(priorRaw.evidence)}:undefined;
+      if(nativeEvidence) console.info('[native-acoustic]',JSON.stringify({turnId:nativeTurnId,status:nativeEvidence.status,source:nativeEvidence.source,...(nativeEvidence.status==='observed'?{feature:nativeEvidence.feature}:{})}));
       voiceTurn = { transcript: message.trim(), uncertain: [], asrModel: process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF==='ae/7-7-sol-6-1-evaluation-gemini-native-lab'&&(body as {nativeAudioTransport?:unknown}).nativeAudioTransport==='gemini-live'?'gemini-native-delegation':'live-transcribe', asrMs, interruptedTutor: heard ? { heard } : null, clientSpeech: true,
-        ...(speechSamples && !nativeEvidence ? { speechSamples } : {}),...(nativeEvidence?{nativeAcoustic:nativeEvidence}:{}) };
+        ...(speechSamples && !nativeEvidence ? { speechSamples } : {}),...(nativeEvidence?{nativeAcoustic:nativeEvidence,nativeTurnId,nativePriorAcoustic}:{}) };
     }
 
     const rawMessageForNormalization =

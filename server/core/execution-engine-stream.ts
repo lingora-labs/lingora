@@ -23,7 +23,7 @@ import { ecoPreview, ecoSession, ecoVariant, solCost } from '../mentors/eco-cach
 
 interface SSEDelta { delta: string }
 /** 7.5 P1-A: what the recognizer heard, sent before the Tutor answers so the student sees it at once. */
-interface SSEVoice { voice: { transcript: string; uncertain: string[]; asrModel: string; asrMs: number } }
+interface SSEVoice { voice: { transcript: string; uncertain: string[]; asrModel: string; asrMs: number; nativeTurnId?: string; nativeAcoustic?: NonNullable<ChatRequest['voice']>['nativeAcoustic']; nativePriorAcoustic?: NonNullable<ChatRequest['voice']>['nativePriorAcoustic'] } }
 interface SSEDone {
   done: true
   turnState?: 'complete' | 'complete_with_failures' | 'failed'
@@ -100,7 +100,7 @@ export function executePlanStream(
       const emit = (payload: SSEDelta | SSEDone | SSEVoice) => {
         if(!cancelled())controller.enqueue(enc.encode(`data: ${JSON.stringify(payload)}\n\n`))
       }
-      const voiceFacts = request.voice ? { transcript: request.voice.transcript, uncertain: request.voice.uncertain, asrModel: request.voice.asrModel, asrMs: request.voice.asrMs } : undefined
+      const voiceFacts = request.voice ? { transcript: request.voice.transcript, uncertain: request.voice.uncertain, asrModel: request.voice.asrModel, asrMs: request.voice.asrMs, ...(request.voice.nativeTurnId?{nativeTurnId:request.voice.nativeTurnId,nativeAcoustic:request.voice.nativeAcoustic,nativePriorAcoustic:request.voice.nativePriorAcoustic}:{}) } : undefined
       if (voiceFacts) emit({ voice: voiceFacts })
       try {
         if(cancelled())return
@@ -186,7 +186,7 @@ export function executePlanStream(
         }
         if (stream.usage) {
           console.info('[tutor-usage]', JSON.stringify({ model: stream.servedModel ?? null, ...stream.usage }))
-          if(ecoPreview()) console.info('[eco-turn-cost]',JSON.stringify({session:ecoSession(state.sessionId),variant:ecoVariant(),model:stream.servedModel??null,...stream.usage,...(stream.servedModel==='gpt-6.1-sol'?solCost(stream.usage):{costStatus:'unpriced_model',costUSD:null})}))
+          if(ecoPreview()) console.info('[eco-turn-cost]',JSON.stringify({session:ecoSession(state.sessionId),turnId:request.voice?.nativeTurnId,variant:ecoVariant(),model:stream.servedModel??null,...stream.usage,...(stream.servedModel==='gpt-6.1-sol'?solCost(stream.usage):{costStatus:'unpriced_model',costUSD:null})}))
         }
 
         // P16 — VOICE CONVERSATION: if this turn started as spoken input,
@@ -370,7 +370,7 @@ export function executePlanStream(
       } finally {
         clientSignal?.removeEventListener('abort',abort)
         if(cancelled()){
-          console.info('[eco-turn-cancelled]',JSON.stringify({session:ecoSession(state.sessionId),costStatus:'provider_usage_may_be_unreported'}))
+          console.info('[eco-turn-cancelled]',JSON.stringify({session:ecoSession(state.sessionId),turnId:request.voice?.nativeTurnId,costStatus:'provider_usage_may_be_unreported'}))
           if(!readerCancelled)try{controller.close()}catch{}
         }
       }

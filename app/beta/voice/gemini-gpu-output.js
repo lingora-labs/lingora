@@ -91,6 +91,7 @@ export class GeminiGpuOutput {
     if(this.audioPendingSeconds+pcm.length/rate>180){this.metrics.audioOverflows=(this.metrics.audioOverflows||0)+1;throw Error('native_audio_queue_limit')}
     this.audioPendingSeconds+=pcm.length/rate
     this.metrics.maxPlaybackLeadMs=Math.max(this.metrics.maxPlaybackLeadMs||0,Math.round((this.audioPendingSeconds+Math.max(0,this.next-this.ctx.currentTime))*1000))
+    this.metrics.maxPendingAudioMs=Math.max(this.metrics.maxPendingAudioMs||0,Math.round(this.audioPendingSeconds*1000))
     if(this.videoFailed)this.audioQueue.push({pcm,rate})
     else{
       if(!this.segment||this.segment.rate!==rate){
@@ -123,7 +124,7 @@ export class GeminiGpuOutput {
       images.forEach((image,i)=>{if(i<validFrames)this.frames.push({image,at:at+i/this.fps,speech:true});else image.close()})
       this.frames.sort((a,b)=>a.at-b.at);this.metrics.pairedAudioBlocks++;this.metrics.maxPairWaitMs=Math.max(this.metrics.maxPairWaitMs,Math.round(performance.now()-sent))
     }else this.metrics.audioOnlyBlocks++
-    source.start(at);this.next=at+audio.duration;this.audioPendingSeconds=Math.max(0,this.audioPendingSeconds-audio.duration)
+    source.start(at);this.next=at+audio.duration;this.metrics.maxScheduledAheadMs=Math.max(this.metrics.maxScheduledAheadMs||0,Math.round((this.next-now)*1000));this.audioPendingSeconds=Math.max(0,this.audioPendingSeconds-audio.duration)
     if(this.audioPendingSeconds<.00001)this.audioPendingSeconds=0
     this.metrics.audioChunksPlayed++;this.metrics.audioSamplesScheduled+=pcm.length
     if(first)this.status({phase:'speaking',message:'Sarah está hablando · puedes interrumpir',playbackLeadMs:Math.round((at-now)*1000)})

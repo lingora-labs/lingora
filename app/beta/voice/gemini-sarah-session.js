@@ -8,25 +8,40 @@ function log(event,details={}){if(evidence.length>=256)evidence.shift();evidence
 function status(message){notify({message})}
 function send(r,msg){if(current===r&&r.ws?.readyState===WebSocket.OPEN){r.ws.send(JSON.stringify(msg));return true}return false}
 function clearAudio(r){if(r.gpu)return r.gpu.interrupt();const n=r.sources.size;for(const s of r.sources){try{s.stop()}catch{}}r.sources.clear();r.next=r.ctx.currentTime;return n}
-function cancel(r,ids=null){for(const [id,c] of r.calls){if(ids===null||ids.includes(id)){c.abort();r.calls.delete(id);log('sol_cancelled',{id})}}}
+function stamp(){return Math.max(0,Math.round(performance.now()-origin))}
+function newTurn(r){
+  r.turns??=[];r.turnSeq=(r.turnSeq||0)+1
+  r.traceId??=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,10)
+  const turn={id:r.traceId+'-'+r.turnSeq,activityStartMs:stamp()}
+  if(r.turns.length>=64){r.turns.shift();r.metrics.traceDropped=(r.metrics.traceDropped||0)+1}
+  r.turns.push(turn);return turn
+}
+function closeTurn(turn,outcome){if(turn&&!turn.outcome){turn.outcome=outcome;turn.finishedMs=stamp()}}
+function completeIfDrained(r){
+  const t=r.responseTurn
+  if(t?.providerDoneMs!==undefined&&t.playbackMs!==undefined&&!r.gpu?.hasAudio)closeTurn(t,'played')
+}
+function cancel(r,ids=null,reason='cancelled'){for(const [id,c] of r.calls){if(ids===null||ids.includes(id)){closeTurn(c.turn,reason);c.abort();r.calls.delete(id);log('sol_cancelled',{id})}}}
 function metricMax(r,key,ms){if(Number.isFinite(ms)&&ms>=0)r.metrics[key]=Math.max(r.metrics[key]||0,Math.round(ms))}
 function cutForSpeech(r){
   if(r.interrupted)return false;
   if(!r.calls.size&&!r.approved&&!(r.gpu?.hasAudio??r.gpu?.sources.size))return false;
   r.interrupted=true;r.approved=false;r.approvedCall=null;
-  clearAudio(r);cancel(r);r.metrics.activityCutoffs=(r.metrics.activityCutoffs||0)+1;
+  closeTurn(r.responseTurn,'activity_start');clearAudio(r);cancel(r,null,'activity_start');r.metrics.activityCutoffs=(r.metrics.activityCutoffs||0)+1;
   notify({phase:'listening',message:'Te escucho…'});return true
 }
 function voiceActivity(r,event){
   const now=performance.now();
   if(event.type==='ACTIVITY_START'){
     r.metrics.activityStarts=(r.metrics.activityStarts||0)+1;
-    r.activityEndedAt=null;r.turnTiming=null;cutForSpeech(r);
+    r.activityEndedAt=null;cutForSpeech(r);
+    if(r.activityTurn&&!r.activityTurn.solStartMs&&!r.activityTurn.outcome)closeTurn(r.activityTurn,'superseded_before_tool')
+    r.turnTiming=null;r.activityTurn=newTurn(r);
   }else if(event.type==='ACTIVITY_END'){
-    r.metrics.activityEnds=(r.metrics.activityEnds||0)+1;r.activityEndedAt=now;
+    r.metrics.activityEnds=(r.metrics.activityEnds||0)+1;r.activityEndedAt=now;if(r.activityTurn)r.activityTurn.activityEndMs=stamp();
   }
 }
-function finish(r,reason){if(current!==r)return;current=null;clearTimeout(r.connectTimer);const metrics={...r.metrics,...(r.gpu?.snapshotMetrics?.()??r.gpu?.metrics),sessionMs:Math.round(performance.now()-origin)};void fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.access,metrics}),keepalive:true}).catch(()=>{});cancel(r);if(r.gpu){r.gpu.close();r.gpu=null}else if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect();r.src?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false,gpuVideo:false,report:JSON.stringify({engine:'Gemini Live + GPU',durationMs:metrics.sessionMs,metrics},null,2)});log('session_end',{reason})}
+function finish(r,reason){if(current!==r)return;current=null;clearTimeout(r.connectTimer);completeIfDrained(r);for(const t of r.turns||[])closeTurn(t,'call_ended');const turns=r.turns||[];const metrics={...r.metrics,...(r.gpu?.snapshotMetrics?.()??r.gpu?.metrics),sessionMs:Math.round(performance.now()-origin)};void fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.access,metrics,turns}),keepalive:true}).catch(()=>{});cancel(r);if(r.gpu){r.gpu.close();r.gpu=null}else if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect();r.src?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false,gpuVideo:false,report:JSON.stringify({engine:'Gemini Live + GPU',durationMs:metrics.sessionMs,metrics,turns},null,2)});log('session_end',{reason})}
 function encode(samples,rate){
   // Integrate over each source interval: basic anti-aliasing for the 16kHz wire.
   const step=rate/16000,n=Math.floor(samples.length/step),bytes=new Uint8Array(n*2),v=new DataView(bytes.buffer);
@@ -40,6 +55,7 @@ function play(r,data,mime){
   if(current!==r)return;
   if(r.interrupted||!r.approved){r.metrics.discardedAudio++;log('unapproved_audio_discarded');return}
   r.metrics.audioChunks++;
+  if(r.responseTurn&&r.responseTurn.firstAudioMs===undefined)r.responseTurn.firstAudioMs=stamp();
   if(!r.gpu)throw Error('gpu_missing');
   if(r.turnTiming&&!r.turnTiming.firstAudio){r.turnTiming.firstAudio=performance.now();metricMax(r,'maxGeminiAfterSolMs',r.turnTiming.firstAudio-r.turnTiming.solDone);if(r.turnTiming.activityEnd!==null)metricMax(r,'maxEndToNativeAudioMs',r.turnTiming.firstAudio-r.turnTiming.activityEnd);r.metrics.timedAudioTurns=(r.metrics.timedAudioTurns||0)+1;}
   try{r.gpu.push(data,mime)}catch(e){if(e?.message==='native_audio_queue_limit'){r.metrics.audioQueueLimits=(r.metrics.audioQueueLimits||0)+1;cutForSpeech(r);notify({phase:'listening',message:'Respuesta demasiado extensa para la llamada. Te escucho…'});return}throw e}
@@ -56,24 +72,29 @@ async function askSol(r,call){
   // The sensor provides evidence on every spoken turn; Sol alone decides if it is pedagogically relevant.
   const acoustic=parsedAcoustic.status==='not_requested'?{status:'inconclusive',source:parsedAcoustic.source}:parsedAcoustic;
   const acousticMetric=acoustic.status==='observed'?'acousticObserved':acoustic.status==='inconclusive'?'acousticInconclusive':acoustic.status==='not_requested'?'acousticNotRequested':'acousticUnavailable';r.metrics[acousticMetric]=(r.metrics[acousticMetric]||0)+1;
-  if(r.calls.size||(r.gpu?.hasAudio??r.gpu?.sources.size)){cancel(r);clearAudio(r)}
+  if(r.calls.size||(r.gpu?.hasAudio??r.gpu?.sources.size)){closeTurn(r.responseTurn,'superseded_by_tool');cancel(r,null,'superseded_by_tool');clearAudio(r)}
+  const turn=r.activityTurn&&r.activityTurn.solStartMs===undefined?r.activityTurn:newTurn(r)
+  turn.solStartMs=stamp();turn.acoustic=acoustic.status;r.responseTurn=turn
+  const prior=r.lastAcoustic
+  // Preserve the previous concrete observation as provenance, not as a new listening event.
+  if(acoustic.source==='current')r.lastAcoustic={turnId:turn.id,evidence:acoustic}
   r.interrupted=false;r.metrics.solCalls++;
   const started=performance.now();const timing={activityEnd:r.activityEndedAt??null,solStart:started,solDone:0,firstAudio:0};r.turnTiming=timing;
   if(timing.activityEnd!==null){metricMax(r,'maxEndToSolMs',started-timing.activityEnd);r.metrics.timedInputTurns=(r.metrics.timedInputTurns||0)+1;}
-  const ctrl=new AbortController();r.calls.set(id,ctrl);r.approved=false;notify({phase:'thinking',message:'Sarah está pensando…'});log('sol_start',{id});
+  const ctrl=new AbortController();ctrl.turn=turn;r.calls.set(id,ctrl);r.approved=false;notify({phase:'thinking',message:'Sarah está pensando…'});log('sol_start',{id});
   try{
     // Wait for an earlier cancelled Tutor request to finish its canonical cleanup.
     const previous=r.delegationTail||Promise.resolve();
-    const work=previous.catch(()=>{}).then(()=>ctrl.signal.aborted?undefined:delegate(q,ctrl.signal,acoustic));
+    const work=previous.catch(()=>{}).then(()=>ctrl.signal.aborted?undefined:delegate(q,ctrl.signal,acoustic,{id:turn.id,prior}));
     r.delegationTail=work.then(()=>{},()=>{});
     const answer=await work;
     if(current!==r||ctrl.signal.aborted||r.calls.get(id)!==ctrl)return;
     if(typeof answer!=='string'||!answer.trim())throw Error('sol_identity_or_completion_unverified');
-    timing.solDone=performance.now();metricMax(r,'maxSolMs',timing.solDone-timing.solStart);
+    turn.solResultMs=stamp();turn.evidenceAcknowledged=true;timing.solDone=performance.now();metricMax(r,'maxSolMs',timing.solDone-timing.solStart);
     const delivered=send(r,{toolResponse:{functionResponses:[{id,name,response:{result:answer}}]}});
-    if(!delivered)return;
-    r.approved=true;r.approvedCall=id;r.interrupted=false;r.metrics.solResults++;log('sol_result',{id,model:'gpt-6.1-sol',chars:answer.length})
-  }catch(e){if(!ctrl.signal.aborted&&current===r){log('sol_failure',{id,error:e.message});finish(r,'Sol no entregó una respuesta verificada. Inténtalo nuevamente.')}}
+    if(!delivered){closeTurn(turn,'delivery_failed');return;}
+    r.approved=true;r.approvedCall=id;r.interrupted=false;r.metrics.solResults++;turn.delegatedMs=stamp();log('sol_result',{id,model:'gpt-6.1-sol',chars:answer.length})
+  }catch(e){if(!ctrl.signal.aborted&&current===r){closeTurn(turn,'sol_failed');log('sol_failure',{id,error:e.message});finish(r,'Sol no entregó una respuesta verificada. Inténtalo nuevamente.')}}
   finally{if(r.calls.get(id)===ctrl)r.calls.delete(id)}
 }
 function handle(r,m){
@@ -81,12 +102,12 @@ function handle(r,m){
   if(m.error){log('provider_error',{code:m.error.code,status:m.error.status});finish(r,'Error de Gemini');return}
   if(m.setupComplete!==undefined){clearTimeout(r.connectTimer);r.ready=true;notify({phase:'listening',message:'Te escucho…'});log('setup_complete',{model:MODEL,mode:r.mode});return}
   if(m.voiceActivity)voiceActivity(r,m.voiceActivity);
-  if(m.toolCallCancellation){const ids=m.toolCallCancellation.ids||[];const active=ids.some(id=>r.calls.has(id)||r.approvedCall===id);cancel(r,ids);if(active){r.approved=false;if(!r.interrupted){r.interrupted=true;clearAudio(r)}notify({phase:'listening',message:'Te escucho…'})}log('tool_cancellation',{ids})}
+  if(m.toolCallCancellation){const ids=m.toolCallCancellation.ids||[];const active=ids.some(id=>r.calls.has(id)||r.approvedCall===id);cancel(r,ids,'provider_cancelled');if(active){closeTurn(r.responseTurn,'provider_cancelled');r.approved=false;if(!r.interrupted){r.interrupted=true;clearAudio(r)}notify({phase:'listening',message:'Te escucho…'})}log('tool_cancellation',{ids})}
   const c=m.serverContent;
   if(c){
-    if(c.interrupted){r.metrics.nativeInterruptions++;const n=r.interrupted?0:clearAudio(r);r.interrupted=true;cancel(r);r.approved=false;r.approvedCall=null;notify({phase:'listening',message:'Te escucho…'});log('native_interruption',{clearedAudioSources:n})}
+    if(c.interrupted){r.metrics.nativeInterruptions++;closeTurn(r.responseTurn,'provider_interrupted');const n=r.interrupted?0:clearAudio(r);r.interrupted=true;cancel(r,null,'provider_interrupted');r.approved=false;r.approvedCall=null;notify({phase:'listening',message:'Te escucho…'});log('native_interruption',{clearedAudioSources:n})}
     if(!r.interrupted)for(const p of c.modelTurn?.parts||[]){if(p.inlineData?.data&&p.inlineData.mimeType?.startsWith('audio/pcm'))play(r,p.inlineData.data,p.inlineData.mimeType)}
-    if(c.turnComplete){r.gpu?.endTurn();r.interrupted=false;r.approved=false;r.approvedCall=null;log('turn_complete')}
+    if(c.turnComplete){r.gpu?.endTurn();if(r.responseTurn&&!r.responseTurn.outcome){r.responseTurn.providerDoneMs=stamp();completeIfDrained(r)}r.interrupted=false;r.approved=false;r.approvedCall=null;log('turn_complete')}
     if(c.waitingForInput)log('waiting_for_input');
     if(c.generationComplete){r.gpu?.endTurn();log('generation_complete')}
   }
@@ -123,7 +144,7 @@ async function start(access){
         if(attempt<3)await new Promise(resolve=>setTimeout(resolve,600*(2**attempt)));
       }throw Error('gpu_recovery_unavailable');
     };
-    r.gpu=new GeminiGpuOutput(r.ctx,canvas,issued.gpu,patch=>{if(current===r){if(patch.phase==='speaking'&&r.turnTiming&&!r.turnTiming.playbackStarted){r.turnTiming.playbackStarted=true;if(r.turnTiming.activityEnd!==null)metricMax(r,'maxEndToPlaybackMs',performance.now()-r.turnTiming.activityEnd+(patch.playbackLeadMs||0))}notify(patch)}},reason=>{if(current===r){r.metrics.videoFailures=(r.metrics.videoFailures||0)+1;log('video_lane_failure');notify({message:reason})}},renewGpu);
+    r.gpu=new GeminiGpuOutput(r.ctx,canvas,issued.gpu,patch=>{if(current===r){if(patch.phase==='listening')completeIfDrained(r);if(patch.phase==='speaking'&&r.responseTurn&&r.responseTurn.playbackMs===undefined)r.responseTurn.playbackMs=stamp()+(patch.playbackLeadMs||0);if(patch.phase==='speaking'&&r.turnTiming&&!r.turnTiming.playbackStarted){r.turnTiming.playbackStarted=true;if(r.turnTiming.activityEnd!==null)metricMax(r,'maxEndToPlaybackMs',performance.now()-r.turnTiming.activityEnd+(patch.playbackLeadMs||0))}notify(patch)}},reason=>{if(current===r){r.metrics.videoFailures=(r.metrics.videoFailures||0)+1;log('video_lane_failure');notify({message:reason})}},renewGpu);
     r.gpu.ready.then(()=>{if(current===r)log('gpu_first_frame',{width:canvas.width,height:canvas.height})}).catch(()=>{});
     r.connectTimer=setTimeout(()=>finish(r,'Gemini no confirmó la sesión.'),18000);r.ws=new WebSocket(ENDPOINT+'?access_token='+encodeURIComponent(issued.token));r.ws.binaryType='arraybuffer';let order=Promise.resolve();
     r.ws.onopen=()=>{

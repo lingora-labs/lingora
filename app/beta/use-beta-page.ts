@@ -309,6 +309,7 @@ export function useBetaPage() {
     const callSegmenter = opts?.onTutorSegment ? new SpeechSegmenter({ oral: { lang: BACKEND_LANG(langRef.current) } }) : null
     const t0 = opts?.voiceStartedAt ?? performance.now()
     let firstDeltaMs: number | null = null
+    let activeStreamId: string | undefined
     const filterPdfActions = (items:SuggestedAction[]):SuggestedAction[] => items
     lastCallFailedRef.current = false
     setLoading(true)
@@ -368,6 +369,7 @@ export function useBetaPage() {
         const reader = res.body!.getReader()
         const decoder = new TextDecoder()
         const streamId = Date.now()+'-stream'
+        activeStreamId=streamId
         const openTurn: Msg = { id: streamId, sender: mentorRef.current, text: '', complete: false, artifact: null, artifacts: null, artifactFailures: null }
         if (segmenter) playerRef.current?.begin(streamId, t0)
         // Keep the canonical snapshot in sync with streamed text, not just React's next render.
@@ -377,6 +379,7 @@ export function useBetaPage() {
         let sseBuffer = ''
         let sawCompleted = false
         let verifiedSol = false
+        let verifiedNativeReceipt = !payload.nativeTurnId
         while (true) {
           const { done, value } = await reader.read()
           if (done) break
@@ -387,6 +390,7 @@ export function useBetaPage() {
             if (!line.startsWith('data: ')) continue
             try {
               const parsed = JSON.parse(line.slice(6))
+              if (payload.nativeTurnId && parsed.voice) verifiedNativeReceipt=parsed.voice.nativeTurnId===payload.nativeTurnId&&JSON.stringify(parsed.voice.nativeAcoustic)===JSON.stringify(payload.nativeAcoustic)&&JSON.stringify(parsed.voice.nativePriorAcoustic)===JSON.stringify(payload.nativePriorAcoustic)
               if (parsed.voice && opts?.userMsgId) {
                 // The student sees what was understood (and what was not) before the Tutor answers.
                 const v = parsed.voice as { transcript: string; uncertain: string[]; asrModel: string; asrMs: number }
@@ -404,7 +408,7 @@ export function useBetaPage() {
               if (parsed.done) {
                 sawCompleted = true
                 verifiedSol = parsed.servedModel === 'gpt-6.1-sol' && parsed.turnState !== 'failed' && !parsed.error
-                if (opts?.requireSol && !verifiedSol) continue
+                if (opts?.requireSol && (!verifiedSol||!verifiedNativeReceipt||opts.signal?.aborted)) continue
                 if (segmenter) { for (const seg of segmenter.flush()) playerRef.current?.enqueue(seg); playerRef.current?.end() }
                 if (callSegmenter && !opts?.signal?.aborted) for (const seg of callSegmenter.flush()) opts?.onTutorSegment?.(seg)
                 if (speak) voiceTimingRef.current[streamId] = { firstTextMs: firstDeltaMs, asrMs: (parsed.voice as { asrMs?: number } | undefined)?.asrMs ?? null, asrModel: (parsed.voice as { asrModel?: string } | undefined)?.asrModel ?? null, servedModel: typeof parsed.servedModel === 'string' ? parsed.servedModel : null }
@@ -444,7 +448,7 @@ export function useBetaPage() {
           }
         }
         if(!sawCompleted) throw new Error('STREAM_ENDED_WITHOUT_COMPLETION')
-        if(opts?.requireSol && (!verifiedSol || opts.signal?.aborted)) throw new Error('SOL_IDENTITY_OR_COMPLETION_UNVERIFIED')
+        if(opts?.requireSol && (!verifiedSol || !verifiedNativeReceipt || opts.signal?.aborted)) throw new Error('SOL_IDENTITY_OR_COMPLETION_UNVERIFIED')
         return accumulated
       }
       if (!res.ok) {
@@ -504,7 +508,12 @@ export function useBetaPage() {
     } catch (e) {
       // 7.6 D-2: hanging up aborts the turn in flight. What was already written stays; nothing more is said or spoken.
       if (opts?.signal?.aborted) {
-        msgsRef.current = msgsRef.current.map(m => m.complete === false ? { ...m, complete: true, interrupted: true } : m); setMsgs(msgsRef.current)
+        if(payload.nativeTurnId){
+          // Never leave a blank Tutor bubble or mark unrelated turns interrupted.
+          msgsRef.current=msgsRef.current.filter(m=>m.id!==activeStreamId||m.complete!==false||m.text.trim()).map(m=>m.id===activeStreamId&&m.complete===false?{...m,complete:true,interrupted:true}:m)
+          setMsgs(msgsRef.current)
+          await saveActive(conversationRef.current,msgsRef.current,sessionRef.current,phaseRef.current)
+        }else {msgsRef.current = msgsRef.current.map(m => m.complete === false ? { ...m, complete: true, interrupted: true } : m); setMsgs(msgsRef.current)}
         return
       }
       lastCallFailedRef.current = true
@@ -793,10 +802,10 @@ export function useBetaPage() {
     return typeof reply === 'string' ? reply : undefined
   }, [callAPI])
   // The native transport delegates into this same conversation, never its own shadow Tutor.
-  const sendNativeTurn = useCallback(async (intent: string, signal: AbortSignal, acoustic?: unknown) => {
+  const sendNativeTurn = useCallback(async (intent: string, signal: AbortSignal, acoustic?: unknown, meta?: {id:string;prior?:unknown}) => {
     if (mentorRef.current !== 'sarah' || signal.aborted || !intent.trim()) return undefined
     addMsg({sender:'user',text:intent})
-    const reply = await callAPI({message:intent,clientSpeech:true,callTurn:true,nativeAudioTransport:'gemini-live',nativeAcoustic:acoustic}, {suppressVoice:true,signal,requireSol:true})
+    const reply = await callAPI({message:intent,clientSpeech:true,callTurn:true,nativeAudioTransport:'gemini-live',nativeAcoustic:acoustic,nativeTurnId:meta?.id,nativePriorAcoustic:meta?.prior}, {suppressVoice:true,signal,requireSol:true})
     return typeof reply==='string' && !signal.aborted && !lastCallFailedRef.current ? reply : undefined
   }, [addMsg,callAPI])
   const call = useCall({

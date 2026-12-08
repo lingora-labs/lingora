@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import WebSocket from 'ws'
 import {load} from './_ts-loader.mjs'
 const p=load('lib/voice/call/gemini-protocol.ts')
+if(process.env.LINGORA_LIVE_PREFLIGHT!=='1')console.log('SKIP live Gemini/GPU preflight: explicit opt-in required; offline contract tests still run')
 const body=p.tokenBody(0)
 assert.equal(body.uses,1)
 assert.equal(body.bidiGenerateContentSetup.model,'models/gemini-3.8-live')
@@ -21,7 +22,7 @@ assert.equal(p.parseNativeAcousticEvidence(undefined).status,'unavailable')
 assert.equal(p.parseNativeAcousticEvidence({status:'observed',source:'current',word:'casa',feature:'stress',observation:'Stress is audible on the first syllable.'}).status,'observed')
 assert.ok(p.formatNativeAcousticEvidence({status:'inconclusive',source:'current'}).includes('Never claim a defect'))
 console.log('PASS native acoustic evidence contract: typed, separated from student text, invalid or missing evidence cannot masquerade as an observation')
-if(process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF===p.GEMINI_BRANCH){
+if(process.env.LINGORA_LIVE_PREFLIGHT==='1'&&process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF===p.GEMINI_BRANCH){
   assert.ok(process.env.GEMINI_API_KEY,'Gemini credential absent in preview build')
   const result=await p.mintGeminiToken(process.env.GEMINI_API_KEY)
   if(!result.ok)throw Error('Gemini provisioning preflight: HTTP '+result.status+' '+result.reason)
@@ -69,7 +70,7 @@ function jpegSize(b){
   }
   throw Error('JPEG dimensions unavailable')
 }
-if(process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF===p.GEMINI_BRANCH){
+if(process.env.LINGORA_LIVE_PREFLIGHT==='1'&&process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF===p.GEMINI_BRANCH){
   const info=await G.openSarahGpu()
   await new Promise((resolve,reject)=>{
     const started=Date.now(),ws=new WebSocket(info.url,{handshakeTimeout:10000});let ended=false,ready=false,first=false,received=0,epoch=0,sent=0,firstAudio=0,maxDelay=0,idle=0

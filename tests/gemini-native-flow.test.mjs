@@ -56,7 +56,7 @@ console.log('PASS explicit bounded audio-only fallback, native PCM, interruption
  out.interrupt();assert.equal(out.audioQueue.length,0);assert.equal(out.sources.size,0)
  console.log('PASS Sarah 35-second burst: all PCM scheduled without 20-second abort; bounded WebAudio horizon; interruption clears queue')
 
-assert.ok(c.includes('delegate(q,ctrl.signal,acoustic)'))
+assert.ok(c.includes('delegate(q,ctrl.signal,acoustic,{id:turn.id,prior})'))
 assert.ok(source('app/beta/use-beta-page.ts').includes('nativeAcoustic:acoustic'))
 assert.ok(source('server/api/chat-entry.ts').includes('nativeAcoustic:nativeEvidence'))
 assert.ok(source('server/mentors/mentor-engine.ts').includes('formatNativeAcousticEvidence(params.request.voice.nativeAcoustic)'))
@@ -124,3 +124,20 @@ recovering.pump();assert.equal(recovering.blocks.size,1,'the original audio bloc
 assert.equal(recovering.playQueue[0].pcm.length,23040)
 recovering.interrupt();assert.equal(recovering.audioPendingSeconds,0)
 console.log('PASS first-speech timeout recovery: new GPU session, original PCM preserved, no permanent audio-only downgrade')
+
+// Turn ledger: an interruption before the tool and a real cancelled response are different outcomes.
+const ledger={metrics:{nativeInterruptions:0},approved:false,interrupted:false,calls:new Map(),gpu:{sources:new Set(),hasAudio:false,interrupt(){return 0}}}
+controller.inject(ledger,{voiceActivity:{type:'ACTIVITY_START'}})
+controller.inject(ledger,{voiceActivity:{type:'ACTIVITY_END'}})
+controller.inject(ledger,{voiceActivity:{type:'ACTIVITY_START'}})
+assert.equal(ledger.turns.length,2)
+assert.equal(ledger.turns[0].outcome,'superseded_before_tool')
+assert.ok(Number.isFinite(ledger.turns[0].activityEndMs))
+assert.notEqual(ledger.turns[0].id,ledger.turns[1].id)
+ledger.responseTurn=ledger.turns[1];ledger.responseTurn.playbackMs=1
+controller.inject(ledger,{serverContent:{turnComplete:true}})
+assert.equal(ledger.responseTurn.outcome,'played')
+assert.ok(hook.includes('verifiedNativeReceipt'))
+assert.ok(hook.includes('m.id!==activeStreamId||m.complete!==false||m.text.trim()'))
+assert.ok(source('server/core/execution-engine-stream.ts').includes('nativeAcoustic:request.voice.nativeAcoustic'))
+console.log('PASS native turn trace: separate activity, cancellation and completed playback; typed acoustic receipt, blank-bubble cleanup wiring')

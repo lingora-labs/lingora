@@ -574,6 +574,8 @@ export interface VoiceTurn {
   /** Acoustic evidence is available only to the Tutor-authorized read-only tool. */
   speechSamples?: SpeechSamples;
   nativeAcoustic?: import('./voice/call/gemini-protocol').NativeAcousticEvidence;
+  nativeTurnId?: string;
+  nativePriorAcoustic?: { turnId: string; evidence: import('./voice/call/gemini-protocol').NativeAcousticEvidence };
   transcript: string;
   /** Fragments recognized with low confidence: shown to the student, never treated as their errors. */
   uncertain: string[];

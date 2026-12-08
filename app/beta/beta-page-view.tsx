@@ -53,7 +53,7 @@ export default function BetaPageView() {
         setAccessRejected(true)
       }
       setNative(prev=>({...prev,...patch}))
-    },(intent:string,signal:AbortSignal,acoustic?:unknown)=>nativeDelegate.current(intent,signal,acoustic),()=>nativeCanvas.current)
+    },(intent:string,signal:AbortSignal,acoustic?:unknown,meta?:{id:string;prior?:unknown})=>nativeDelegate.current(intent,signal,acoustic,meta),()=>nativeCanvas.current)
     return()=>{nativeController.current?.stop();nativeController.current=null}
   },[])
   const startNativeWithAccess=(access:string)=>{

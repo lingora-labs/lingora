@@ -28,21 +28,34 @@ export async function GET(){
 export async function POST(req:NextRequest){
   if(!enabled())return reply({error:'lab_disabled'},404)
   if(!sameOrigin(req))return reply({error:'forbidden'},403)
-  let body:{credential?:unknown;freeProject?:unknown;recoverGpu?:unknown;metrics?:unknown}
+  let body:{credential?:unknown;freeProject?:unknown;recoverGpu?:unknown;metrics?:unknown;turns?:unknown}
   try{
     const raw=await req.text()
-    if(raw.length>2048)return reply({error:'invalid_request'},400)
+    if(raw.length>32768)return reply({error:'invalid_request'},400)
     body=JSON.parse(raw)
+    if(raw.length>2048&&!body.metrics)return reply({error:'invalid_request'},400)
   }catch{return reply({error:'invalid_request'},400)}
   // Private, bounded client telemetry: no transcript, audio, token or arbitrary string in logs.
   if(body.metrics&&typeof body.metrics==='object'&&!Array.isArray(body.metrics)){
     if(typeof body.credential!=='string'||body.credential.length>256||!pinOk(body.credential))return reply({error:'lingora_access_denied'},401)
     const metrics:Record<string,number>={}
-    for(const k of ['micChunks','micSamples','solCalls','solResults','audioChunks','discardedAudio','nativeInterruptions','frames','blocks','idleBlocks','underruns','maxFrameGapMs','maxGpuBlockMs','interruptions','sessionMs','lateFrames','audioChunksPlayed','maxGpuDelayMs','videoResets','voicedChunks','maxCaptureGapMs','activityStarts','activityEnds','activityCutoffs','maxEndToSolMs','maxSolMs','maxGeminiAfterSolMs','maxEndToNativeAudioMs','timedAudioTurns','timedInputTurns','geminiPromptTokens','geminiResponseTokens','geminiTotalTokens','maxPlaybackLeadMs','videoFailures','audioQueueLimits','audioOverflows','protocolErrorCode','acousticObserved','acousticInconclusive','acousticNotRequested','acousticUnavailable','expiredVideoBlocks','staleVideoBlocks','idleDropped','speechFrames','idleFrames','videoFrozenMs','pairedAudioBlocks','audioOnlyBlocks','audioSamplesScheduled','maxDecodeMs','maxPacketBytes','maxPairWaitMs','maxEndToPlaybackMs','acousticProviderObserved','acousticProviderInconclusive','acousticProviderOther','acousticMalformed','gpuReconnects','gpuReconnectFailures','gpuSentBlocks','maxGpuBufferedBytes','maxIdleArrivalGapMs','firstSpeechBlockMs']){
+    for(const k of ['micChunks','micSamples','solCalls','solResults','audioChunks','discardedAudio','nativeInterruptions','frames','blocks','idleBlocks','underruns','maxFrameGapMs','maxGpuBlockMs','interruptions','sessionMs','lateFrames','audioChunksPlayed','maxGpuDelayMs','videoResets','voicedChunks','maxCaptureGapMs','activityStarts','activityEnds','activityCutoffs','maxEndToSolMs','maxSolMs','maxGeminiAfterSolMs','maxEndToNativeAudioMs','timedAudioTurns','timedInputTurns','geminiPromptTokens','geminiResponseTokens','geminiTotalTokens','maxPlaybackLeadMs','videoFailures','audioQueueLimits','audioOverflows','protocolErrorCode','acousticObserved','acousticInconclusive','acousticNotRequested','acousticUnavailable','expiredVideoBlocks','staleVideoBlocks','idleDropped','speechFrames','idleFrames','videoFrozenMs','pairedAudioBlocks','audioOnlyBlocks','audioSamplesScheduled','maxDecodeMs','maxPacketBytes','maxPairWaitMs','maxEndToPlaybackMs','acousticProviderObserved','acousticProviderInconclusive','acousticProviderOther','acousticMalformed','gpuReconnects','gpuReconnectFailures','gpuSentBlocks','maxGpuBufferedBytes','maxIdleArrivalGapMs','firstSpeechBlockMs','maxPendingAudioMs','maxScheduledAheadMs','traceDropped']){
       const v=(body.metrics as Record<string,unknown>)[k]
       if(typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=1000000000)metrics[k]=v
     }
     console.info('[sarah-av-session]',JSON.stringify(metrics))
+    if(Array.isArray(body.turns)){
+      const outcomes=new Set(['played','activity_start','superseded_before_tool','superseded_by_tool','provider_cancelled','provider_interrupted','sol_failed','delivery_failed','call_ended','cancelled'])
+      const statuses=new Set(['observed','inconclusive','not_requested','unavailable'])
+      for(const t of body.turns.slice(0,64)){
+        if(!t||typeof t!=='object'||typeof t.id!=='string'||!/^[a-z0-9-]{1,80}$/.test(t.id))continue
+        const row:Record<string,unknown>={id:t.id,outcome:outcomes.has(t.outcome)?t.outcome:'unknown'}
+        if(statuses.has(t.acoustic))row.acoustic=t.acoustic
+        if(t.evidenceAcknowledged===true)row.evidenceAcknowledged=true
+        for(const k of ['activityStartMs','activityEndMs','solStartMs','solResultMs','delegatedMs','firstAudioMs','playbackMs','providerDoneMs','finishedMs'])if(Number.isSafeInteger(t[k])&&t[k]>=0&&t[k]<=1000000000)row[k]=t[k]
+        console.info('[sarah-av-turn]',JSON.stringify(row))
+      }
+    }
     return reply({recorded:true})
   }
   if(body.recoverGpu===true){
