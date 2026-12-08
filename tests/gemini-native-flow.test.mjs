@@ -415,3 +415,34 @@ async function testBlockedCleanup(make,deadline){
 const cleanupDeadline=Number(source('app/beta/voice/gemini-sarah-session.js').match(/const TUTOR_CLEANUP_WAIT_MS=(\d+)/)[1])
 await testBlockedCleanup(makeClockController,cleanupDeadline)
 console.log('PASS P0-A blocked cleanup has a bounded visible outcome; no concurrent writer or paid retry')
+
+
+async function testCoalescedCancellationAndAudioAccounting(make){
+ const clock=fakeLifecycleClock(),wire=[],pending=[];let calls=0,played=0
+ const ctl=make(clock,()=>{},(q,signal)=>{calls++;return new Promise(resolve=>pending.push({signal,resolve}))})
+ const r={metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0},push(){played++},endTurn(){}},ws:{readyState:WebSocket.OPEN,send(s){wire.push(JSON.parse(s))}}}
+ const ev=type=>ctl.inject(r,{voiceActivity:{type}})
+ ev('ACTIVITY_START');ev('ACTIVITY_END')
+ ctl.inject(r,{toolCall:{functionCalls:[{id:'same-envelope',name:'consultar_sol',args:{intent:'Hola',acoustic:{status:'not_requested',source:'current'}}}]}})
+ clock.advance(350);for(let i=0;i<24;i++)await Promise.resolve()
+ assert.equal(calls,1)
+ ctl.inject(r,{voiceActivity:{type:'ACTIVITY_START'},toolCallCancellation:{ids:['same-envelope']}})
+ assert.equal(pending[0].signal.aborted,true)
+ assert.equal(r.toolReceipts.get('same-envelope').state,'cancelled')
+ assert.equal(wire.flatMap(m=>m.toolResponse?.functionResponses??[]).length,0)
+ assert.equal(r.activityOpen,true)
+ assert.equal(r.approved,false)
+ // All incoming PCM is counted, even during interruption or in an interrupted envelope.
+ const part={inlineData:{data:'AA==',mimeType:'audio/pcm;rate=24000'}}
+ ctl.inject(r,{serverContent:{modelTurn:{parts:[part,part]}}})
+ assert.equal(r.metrics.discardedAudio,2)
+ ctl.inject(r,{serverContent:{interrupted:true,modelTurn:{parts:[part]}}})
+ assert.equal(r.metrics.discardedAudio,3)
+ assert.equal(played,0)
+ pending[0].resolve('STALE');for(let i=0;i<24;i++)await Promise.resolve()
+ assert.equal(r.approved,false)
+ assert.equal(clock.pending(),0)
+}
+
+await testCoalescedCancellationAndAudioAccounting(makeClockController)
+console.log('PASS P0-A coalesced provider cancellation precedes local activity; every discarded audio chunk is counted')
