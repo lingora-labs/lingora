@@ -1,6 +1,6 @@
 // Gemini native voice for the isolated Sarah preview. No separate ASR or TTS.
 import {GeminiGpuOutput} from './gemini-gpu-output';
-import {GEMINI_MODEL as MODEL,GEMINI_SETUP,parseNativeAcousticEvidence} from '../../../lib/voice/call/gemini-protocol';
+import {GEMINI_MODEL as MODEL,setupForSession,parseNativeAcousticEvidence} from '../../../lib/voice/call/gemini-protocol';
 const ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 export function createGeminiSarahSession(notify,delegate,getCanvas){
 let current=null,evidence=[],origin=performance.now();
@@ -97,25 +97,72 @@ async function askSol(r,call){
   }catch(e){if(!ctrl.signal.aborted&&current===r){closeTurn(turn,'sol_failed');log('sol_failure',{id,error:e.message});finish(r,'Sol no entregó una respuesta verificada. Inténtalo nuevamente.')}}
   finally{if(r.calls.get(id)===ctrl)r.calls.delete(id)}
 }
-function handle(r,m){
+function handleMessage(r,m){
   if(current!==r)return;
-  if(m.error){log('provider_error',{code:m.error.code,status:m.error.status});finish(r,'Error de Gemini');return}
-  if(m.setupComplete!==undefined){clearTimeout(r.connectTimer);r.ready=true;notify({phase:'listening',message:'Te escucho…'});log('setup_complete',{model:MODEL,mode:r.mode});return}
+  if(m.error){log('provider_error',{code:m.error.code,status:m.error.status});if([429,500,503].includes(m.error.code)||['INTERNAL','UNAVAILABLE','RESOURCE_EXHAUSTED'].includes(m.error.status)){void recoverGemini(r,r.ws,1011)}else finish(r,'Error de Gemini');return}
+  if(m.setupComplete!==undefined){clearTimeout(r.connectTimer);r.ready=true;r.geminiRecovering=false;notify({phase:r.gpu?.hasAudio?'speaking':'listening',message:r.gpu?.hasAudio?'Sarah está hablando…':'Te escucho…'});log('setup_complete',{model:MODEL,mode:r.mode});return}
+  if(m.sessionResumptionUpdate){const u=m.sessionResumptionUpdate;r.resumeHandle=u.resumable===true&&typeof u.newHandle==='string'&&u.newHandle.length<=1800?u.newHandle:undefined}
   if(m.voiceActivity)voiceActivity(r,m.voiceActivity);
   if(m.toolCallCancellation){const ids=m.toolCallCancellation.ids||[];const active=ids.some(id=>r.calls.has(id)||r.approvedCall===id);cancel(r,ids,'provider_cancelled');if(active){closeTurn(r.responseTurn,'provider_cancelled');r.approved=false;if(!r.interrupted){r.interrupted=true;clearAudio(r)}notify({phase:'listening',message:'Te escucho…'})}log('tool_cancellation',{ids})}
   const c=m.serverContent;
   if(c){
     if(c.interrupted){r.metrics.nativeInterruptions++;closeTurn(r.responseTurn,'provider_interrupted');const n=r.interrupted?0:clearAudio(r);r.interrupted=true;cancel(r,null,'provider_interrupted');r.approved=false;r.approvedCall=null;notify({phase:'listening',message:'Te escucho…'});log('native_interruption',{clearedAudioSources:n})}
     if(!r.interrupted)for(const p of c.modelTurn?.parts||[]){if(p.inlineData?.data&&p.inlineData.mimeType?.startsWith('audio/pcm'))play(r,p.inlineData.data,p.inlineData.mimeType)}
-    if(c.turnComplete){r.gpu?.endTurn();if(r.responseTurn&&!r.responseTurn.outcome){r.responseTurn.providerDoneMs=stamp();completeIfDrained(r)}r.interrupted=false;r.approved=false;r.approvedCall=null;log('turn_complete')}
+    if(c.turnComplete){
+      // A tool-request completion is not a completed spoken response.
+      if(r.approved&&r.responseTurn?.delegatedMs!==undefined){
+        r.gpu?.endTurn();if(!r.responseTurn.outcome){r.responseTurn.providerDoneMs=stamp();completeIfDrained(r)}
+        r.approved=false;r.approvedCall=null;r.geminiRetryCount=0
+      }
+      r.interrupted=false;log('turn_complete')
+    }
     if(c.waitingForInput)log('waiting_for_input');
     if(c.generationComplete){r.gpu?.endTurn();log('generation_complete')}
   }
   if(m.toolCall){for(const fc of m.toolCall.functionCalls||[])void askSol(r,fc)}
   if(m.usageMetadata){log('usage',m.usageMetadata);for(const [from,to] of [['promptTokenCount','geminiPromptTokens'],['responseTokenCount','geminiResponseTokens'],['totalTokenCount','geminiTotalTokens']]){const value=m.usageMetadata[from];if(Number.isSafeInteger(value)&&value>=0)r.metrics[to]=Math.max(r.metrics[to]||0,value)}}
-  if(m.goAway)log('provider_go_away',{timeLeft:m.goAway.timeLeft})
+  if(m.goAway){r.metrics.geminiGoAway=(r.metrics.geminiGoAway||0)+1;log('provider_go_away',{timeLeft:m.goAway.timeLeft})}
 }
 
+function connectGemini(r,token,handle){
+  const ws=new WebSocket(ENDPOINT+'?access_token='+encodeURIComponent(token));r.ws=ws;ws.binaryType='arraybuffer';let order=Promise.resolve()
+  clearTimeout(r.connectTimer)
+  r.connectTimer=setTimeout(()=>{if(current===r&&r.ws===ws&&!r.ready)void recoverGemini(r,ws,1006)},18000)
+  ws.onopen=()=>{if(current!==r||r.ws!==ws)return;send(r,{setup:setupForSession(handle)});log('setup_sent',{model:MODEL,voice:'Aoede',captureRate:r.ctx.sampleRate})}
+  ws.onmessage=e=>{order=order.then(()=>{if(current!==r||r.ws!==ws)return;const s=typeof e.data==='string'?e.data:new TextDecoder().decode(e.data);handleMessage(r,JSON.parse(s))}).catch(e=>{if(current!==r||r.ws!==ws)return;const code=e instanceof SyntaxError?1:e?.message==='invalid_native_audio'?2:e?.message==='gpu_missing'?3:9;r.metrics.protocolErrorCode=code;finish(r,'Error en el controlador audiovisual ('+code+').')})}
+  ws.onerror=()=>{if(current===r&&r.ws===ws)void recoverGemini(r,ws,1006)}
+  ws.onclose=e=>{if(current!==r||r.ws!==ws)return;log('socket_close',{code:e.code});if([1000,1001,1006,1011,1012,1013].includes(e.code))void recoverGemini(r,ws,e.code);else finish(r,'Sesión cerrada por Gemini ('+e.code+').')}
+}
+async function recoverGemini(r,ws,code){
+  if(current!==r||r.ws!==ws||r.geminiRecovering&&!r.ready&&r.provisioningGemini)return
+  r.ready=false;r.geminiRecovering=true;r.provisioningGemini=true;clearTimeout(r.connectTimer)
+  r.metrics.geminiCloseCode=code
+  const incomplete=Boolean(r.calls.size||r.approved||r.activityTurn&&!r.activityTurn.outcome&&r.activityTurn.providerDoneMs===undefined)
+  const resume=!incomplete?r.resumeHandle:undefined
+  if(incomplete){closeTurn(r.activityTurn,'gemini_disconnected');closeTurn(r.responseTurn,'gemini_disconnected');cancel(r,null,'gemini_disconnected');clearAudio(r)}
+  r.approved=false;r.approvedCall=null;r.interrupted=false;r.activityTurn=null;r.turnTiming=null;r.activityEndedAt=null;r.resumeHandle=undefined
+  r.ws=null;try{ws?.close()}catch{}
+  notify({phase:'connecting',message:incomplete?'Reconectando Sarah. Repite tu última frase cuando vuelva.':'Recuperando conexión de voz de Sarah…'})
+  try{
+    // Bounded failure recovery, not a call-duration limit. Fresh token every attempt.
+    while(current===r&&(r.geminiRetryCount||0)<3){
+      const attempt=(r.geminiRetryCount||0)+1;r.geminiRetryCount=attempt
+      if(attempt>1)await new Promise(resolve=>setTimeout(resolve,attempt*1500))
+      if(current!==r)return
+      const handle=attempt===1?resume:undefined
+      r.metrics.geminiReconnects=(r.metrics.geminiReconnects||0)+1
+      try{
+        const res=await fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.access,freeProject:true,recoverGemini:true,...(handle?{resumeHandle:handle}:{})}),cache:'no-store',signal:AbortSignal.timeout(15000)})
+        const issued=await res.json()
+        if(current!==r)return
+        if(!res.ok||typeof issued.token!=='string'||!issued.token.startsWith('auth_tokens/'))throw Error('gemini_recovery_denied')
+        r.metrics[handle?'geminiResumptions':'geminiFreshConnections']=(r.metrics[handle?'geminiResumptions':'geminiFreshConnections']||0)+1
+        r.provisioningGemini=false;connectGemini(r,issued.token,handle);return
+      }catch{r.metrics.geminiReconnectFailures=(r.metrics.geminiReconnectFailures||0)+1}
+    }
+    if(current===r)finish(r,'No se pudo recuperar la conexión de Gemini. La conversación se conserva.')
+  }finally{r.provisioningGemini=false}
+}
 async function start(access){
   if(current)return;
   if(!access){notify({phase:'ended',message:'Acceso privado no disponible.'});return}
@@ -129,7 +176,7 @@ async function start(access){
     await r.ctx.audioWorklet.addModule('/eco-native-capture.js');
     if(current!==r)return;
     r.worklet=new AudioWorkletNode(r.ctx,'eco-native-capture');const src=r.ctx.createMediaStreamSource(r.stream),mute=r.ctx.createGain();r.src=src;mute.gain.value=0;src.connect(r.worklet);r.worklet.connect(mute);mute.connect(r.ctx.destination);
-    r.worklet.port.onmessage=e=>{if(current!==r)return;const a=e.data;let sq=0;for(const x of a)sq+=x*x;const now=performance.now();if(!r.lastMeter||now-r.lastMeter>250){r.lastMeter=now;notify({level:Math.min(1,Math.sqrt(sq/a.length)*5)})}if(r.ready){r.metrics.micChunks++;r.metrics.micSamples+=a.length;if(sq/a.length>0.0001)r.metrics.voicedChunks=(r.metrics.voicedChunks||0)+1;r.metrics.maxCaptureGapMs=Math.max(r.metrics.maxCaptureGapMs||0,r.captureAt?Math.round(now-r.captureAt):0);r.captureAt=now;if(r.ws.bufferedAmount>512000){finish(r,'Red saturada');return}send(r,{realtimeInput:{audio:{data:encode(a,r.ctx.sampleRate),mimeType:'audio/pcm;rate=16000'}}})}};
+    r.worklet.port.onmessage=e=>{if(current!==r)return;const a=e.data;let sq=0;for(const x of a)sq+=x*x;const now=performance.now();if(!r.lastMeter||now-r.lastMeter>250){r.lastMeter=now;notify({level:Math.min(1,Math.sqrt(sq/a.length)*5)})}if(r.geminiRecovering&&!r.ready)r.metrics.geminiDroppedCaptureChunks=(r.metrics.geminiDroppedCaptureChunks||0)+1;if(r.ready){r.metrics.micChunks++;r.metrics.micSamples+=a.length;if(sq/a.length>0.0001)r.metrics.voicedChunks=(r.metrics.voicedChunks||0)+1;r.metrics.maxCaptureGapMs=Math.max(r.metrics.maxCaptureGapMs||0,r.captureAt?Math.round(now-r.captureAt):0);r.captureAt=now;if(r.ws.bufferedAmount>512000){finish(r,'Red saturada');return}send(r,{realtimeInput:{audio:{data:encode(a,r.ctx.sampleRate),mimeType:'audio/pcm;rate=16000'}}})}};
     const provisioning=await fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:access,freeProject:true}),cache:'no-store'});
     const issued=await provisioning.json();if(current!==r)return;
     if(!provisioning.ok||typeof issued.token!=='string'||!issued.token.startsWith('auth_tokens/')){if(provisioning.status===401&&issued.error==='lingora_access_denied')notify({accessRejected:true});log('token_failure',{status:provisioning.status,providerStatus:issued.providerStatus??null,error:issued.error??'invalid_token'});finish(r,'Sarah no pudo conectar ('+(issued.error||provisioning.status)+(issued.providerStatus?' · Google '+issued.providerStatus:'')+').');return}
@@ -146,14 +193,8 @@ async function start(access){
     };
     r.gpu=new GeminiGpuOutput(r.ctx,canvas,issued.gpu,patch=>{if(current===r){if(patch.phase==='listening')completeIfDrained(r);if(patch.phase==='speaking'&&r.responseTurn&&r.responseTurn.playbackMs===undefined)r.responseTurn.playbackMs=stamp()+(patch.playbackLeadMs||0);if(patch.phase==='speaking'&&r.turnTiming&&!r.turnTiming.playbackStarted){r.turnTiming.playbackStarted=true;if(r.turnTiming.activityEnd!==null)metricMax(r,'maxEndToPlaybackMs',performance.now()-r.turnTiming.activityEnd+(patch.playbackLeadMs||0))}notify(patch)}},reason=>{if(current===r){r.metrics.videoFailures=(r.metrics.videoFailures||0)+1;log('video_lane_failure');notify({message:reason})}},renewGpu);
     r.gpu.ready.then(()=>{if(current===r)log('gpu_first_frame',{width:canvas.width,height:canvas.height})}).catch(()=>{});
-    r.connectTimer=setTimeout(()=>finish(r,'Gemini no confirmó la sesión.'),18000);r.ws=new WebSocket(ENDPOINT+'?access_token='+encodeURIComponent(issued.token));r.ws.binaryType='arraybuffer';let order=Promise.resolve();
-    r.ws.onopen=()=>{
-      const setup=GEMINI_SETUP;
-      send(r,{setup});log('setup_sent',{model:MODEL,voice:'Aoede',captureRate:r.ctx.sampleRate});
-    };
-    r.ws.onmessage=e=>{order=order.then(async()=>{if(current!==r)return;const s=typeof e.data==='string'?e.data:new TextDecoder().decode(e.data);handle(r,JSON.parse(s))}).catch(e=>{const code=e instanceof SyntaxError?1:e?.message==='invalid_native_audio'?2:e?.message==='gpu_missing'?3:9;r.metrics.protocolErrorCode=code;finish(r,'Error en el controlador audiovisual ('+code+').')})};
-    r.ws.onerror=()=>finish(r,'No se pudo establecer la conexión con Gemini.');
-    r.ws.onclose=e=>{if(current===r){log('socket_close',{code:e.code});finish(r,'Sesión cerrada por Gemini ('+e.code+').')}};
+    connectGemini(r,issued.token);
+
   }catch(e){finish(r,e?.name==='NotAllowedError'?'Permite el micrófono en Chrome para hablar con Sarah.':'No se pudo conectar: '+(e?.name||'error'))}
 }
 function stop(){if(current)finish(current,'Llamada finalizada')}

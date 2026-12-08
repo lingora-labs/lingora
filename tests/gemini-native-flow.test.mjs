@@ -29,8 +29,8 @@ assert.ok(source('server/api/chat-entry.ts').includes("?'gemini-native-delegatio
 console.log('PASS explicit bounded audio-only fallback, native PCM, interruption and next turn; native delegation contract')
 
  // Real controller lifecycle exercised with simulated provider activity; no billed audio.
- const controllerSource=source('app/beta/voice/gemini-sarah-session.js').replace(/^import .*;$/gm,'').replace('export function','function').replace('return {start,stop,toggleMute,evidence:()=>evidence.slice()}','return {start,stop,toggleMute,evidence:()=>evidence.slice(),inject:(r,m)=>{current=r;handle(r,m)}}')
- const makeController=new Function('MODEL','GEMINI_SETUP',controllerSource+'\nreturn createGeminiSarahSession')('test',{})
+ const controllerSource=source('app/beta/voice/gemini-sarah-session.js').replace(/^import .*;$/gm,'').replace('export function','function').replace('return {start,stop,toggleMute,evidence:()=>evidence.slice()}','return {start,stop,toggleMute,evidence:()=>evidence.slice(),inject:(r,m)=>{current=r;handleMessage(r,m)},recover:(r,ws,code)=>{current=r;return recoverGemini(r,ws,code)}}')
+ const makeController=new Function('MODEL','setupForSession',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}))
  const ui=[],controller=makeController(p=>ui.push(p),async()=>'',()=>null)
  let cuts=0
  const state={metrics:{nativeInterruptions:0},approved:false,interrupted:false,calls:new Map(),gpu:{sources:new Set([1]),interrupt(){cuts++;this.sources.clear();return 1}}}
@@ -134,10 +134,41 @@ assert.equal(ledger.turns.length,2)
 assert.equal(ledger.turns[0].outcome,'superseded_before_tool')
 assert.ok(Number.isFinite(ledger.turns[0].activityEndMs))
 assert.notEqual(ledger.turns[0].id,ledger.turns[1].id)
-ledger.responseTurn=ledger.turns[1];ledger.responseTurn.playbackMs=1
+ledger.responseTurn=ledger.turns[1];ledger.responseTurn.playbackMs=1;ledger.responseTurn.delegatedMs=1;ledger.approved=true
 controller.inject(ledger,{serverContent:{turnComplete:true}})
 assert.equal(ledger.responseTurn.outcome,'played')
 assert.ok(hook.includes('verifiedNativeReceipt'))
 assert.ok(hook.includes('m.id!==activeStreamId||m.complete!==false||m.text.trim()'))
 assert.ok(source('server/core/execution-engine-stream.ts').includes('nativeAcoustic:request.voice.nativeAcoustic'))
 console.log('PASS native turn trace: separate activity, cancellation and completed playback; typed acoustic receipt, blank-bubble cleanup wiring')
+
+// A 100 ms hardware-output offset must not lead the visible mouth by 100 ms.
+const clock=makeOutput(false);clock.ctx={state:'running',currentTime:10,getOutputTimestamp:()=>({contextTime:9.9,performanceTime:performance.now()})}
+assert.ok(Math.abs(clock.presentationTime()-9.9)<.005)
+assert.equal(clock.metrics.maxAudioClockOffsetMs,100)
+assert.ok(source('app/beta/voice/gemini-gpu-output.js').includes('const now=this.presentationTime()'))
+// Long fail-open PCM is never scheduled as one 38s buffer.
+const fallback=makeOutput(true);calls.length=0;fallback.queueAudio(new Int16Array(38*24000),24000);fallback.audioPendingSeconds=38;fallback.pump()
+assert.ok(fallback.metrics.maxScheduledAheadMs<=2050)
+assert.equal(fallback.audioQueue.length,73)
+fallback.interrupt()
+// The provider's tool-only completion must not mark a response completed before Sol returns.
+const premature={metrics:{},calls:new Map(),approved:false,responseTurn:{id:'fixture',solStartMs:1},gpu:{endTurn(){throw Error('premature flush')}}}
+controller.inject(premature,{serverContent:{turnComplete:true}})
+assert.equal(premature.responseTurn.providerDoneMs,undefined)
+// Simulate a 1011 while a completed checkpoint is available. No new GPU or call to Sol.
+const oldFetch=globalThis.fetch,oldWS=globalThis.WebSocket
+let requests=[],sockets=[]
+class SocketFixture{static OPEN=1;constructor(url){this.url=url;this.readyState=1;this.sent=[];sockets.push(this)}send(x){this.sent.push(JSON.parse(x))}close(){this.closed=true}}
+globalThis.WebSocket=SocketFixture
+globalThis.fetch=async(url,opts)=>{requests.push(JSON.parse(opts.body));return {ok:true,json:async()=>({token:'auth_tokens/fixture'})}}
+try{
+ const ws={close(){}},r={access:'fixture',ws,ready:true,calls:new Map(),metrics:{},ctx:{sampleRate:48000},gpu:{hasAudio:false},resumeHandle:'checkpoint'}
+ await controller.recover(r,ws,1011)
+ assert.equal(requests.length,1);assert.equal(requests[0].recoverGemini,true);assert.equal(requests[0].resumeHandle,'checkpoint')
+ assert.equal(sockets.length,1);assert.equal(r.metrics.geminiReconnects,1)
+ sockets[0].onopen();assert.deepEqual(sockets[0].sent[0].setup.sessionResumption,{handle:'checkpoint'})
+ controller.inject(r,{setupComplete:{}});assert.equal(r.ready,true)
+ assert.equal(r.geminiRecovering,false)
+}finally{globalThis.fetch=oldFetch;globalThis.WebSocket=oldWS}
+console.log('PASS output hardware clock, bounded fallback, no premature completion, isolated 1011 reconnect with fresh restricted voice token')

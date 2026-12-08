@@ -97,7 +97,7 @@ export class GeminiGpuOutput {
     this.audioPendingSeconds+=pcm.length/rate
     this.metrics.maxPlaybackLeadMs=Math.max(this.metrics.maxPlaybackLeadMs||0,Math.round((this.audioPendingSeconds+Math.max(0,this.next-this.ctx.currentTime))*1000))
     this.metrics.maxPendingAudioMs=Math.max(this.metrics.maxPendingAudioMs||0,Math.round(this.audioPendingSeconds*1000))
-    if(this.videoFailed)this.audioQueue.push({pcm,rate})
+    if(this.videoFailed)this.queueAudio(pcm,rate)
     else{
       if(!this.segment||this.segment.rate!==rate){
         if(this.segment)this.segment.ended=true
@@ -126,6 +126,8 @@ export class GeminiGpuOutput {
     if(first){this.speechAt=at;this.frames=this.frames.filter(f=>{if(!f.speech&&f.at>=at){f.image.close();return false}return true})}
     if(images){
       const validFrames=Math.min(images.length,Math.ceil(audio.duration*this.fps))
+      this.metrics.speechFramesScheduled=(this.metrics.speechFramesScheduled||0)+validFrames
+      this.metrics.maxBlockDurationMismatchMs=Math.max(this.metrics.maxBlockDurationMismatchMs||0,Math.round(Math.abs(validFrames/this.fps-audio.duration)*1000))
       images.forEach((image,i)=>{if(i<validFrames)this.frames.push({image,at:at+i/this.fps,speech:true});else image.close()})
       this.frames.sort((a,b)=>a.at-b.at);this.metrics.pairedAudioBlocks++;this.metrics.maxPairWaitMs=Math.max(this.metrics.maxPairWaitMs,Math.round(performance.now()-sent))
     }else this.metrics.audioOnlyBlocks++
@@ -222,13 +224,22 @@ export class GeminiGpuOutput {
       }
     }).catch(()=>{if(connection===this.connection)void this.recover('No se pudo preparar el vídeo de Sarah.')})
   }
+  presentationTime(){
+    const renderTime=this.ctx.currentTime
+    if(this.ctx.state!=='running'||typeof this.ctx.getOutputTimestamp!=='function')return renderTime
+    const ts=this.ctx.getOutputTimestamp(),age=(performance.now()-ts.performanceTime)/1000
+    if(!Number.isFinite(ts.contextTime)||ts.contextTime<=0||!Number.isFinite(age)||age<-.02||age>.25)return renderTime
+    const actual=Math.max(0,Math.min(renderTime,ts.contextTime+Math.max(0,age)))
+    this.metrics.maxAudioClockOffsetMs=Math.max(this.metrics.maxAudioClockOffsetMs||0,Math.round((renderTime-actual)*1000))
+    return actual
+  }
   draw=()=>{
     if(this.closed)return
-    let frame;const now=this.ctx.currentTime
+    let frame;const now=this.presentationTime()
     while(this.frames.length&&this.frames[0].at<=now){
       const candidate=this.frames.shift()
       if(!candidate.speech&&this.sources.size&&now>=this.speechAt){candidate.image.close();this.metrics.lateFrames++;continue}
-      if(frame){frame.image.close();this.metrics.lateFrames++}frame=candidate
+      if(frame){if(frame.speech)this.metrics.speechFramesDropped=(this.metrics.speechFramesDropped||0)+1;frame.image.close();this.metrics.lateFrames++}frame=candidate
     }
     const wall=performance.now()
     if(frame){
@@ -237,6 +248,7 @@ export class GeminiGpuOutput {
       const c=this.canvas.getContext('2d');if(!c){im.close();this.error('Canvas no disponible');return}
       c.drawImage(im,0,0);im.close();this.metrics.frames++
       const lane=frame.speech?'speechFrames':'idleFrames';this.metrics[lane]++
+      if(frame.speech){const lag=Math.max(0,Math.round((now-frame.at)*1000));this.metrics.maxSpeechPresentationLagMs=Math.max(this.metrics.maxSpeechPresentationLagMs||0,lag);if(lag>80)this.metrics.speechFramesOver80ms=(this.metrics.speechFramesOver80ms||0)+1}
       if(this.lastDraw){const gap=Math.round(wall-this.lastDraw);this.metrics.maxFrameGapMs=Math.max(this.metrics.maxFrameGapMs,gap);this.frozenMs+=Math.max(0,gap-650)}
       this.lastDraw=wall
       if(!this.visible){this.visible=true;this.status({gpuVideo:true,gpuLabel:this.canvas.width+' × '+this.canvas.height+' · GPU '+(this.info?.engine||'FlashHead')+' persistente'})}

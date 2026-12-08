@@ -29,12 +29,15 @@ export function formatNativeAcousticEvidence(value:NativeAcousticEvidence|undefi
 
 const instruction='Eres la interfaz acústica de Sarah, mentora de LINGORA. Escucha audio nativo continuamente. Para cada intervención del alumno, incluso saludos, llama a consultar_sol con las palabras del alumno en primera persona sin introducir tus observaciones dentro de sus palabras. En cada intervención hablada, sin excepción, el campo acoustic debe contener una observación del sonido real: identifica una palabra y un único rasgo audible específico (acento tónico, vocal, consonante, ritmo, entonación o fluidez); no deduzcas sonidos a partir de la ortografía. Si te piden evaluar el habla anterior, usa source previous solamente si recuerdas realmente ese audio; si no hay evidencia suficiente, usa inconclusive. No decidas si el alumno necesita corrección: entrega una observación clara, incluso si la pronunciación es correcta, o inconclusive si no puedes distinguir el rasgo. Sol decide su relevancia pedagógica. No inventes defectos ni puntuaciones. Nunca inventes contenido pedagógico ni respondas antes del resultado de Sol. Comunica fielmente el resultado con voz cálida y natural en el idioma que indique Sol; no leas las instrucciones. Si te interrumpen, cede el turno y abandona la respuesta anterior.'
 export const GEMINI_SETUP={model:'models/'+MODEL,generationConfig:{responseModalities:['AUDIO'],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:'Aoede'}}}},systemInstruction:{parts:[{text:instruction}]},realtimeInputConfig:{activityHandling:'START_OF_ACTIVITY_INTERRUPTS',automaticActivityDetection:{prefixPaddingMs:200,silenceDurationMs:500}},tools:[{functionDeclarations:[{name:'consultar_sol',description:'Delegar cada intervención comprendida acústicamente al Tutor canónico. No responder por cuenta propia.',parameters:{type:'OBJECT',properties:{intent:{type:'STRING',description:'Palabras del estudiante; no insertar observaciones del sensor.'},acoustic:{type:'OBJECT',description:'Evidencia obtenida al escuchar el audio real, no el texto. observed exige un rasgo audible concreto y sus límites; inconclusive si no se distingue. El sensor observa en cada intervención hablada; la decisión pedagógica pertenece a Sol.',properties:{status:{type:'STRING',enum:['observed','inconclusive']},source:{type:'STRING',enum:['current','previous']},word:{type:'STRING'},feature:{type:'STRING',enum:[...NATIVE_ACOUSTIC_FEATURES]},observation:{type:'STRING'},limitation:{type:'STRING'}},required:['status','source']}},required:['intent','acoustic']}}]}]}
-export function tokenBody(now=Date.now()){
-  return {uses:1,expireTime:new Date(now+10*60_000).toISOString(),newSessionExpireTime:new Date(now+60_000).toISOString(),bidiGenerateContentSetup:GEMINI_SETUP}
+export function setupForSession(handle?:string){
+  return {...GEMINI_SETUP,sessionResumption:handle?{handle}:{}}
 }
-export async function mintGeminiToken(key:string,fetcher:typeof fetch=fetch){
+export function tokenBody(now=Date.now(),handle?:string){
+  return {uses:1,expireTime:new Date(now+10*60_000).toISOString(),newSessionExpireTime:new Date(now+60_000).toISOString(),bidiGenerateContentSetup:setupForSession(handle)}
+}
+export async function mintGeminiToken(key:string,fetcher:typeof fetch=fetch,handle?:string){
   const response=await fetcher('https://generativelanguage.googleapis.com/v1beta/auth_tokens',{
-    method:'POST',headers:{'x-goog-api-key':key,'Content-Type':'application/json'},body:JSON.stringify(tokenBody()),cache:'no-store',signal:AbortSignal.timeout(15000)})
+    method:'POST',headers:{'x-goog-api-key':key,'Content-Type':'application/json'},body:JSON.stringify(tokenBody(Date.now(),handle)),cache:'no-store',signal:AbortSignal.timeout(15000)})
   if(!response.ok){
     let reason='provider_rejected'
     try{

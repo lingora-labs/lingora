@@ -9,6 +9,8 @@ const p=load('lib/voice/call/gemini-protocol.ts')
 if(process.env.LINGORA_LIVE_PREFLIGHT!=='1')console.log('SKIP live Gemini/GPU preflight: explicit opt-in required; offline contract tests still run')
 const body=p.tokenBody(0)
 assert.equal(body.uses,1)
+assert.deepEqual(body.bidiGenerateContentSetup.sessionResumption,{})
+assert.deepEqual(p.tokenBody(0,'fixture-handle').bidiGenerateContentSetup.sessionResumption,{handle:'fixture-handle'})
 assert.equal(body.bidiGenerateContentSetup.model,'models/gemini-3.8-live')
 assert.deepEqual(body.bidiGenerateContentSetup.generationConfig.responseModalities,['AUDIO'])
 assert.equal(body.bidiGenerateContentSetup.realtimeInputConfig.activityHandling,'START_OF_ACTIVITY_INTERRUPTS')
@@ -41,7 +43,7 @@ if(process.env.LINGORA_LIVE_PREFLIGHT==='1'&&process.env.VERCEL_ENV==='preview'&
       else if(ws.readyState===WebSocket.CONNECTING)ws.terminate()
       if(error)reject(error);else resolve()
     }
-    ws.on('open',()=>ws.send(JSON.stringify({setup:p.GEMINI_SETUP})))
+    ws.on('open',()=>ws.send(JSON.stringify({setup:p.setupForSession()})))
     ws.on('message',raw=>{
       try{
         const msg=JSON.parse(String(raw))
@@ -86,6 +88,7 @@ if(process.env.LINGORA_LIVE_PREFLIGHT==='1'&&process.env.VERCEL_ENV==='preview'&
       try{
         if(!binary){const m=JSON.parse(String(raw));if(m.type==='error')throw Error('GPU auth rejected');if(m.type==='ready'){assert.equal(m.fps,25);assert.equal(m.samples,info.samples);ready=true}return}
         assert.ok(ready);const b=Buffer.from(raw),n=b.readUInt32LE(0),m=JSON.parse(b.subarray(4,4+n).toString())
+        if(Number.isSafeInteger(m.seq))ws.send(JSON.stringify({type:'ack',seq:m.seq}))
         assert.equal(m.type,'block');assert.equal(m.fps,25);assert.ok(m.frameSizes.length>0)
         const start=4+n+m.audioBytes;const [w,h]=jpegSize(b.subarray(start,start+m.frameSizes[0]));assert.ok(w>=256&&h>=256)
         if(m.id===0){
