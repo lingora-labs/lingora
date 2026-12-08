@@ -221,7 +221,23 @@ async function session(name,script){
    await waitFor(()=>Boolean(target()?.outcome),40000,'specific_turn_terminal')
    return target()
  }
- const ctx={R,r,controller,say,noise,sleep,waitFor,played,sayTurn,after,from:()=>R.t()}
+ const freshReplayConnection=async(turn)=>{
+   if(!turn||turn.outcome!=='no_delegation'||R.sol.some(x=>x.turnId===turn.id)||r.calls.size||r.activityOpen||r.approved)return false
+   if(!await waitFor(()=>R.activeSol===0,30000,'prior_sol_settled'))return false
+   const delay=Math.max(0,lastTokenAt+11000-Date.now());if(delay)await sleep(delay)
+   if(r.activityTurn!==turn||r.calls.size||r.activityOpen||r.approved||R.sol.some(x=>x.turnId===turn.id))return false
+   const previous=R.counts.setupComplete
+   // Exercise existing real recovery logic, explicitly without stale provider history.
+   r.resumeHandle=undefined;R.auth=null;R.lastResultId=null
+   R.ev('native_replay_fresh_connection',{orphanId:turn.id,previous})
+   cLose()
+   function cLose(){r.ws.close(1000)}
+   const connected=await waitFor(()=>R.counts.setupComplete>previous&&r.ready,40000,'fresh_replay_ready')
+   if(!connected)return false
+   const setup=[...R.timeline].reverse().find(x=>x.ev==='setup_sent')
+   return Boolean(setup&&!setup.resumption&&R.counts.setupComplete===previous+1)
+ }
+ const ctx={R,r,controller,say,noise,sleep,waitFor,played,sayTurn,after,freshReplayConnection,from:()=>R.t()}
  let error=null
  try{
   const tok=await token();controller.__p0a.connect(r,tok);void pump()
@@ -270,7 +286,8 @@ const S={
       c.R.orphanProbe={kind:'natural',orphanId:turn.id,clip:i,options:opts,orphanEnd:turn.finishedMs}
       if(c.R.sol.some(x=>x.turnId===turn.id)){c.R.orphanProbe.unexpectedSol=true;return}
       if(!await c.waitFor(()=>c.R.activeSol===0,30000,'prior_sol_settled'))return
-      if(!await c.waitFor(()=>c.R.timeline.some(x=>x.ev==='turn_complete'&&x.t>=turn.activityEndMs),12000,'orphan_provider_terminal'))return
+      if(!await c.freshReplayConnection(turn))return
+      c.R.orphanProbe.freshConnection=true
       c.R.ev('native_replay_probe',{orphanId:turn.id,utterance:i})
       const replay=await c.sayTurn(i,opts)
       c.R.orphanProbe.replayId=replay?.id??null
@@ -290,7 +307,7 @@ const S={
     if(turn?.outcome==='no_delegation')await recover(turn,6,{})
     else await c.waitFor(()=>c.R.activeSol===0,30000,'cleanup_before_finish')
   },
-  pass:(o,c)=>Boolean(c.orphanExpired&&o.R.orphanProbe?.replayOutcome==='played'&&!o.R.orphanProbe?.unexpectedSol&&o.R.sol.filter(x=>x.turnId===o.R.orphanProbe?.replayId).length===1&&c.noOverlap)},
+  pass:(o,c)=>Boolean(c.orphanExpired&&o.R.orphanProbe?.freshConnection&&o.R.orphanProbe?.replayOutcome==='played'&&!o.R.orphanProbe?.unexpectedSol&&o.R.sol.filter(x=>x.turnId===o.R.orphanProbe?.replayId).length===1&&c.noOverlap)},
  orphan_replay_injected:{desc:'Control de fallo inducido: ocultar al controlador una llamada REAL de Gemini, comprobar el watchdog y reenviar exactamente el mismo audio una sola vez. No equivale a fallo espontaneo.',sol:()=>({delayMs:800}),
   exercised:R=>Boolean(R.faultProbe?.ids?.length),
   run:async c=>{
@@ -300,14 +317,15 @@ const S={
     if(!original||!c.R.faultProbe)return
     c.R.orphanProbe={kind:'injected_delivery_loss',orphanId:original.id,orphanOutcome:original.outcome??null,clip:5,originalSol:c.R.sol.filter(x=>x.turnId===original.id).length}
     if(original.outcome!=='no_delegation'||c.R.orphanProbe.originalSol!==0)return
-    // The remote provider may still be waiting on its lost tool receipt.
-    // The new real activity must interrupt it; do not fabricate cancellation.
+    // Same-socket replay failed in run 48161684731. Reset the native channel using the existing recovery path.
+    if(!await c.freshReplayConnection(original))return
+    c.R.orphanProbe.freshConnection=true
     c.R.ev('native_replay_probe',{orphanId:original.id,utterance:5,kind:'injected_delivery_loss'})
     const replay=await c.sayTurn(5)
     c.R.orphanProbe.replayId=replay?.id??null
     c.R.orphanProbe.replayOutcome=replay?.outcome??null
   },
-  pass:(o,c)=>Boolean(c.orphanExpired&&o.R.orphanProbe?.orphanOutcome==='no_delegation'&&o.R.orphanProbe?.originalSol===0&&o.R.orphanProbe?.replayOutcome==='played'&&o.R.sol.filter(x=>x.turnId===o.R.orphanProbe?.replayId).length===1&&!o.R.faultProbe.ids.some(id=>hasResult(o.R,id))&&c.noOverlap)},
+  pass:(o,c)=>Boolean(c.orphanExpired&&o.R.orphanProbe?.freshConnection&&o.R.orphanProbe?.orphanOutcome==='no_delegation'&&o.R.orphanProbe?.originalSol===0&&o.R.orphanProbe?.replayOutcome==='played'&&o.R.sol.filter(x=>x.turnId===o.R.orphanProbe?.replayId).length===1&&!o.R.faultProbe.ids.some(id=>hasResult(o.R,id))&&c.noOverlap)},
  limpieza_bloqueada:{desc:'Sol 1 cancelado tarda 24 s en cerrar (persistencia): el turno 2 no debe solapar escritor; tope 5 s (cleanup_blocked); turno 3 tras cierre OK.',sol:k=>k===1?{delayMs:40000,cleanupMs:24000}:{delayMs:800},
   exercised:R=>{const a=firstEvent(R,'sol_abort_signal'),z=firstEvent(R,'sol_aborted_settled');return Boolean(a&&z&&R.timeline.some(x=>x.ev==='tool_call'&&x.t>a.t&&x.t+5350<=z.t))},
   run:async c=>{await c.say(5);await c.waitFor(()=>c.R.has('sol_dispatch'),30000,'dispatch');await c.sleep(1500);await c.say(4);await c.waitFor(()=>c.R.has('sol_aborted_settled'),40000,'cleanup');await c.sleep(1500);await c.say(7);await c.waitFor(()=>c.played()>=1,30000,'turn3_played');await c.sleep(1000)},
