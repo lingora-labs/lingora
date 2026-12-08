@@ -89,3 +89,7 @@ La repetición en el socket original no recuperó la pérdida inducida (ejecuci�
 ## Candidato con recuperación integrada
 
 El candidato cd64e61574fec2e245240570a2d79304b928e15f captura PCM nativo en memoria con pre-roll limitado, conserva únicamente una intervención VAD completa de hasta 20 s, reabre la conexión sin historial acústico obsoleto y reenvía una sola vez la captura real. El arnés no repite el WAV en los dos escenarios de huérfano. PASS exige una sola recuperación, una consulta Sol, una respuesta y conexión nueva; el control inducido no equivale a un fallo espontáneo. El workflow ejecuta además la batería integral de regresión y compilación del candidato en un checkout aislado, sin secretos de inferencia, sin GPU y sin desplegar.
+
+## Reproducción natural focalizada
+
+Evidencia original: ejecución 48163024509, artefacto 16220445750, `turno_huerfano/log.json`: clip 5 (700 ms), turno completado; 1500 ms después clip 10 (3480 ms), VAD END a 16143 ms, sin toolCall, watchdog a 21143 ms. El controlador integrado cd64e61 obtuvo 9 PASS, 0 FAIL y 1 INCONCLUSO en 48164662754 (control de pérdida inducida automático PASS), y build/estáticos PASS en 48168347867. Esta ejecución reproduce hasta cinco pares de esa secuencia, deteniéndose al primer huérfano para observar la recuperación automática. Sin nuevos fallos, se conserva INCONCLUSO; no equivale a una certificación del camino espontáneo. No se vuelve a ejecutar el build ni se modifican archivos del producto. Límite de diez intervenciones y una recuperación. Sol simulado, sin GPU.

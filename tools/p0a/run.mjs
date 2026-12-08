@@ -279,10 +279,10 @@ const S={
  sol_tardio:{desc:'Sol responde a los 15 s sin interrupción: sin audio no autorizado durante la espera; respuesta tardía hablada; turno siguiente OK.',sol:k=>k===1?{delayMs:15000}:{delayMs:800},
   run:async c=>{await c.say(4);await c.waitFor(()=>c.played()>=1,50000,'late_played');await c.sleep(1500);await c.say(2);await c.waitFor(()=>c.played()>=2,30000,'next_played');await c.sleep(1000)},
   pass:(o,c)=>c.played>=2},
- turno_huerfano:{desc:'Turno huerfano espontaneo; recuperacion automatica desde la captura real del controlador, sin repetir WAV desde el arnes.',sol:()=>({delayMs:800}),
+ turno_huerfano:{desc:'Turno huerfano espontaneo: hasta cinco pares del caso natural previamente observado (clip 5 truncado a 700 ms y clip 10 completo); recuperacion automatica sin repetir WAV desde el arnes.',sol:()=>({delayMs:800}),
   exercised:R=>Boolean(R.orphanProbe?.orphanId),
   run:async c=>{
-    for(const [i,opts] of [[5,{maxMs:700}],[10,{}],[6,{}],[5,{}]]){
+    for(const [i,opts] of [[5,{maxMs:700}],[10,{}],[5,{maxMs:700}],[10,{}],[5,{maxMs:700}],[10,{}],[5,{maxMs:700}],[10,{}],[5,{maxMs:700}],[10,{}]]){
       const turn=await c.sayTurn(i,opts)
       if(!turn||!turn.outcome)return
       if(turn.outcome==='no_delegation'){
