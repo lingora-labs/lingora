@@ -26,6 +26,8 @@ const focus={word:'favorita',feature:'stress'}
 const wrongStress={status:'observed',source:'current',word:'favorita',feature:'stress',observation:'Second syllable sounds longer.',stress:{syllableCount:4,heardStressIndex:2,cue:'duration'},focus}
 assert.equal(p.parseNativeAcousticEvidence(wrongStress).stress.heardStressIndex,2)
 assert.equal(p.constrainNativeAcoustic({...wrongStress,feature:'vowel'},focus).status,'inconclusive')
+const canonical=p.constrainNativeAcoustic({...wrongStress,focus:undefined},focus)
+assert.equal(JSON.stringify(canonical),JSON.stringify(p.parseNativeAcousticEvidence(canonical)),'exact receipt round trip')
 assert.equal(p.parseNativeAcousticEvidence({...wrongStress,stress:{syllableCount:4,heardStressIndex:5,cue:'duration'}}).status,'inconclusive')
 assert.equal(p.parseNativeAcousticEvidence({status:'not_requested',source:'current'}).status,'not_requested')
 assert.equal(p.constrainNativeAcoustic({status:'not_requested',source:'current'},focus).status,'inconclusive')

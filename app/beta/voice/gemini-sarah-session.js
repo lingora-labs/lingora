@@ -103,7 +103,11 @@ async function askSol(r,call){
   const reported=parsedAcoustic.source==='previous'?(parsedAcoustic.status==='observed'&&prior?.evidence?.status==='observed'&&prior.evidence.word===parsedAcoustic.word&&prior.evidence.feature===parsedAcoustic.feature?{...prior.evidence,source:'previous'}:{status:'inconclusive',source:'previous'}):parsedAcoustic
   const acoustic=constrainNativeAcoustic(reported,focus)
   const acousticMetric=acoustic.status==='observed'?'acousticObserved':acoustic.status==='inconclusive'?'acousticInconclusive':acoustic.status==='not_requested'?'acousticNotRequested':'acousticUnavailable';
-  if(r.calls.size||(r.gpu?.hasAudio??r.gpu?.sources.size)){closeTurn(r.responseTurn,'superseded_by_tool');cancel(r,null,'superseded_by_tool');clearAudio(r)}
+  if(r.calls.size||(r.gpu?.hasAudio??r.gpu?.sources.size)){
+    if(r.responseTurn?.solStartMs!==undefined)closeTurn(r.responseTurn,'superseded_by_tool')
+    cancel(r,null,'superseded_by_tool')
+    if(r.gpu?.hasAudio??r.gpu?.sources.size)clearAudio(r)
+  }
   const turn=r.activityTurn&&!r.activityTurn.outcome&&r.activityTurn.solStartMs===undefined?r.activityTurn:newTurn(r)
   if(turn!==r.activityTurn){r.activityTurn=turn;turn.syntheticTool=true;r.metrics.syntheticToolTurns=(r.metrics.syntheticToolTurns||0)+1}
   turn.acoustic=acoustic.status;r.responseTurn=turn

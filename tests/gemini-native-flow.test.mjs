@@ -199,7 +199,7 @@ console.log('PASS IMTalker negotiated real acoustic lookahead, single neutral re
 // Real controller: resuming a phrase before dispatch prevents the actual Sol request.
 let dispatched=0
 const quiet=makeController(()=>{},async()=>{dispatched++;return 'respuesta'},()=>null)
-const qstate={metrics:{},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set()},ws:{readyState:WebSocket.OPEN,send(){}}}
+const qstate={metrics:{solCalls:0,solResults:0},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set()},ws:{readyState:WebSocket.OPEN,send(){}}}
 quiet.inject(qstate,{voiceActivity:{type:'ACTIVITY_START'}})
 quiet.inject(qstate,{voiceActivity:{type:'ACTIVITY_END'}})
 quiet.inject(qstate,{toolCall:{functionCalls:[{id:'a',name:'consultar_sol',args:{intent:'Esta canción',acoustic:{status:'not_requested',source:'current'}}}]}})

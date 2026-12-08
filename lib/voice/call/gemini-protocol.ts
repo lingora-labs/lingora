@@ -21,7 +21,7 @@ export function constrainNativeAcoustic(value:unknown,focus?:NativeAcousticFocus
   if(!focus)return e
   if(e.status!=='observed'||wordKey(e.word)!==wordKey(focus.word)||e.feature!==focus.feature)
     return {status:'inconclusive',source:e.source,focus}
-  return {...e,focus}
+  return parseNativeAcousticEvidence({...e,focus})
 }
 export const NATIVE_END_GUARD_MS=350
 export function nativeDispatchDelay(endedAt:number|null|undefined,now:number){
