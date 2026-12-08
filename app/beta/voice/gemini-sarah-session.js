@@ -35,7 +35,7 @@ function voiceActivity(r,event){
   if(event.type==='ACTIVITY_START'){
     r.metrics.activityStarts=(r.metrics.activityStarts||0)+1;
     r.activityEndedAt=null;cutForSpeech(r);
-    if(r.activityTurn&&!r.activityTurn.solStartMs&&!r.activityTurn.outcome)closeTurn(r.activityTurn,'superseded_before_tool')
+    if(r.activityTurn&&r.activityTurn.solStartMs===undefined&&!r.activityTurn.outcome)closeTurn(r.activityTurn,'superseded_before_tool')
     r.turnTiming=null;r.activityTurn=newTurn(r);
   }else if(event.type==='ACTIVITY_END'){
     r.metrics.activityEnds=(r.metrics.activityEnds||0)+1;r.activityEndedAt=now;if(r.activityTurn)r.activityTurn.activityEndMs=stamp();
@@ -70,12 +70,12 @@ async function askSol(r,call){
   r.metrics[providerMetric]=(r.metrics[providerMetric]||0)+1;
   if(rawAcoustic?.status==='observed'&&parsedAcoustic.status!=='observed')r.metrics.acousticMalformed=(r.metrics.acousticMalformed||0)+1;
   // The sensor provides evidence on every spoken turn; Sol alone decides if it is pedagogically relevant.
-  const acoustic=parsedAcoustic.status==='not_requested'?{status:'inconclusive',source:parsedAcoustic.source}:parsedAcoustic;
+  const prior=r.lastAcoustic;
+  const acoustic=parsedAcoustic.source==='previous'?(parsedAcoustic.status==='observed'&&prior?.evidence?.status==='observed'&&prior.evidence.word===parsedAcoustic.word&&prior.evidence.feature===parsedAcoustic.feature?{...prior.evidence,source:'previous'}:{status:'inconclusive',source:'previous'}):parsedAcoustic.status==='not_requested'?{status:'inconclusive',source:parsedAcoustic.source}:parsedAcoustic;
   const acousticMetric=acoustic.status==='observed'?'acousticObserved':acoustic.status==='inconclusive'?'acousticInconclusive':acoustic.status==='not_requested'?'acousticNotRequested':'acousticUnavailable';r.metrics[acousticMetric]=(r.metrics[acousticMetric]||0)+1;
   if(r.calls.size||(r.gpu?.hasAudio??r.gpu?.sources.size)){closeTurn(r.responseTurn,'superseded_by_tool');cancel(r,null,'superseded_by_tool');clearAudio(r)}
   const turn=r.activityTurn&&r.activityTurn.solStartMs===undefined?r.activityTurn:newTurn(r)
   turn.solStartMs=stamp();turn.acoustic=acoustic.status;r.responseTurn=turn
-  const prior=r.lastAcoustic
   // Preserve the previous concrete observation as provenance, not as a new listening event.
   if(acoustic.source==='current')r.lastAcoustic={turnId:turn.id,evidence:acoustic}
   r.interrupted=false;r.metrics.solCalls++;

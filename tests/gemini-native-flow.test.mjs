@@ -126,7 +126,7 @@ recovering.interrupt();assert.equal(recovering.audioPendingSeconds,0)
 console.log('PASS first-speech timeout recovery: new GPU session, original PCM preserved, no permanent audio-only downgrade')
 
 // Turn ledger: an interruption before the tool and a real cancelled response are different outcomes.
-const ledger={metrics:{nativeInterruptions:0},approved:false,interrupted:false,calls:new Map(),gpu:{sources:new Set(),hasAudio:false,interrupt(){return 0}}}
+const ledger={metrics:{nativeInterruptions:0},approved:false,interrupted:false,calls:new Map(),gpu:{sources:new Set(),hasAudio:false,endTurn(){},interrupt(){return 0}}}
 controller.inject(ledger,{voiceActivity:{type:'ACTIVITY_START'}})
 controller.inject(ledger,{voiceActivity:{type:'ACTIVITY_END'}})
 controller.inject(ledger,{voiceActivity:{type:'ACTIVITY_START'}})
