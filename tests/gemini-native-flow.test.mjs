@@ -337,3 +337,40 @@ const deadline=Number(source('app/beta/voice/gemini-sarah-session.js').match(/co
 const makeClockController=(clock,notify,delegate)=>new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','performance','setTimeout','clearTimeout',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]),clock.performance,clock.setTimeout,clock.clearTimeout)(notify,delegate,()=>null)
 await testLifecycleClock(makeClockController,deadline)
 console.log('PASS P0-A actual watchdog callback and both cancellation orders (simulated provider)')
+
+
+async function testInFlightCancellation(make){
+ for(const providerFirst of [false,true]){
+  const clock=fakeLifecycleClock(),wire=[],pending=[];let calls=0
+  const ctl=make(clock,()=>{},(q,signal)=>{calls++;return new Promise(resolve=>pending.push({signal,resolve}))})
+  const r={metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0}},ws:{readyState:WebSocket.OPEN,send(s){wire.push(JSON.parse(s))}}}
+  const ev=type=>ctl.inject(r,{voiceActivity:{type}})
+  const tool=id=>ctl.inject(r,{toolCall:{functionCalls:[{id,name:'consultar_sol',args:{intent:'Hola',acoustic:{status:'not_requested',source:'current'}}}]}})
+  const cancel=id=>ctl.inject(r,{toolCallCancellation:{ids:[id]}})
+  const responses=id=>wire.flatMap(m=>m.toolResponse?.functionResponses??[]).filter(x=>x.id===id)
+  const flush=async()=>{for(let i=0;i<24;i++)await Promise.resolve()}
+  ev('ACTIVITY_START');ev('ACTIVITY_END');tool('in-flight');clock.advance(350);await flush()
+  assert.equal(calls,1);assert.equal(pending.length,1);assert.equal(pending[0].signal.aborted,false)
+  if(providerFirst){cancel('in-flight');ev('ACTIVITY_START')}else{ev('ACTIVITY_START');cancel('in-flight')}
+  assert.equal(pending[0].signal.aborted,true)
+  assert.equal(r.approved,false)
+  assert.equal(responses('in-flight').length,providerFirst?0:1)
+  assert.equal(r.toolReceipts.get('in-flight').state,providerFirst?'cancelled':'answered')
+  if(!providerFirst)assert.equal(responses('in-flight')[0].response.error,'turn_cancelled')
+  // The aborted delegate may finish late despite its AbortSignal. It must never approve audio or publish a second receipt.
+  ev('ACTIVITY_END');tool('next');clock.advance(350);await flush()
+  assert.equal(calls,1)
+  pending[0].resolve('STALE ANSWER');await flush()
+  assert.equal(calls,2);assert.equal(r.metrics.solResults,0);assert.equal(r.approved,false)
+  assert.equal(responses('in-flight').length,providerFirst?0:1)
+  pending[1].resolve('Respuesta nueva.');await flush()
+  assert.equal(r.metrics.solResults,1);assert.equal(r.approved,true)
+  assert.equal(responses('next').length,1)
+  assert.equal(responses('next')[0].response.result,'Respuesta nueva.')
+  assert.equal(wire.some(m=>JSON.stringify(m).includes('STALE ANSWER')),false)
+  assert.equal(clock.pending(),0)
+ }
+}
+
+await testInFlightCancellation(makeClockController)
+console.log('PASS P0-A in-flight cancellation in both orders; stale Sol result cannot authorize audio')
