@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      P0A_REF: 2508493f634e3152285dc8b01aacc9e2c72695d3
+      P0A_REF: 4d2eead9fb748cba6e1001255ed2af6edcbb0232
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -32,6 +32,17 @@ jobs:
         run: git fetch --no-tags origin "$P0A_REF" && git cat-file -t "$P0A_REF"
       - name: Install typescript only
         run: npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5
+      - name: Generate labeled offline acoustic fixtures (no provider or TTS API)
+        run: |
+          if ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y espeak ffmpeg; fi
+          espeak --version
+          espeak -q -x -v es 'favórita'
+          espeak -q -x -v es 'favorita'
+          mkdir -p tools/p0a/wav
+          espeak -v es -s 145 -w /tmp/student11.wav 'Quiero practicar el acento de esta palabra'
+          espeak -v es -s 145 -w /tmp/student12.wav 'favórita'
+          espeak -v es -s 145 -w /tmp/student13.wav 'favorita'
+          for i in 11 12 13; do ffmpeg -hide_banner -loglevel error -y -i "/tmp/student$i.wav" -ar 48000 -ac 1 -c:a pcm_s16le "tools/p0a/wav/student$i.wav"; done
       - name: Run battery
         env:
           LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
@@ -55,7 +66,7 @@ jobs:
           let o=`### P0-A · ref ${s.ref.slice(0,7)} · ${s.model} · Sol SIMULATED\n\n| Escenario | Veredicto | Turnos | Audio Gemini no autorizado (ms) / reproducido | Cierres |\n|---|---|---|---|---|\n`;
           for(const r of s.scenarios)o+=`| ${r.scenario} | ${r.verdict} | ${r.outcomes.join(", ")} | ${r.unauthorizedProviderAudioMs} / ${r.playedUnauthorizedChunks} | ${r.closes.join(", ")} |\n`;
           o+=`\n${s.scenarios.filter(r=>r.verdict==="PASS").length} PASS · ${s.scenarios.filter(r=>r.verdict==="FAIL").length} FAIL · ${s.scenarios.filter(r=>r.verdict==="INCONCLUSO").length} INCONCLUSO\n`;
-          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,o);console.log(o)'
+          o+=`\nCertificación: ${JSON.stringify(s.certification??null)}\n`;fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,o);console.log(o)'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -68,7 +79,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      P0A_REF: 2508493f634e3152285dc8b01aacc9e2c72695d3
+      P0A_REF: 4d2eead9fb748cba6e1001255ed2af6edcbb0232
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
