@@ -85,3 +85,7 @@ La nueva ejecución reduce el sondeo de eventos a 5 ms, inicia la interrupción 
 ## Recuperación en conexión nueva
 
 La repetición en el socket original no recuperó la pérdida inducida (ejecución 48161684731: dos turnos no_delegation). Esta variante cierra el socket original, obliga a una conexión nueva sin handle de resumption, usa la recuperación ya implementada y reenvía el mismo WAV una sola vez tras setupComplete. Exige que nunca haya habido una consulta Sol para la intervención perdida, que la recuperación no se solape con otro escritor y que el audio repetido llegue a Sol exactamente una vez. Se verifica la nueva conexión en el criterio de PASS. Se trata de una prueba de viabilidad, no del producto final: el alumno real todavía no dispone de captura/reenvío automático y la historia acústica de Gemini no se preserva en un socket nuevo. La memoria canónica Sol no se reemplaza.
+
+## Candidato con recuperación integrada
+
+El candidato cd64e61574fec2e245240570a2d79304b928e15f captura PCM nativo en memoria con pre-roll limitado, conserva únicamente una intervención VAD completa de hasta 20 s, reabre la conexión sin historial acústico obsoleto y reenvía una sola vez la captura real. El arnés no repite el WAV en los dos escenarios de huérfano. PASS exige una sola recuperación, una consulta Sol, una respuesta y conexión nueva; el control inducido no equivale a un fallo espontáneo. El workflow ejecuta además la batería integral de regresión y compilación del candidato en un checkout aislado, sin secretos de inferencia, sin GPU y sin desplegar.

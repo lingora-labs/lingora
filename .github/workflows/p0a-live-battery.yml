@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      P0A_REF: c11f11d451439decd3dc31191c6441bd9a84408f
+      P0A_REF: cd64e61574fec2e245240570a2d79304b928e15f
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -36,7 +36,7 @@ jobs:
           LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
         run: |
           echo "::add-mask::$LINGORA_P0A_ACCESS"
-          node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out --scenarios turno_huerfano,orphan_replay_injected
+          node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out
       - name: Guard — no secret or token in results
         if: always()
         env:
@@ -62,3 +62,22 @@ jobs:
           path: p0a-out
           if-no-files-found: error
           retention-days: 30
+  candidate-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      P0A_REF: cd64e61574fec2e245240570a2d79304b928e15f
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Isolated candidate checkout (no deployment)
+        run: git fetch --no-tags origin "$P0A_REF" && git checkout --detach "$P0A_REF"
+      - name: Install dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Full regression and build
+        run: npm run build

@@ -19,7 +19,7 @@ const REPO=path.resolve(HERE,'../..')
 const require=createRequire(import.meta.url)
 const ts=require('typescript')
 const argv=process.argv.slice(2),opt=(k,d)=>{const i=argv.indexOf('--'+k);return i>=0?argv[i+1]:d}
-const REF=opt('ref','c11f11d451439decd3dc31191c6441bd9a84408f')
+const REF=opt('ref','cd64e61574fec2e245240570a2d79304b928e15f')
 const OUT=path.resolve(opt('out','p0a-out'))
 const WAVDIR=path.resolve(opt('wav-dir',path.join(HERE,'wav')))
 const PREVIEW=(process.env.LINGORA_P0A_PREVIEW||'https://lingora-egoxbbdzx-adolfobalaguer7-1860s-projects.vercel.app').replace(/\/$/,'')
@@ -279,53 +279,40 @@ const S={
  sol_tardio:{desc:'Sol responde a los 15 s sin interrupción: sin audio no autorizado durante la espera; respuesta tardía hablada; turno siguiente OK.',sol:k=>k===1?{delayMs:15000}:{delayMs:800},
   run:async c=>{await c.say(4);await c.waitFor(()=>c.played()>=1,50000,'late_played');await c.sleep(1500);await c.say(2);await c.waitFor(()=>c.played()>=2,30000,'next_played');await c.sleep(1000)},
   pass:(o,c)=>c.played>=2},
- turno_huerfano:{desc:'Fallo espontaneo del proveedor: watchdog y una repeticion del audio original, incluyendo interrupcion con Sol en curso si los primeros turnos son normales.',sol:k=>k===4?{delayMs:30000,cleanupMs:18000}:{delayMs:800},
+ turno_huerfano:{desc:'Turno huerfano espontaneo; recuperacion automatica desde la captura real del controlador, sin repetir WAV desde el arnes.',sol:()=>({delayMs:800}),
   exercised:R=>Boolean(R.orphanProbe?.orphanId),
   run:async c=>{
-    const recover=async(turn,i,opts)=>{
-      c.R.orphanProbe={kind:'natural',orphanId:turn.id,clip:i,options:opts,orphanEnd:turn.finishedMs}
-      if(c.R.sol.some(x=>x.turnId===turn.id)){c.R.orphanProbe.unexpectedSol=true;return}
-      if(!await c.waitFor(()=>c.R.activeSol===0,30000,'prior_sol_settled'))return
-      if(!await c.freshReplayConnection(turn))return
-      c.R.orphanProbe.freshConnection=true
-      c.R.ev('native_replay_probe',{orphanId:turn.id,utterance:i})
-      const replay=await c.sayTurn(i,opts)
-      c.R.orphanProbe.replayId=replay?.id??null
-      c.R.orphanProbe.replayOutcome=replay?.outcome??null
-    }
-    for(const [i,opts] of [[5,{maxMs:700}],[10,{}],[6,{}]]){
+    for(const [i,opts] of [[5,{maxMs:700}],[10,{}],[6,{}],[5,{}]]){
       const turn=await c.sayTurn(i,opts)
       if(!turn||!turn.outcome)return
-      if(turn.outcome==='no_delegation'){await recover(turn,i,opts);return}
+      if(turn.outcome==='no_delegation'){
+        c.R.orphanProbe={kind:'natural',orphanId:turn.id,originalSol:c.R.sol.filter(x=>x.turnId===turn.id).length}
+        await c.waitFor(()=>(c.r.turns||[]).some(t=>t.replayOf===turn.id&&t.outcome),65000,'automatic_replay_terminal')
+        const retry=(c.r.turns||[]).find(t=>t.replayOf===turn.id&&t.outcome)
+        c.R.orphanProbe.replayId=retry?.id??null;c.R.orphanProbe.replayOutcome=retry?.outcome??null
+        c.R.orphanProbe.freshConnection=c.R.counts.setupComplete===2
+        return
+      }
       if(turn.outcome!=='played')return
       await c.sleep(1500)
     }
-    await c.say(5)
-    if(!await c.waitFor(()=>c.R.sol.some(x=>x.n===4),30000,'fourth_sol_dispatch'))return
-    await c.sleep(1500)
-    const turn=await c.sayTurn(6)
-    if(turn?.outcome==='no_delegation')await recover(turn,6,{})
-    else await c.waitFor(()=>c.R.activeSol===0,30000,'cleanup_before_finish')
   },
-  pass:(o,c)=>Boolean(c.orphanExpired&&o.R.orphanProbe?.freshConnection&&o.R.orphanProbe?.replayOutcome==='played'&&!o.R.orphanProbe?.unexpectedSol&&o.R.sol.filter(x=>x.turnId===o.R.orphanProbe?.replayId).length===1&&c.noOverlap)},
- orphan_replay_injected:{desc:'Control de fallo inducido: ocultar al controlador una llamada REAL de Gemini, comprobar el watchdog y reenviar exactamente el mismo audio una sola vez. No equivale a fallo espontaneo.',sol:()=>({delayMs:800}),
+  pass:(o,c)=>Boolean(c.orphanExpired&&o.R.orphanProbe?.freshConnection&&o.R.orphanProbe?.originalSol===0&&o.R.orphanProbe?.replayOutcome==='played'&&o.r.metrics.nativeReplayAttempts===1&&o.r.metrics.nativeReplayDispatches===1&&o.r.metrics.nativeReplayResults===1&&o.R.sol.filter(x=>x.turnId===o.R.orphanProbe?.replayId).length===1&&c.noOverlap)},
+ orphan_replay_injected:{desc:'Ocultar una llamada real a Sol; comprobar que el controlador recupera el PCM capturado automaticamente y una sola vez, sin nueva voz del examinador.',sol:()=>({delayMs:800}),
   exercised:R=>Boolean(R.faultProbe?.ids?.length),
   run:async c=>{
     c.R.faultArmed=true
     const original=await c.sayTurn(5)
     c.R.faultArmed=false
     if(!original||!c.R.faultProbe)return
-    c.R.orphanProbe={kind:'injected_delivery_loss',orphanId:original.id,orphanOutcome:original.outcome??null,clip:5,originalSol:c.R.sol.filter(x=>x.turnId===original.id).length}
+    c.R.orphanProbe={kind:'injected_delivery_loss',orphanId:original.id,orphanOutcome:original.outcome??null,originalSol:c.R.sol.filter(x=>x.turnId===original.id).length}
     if(original.outcome!=='no_delegation'||c.R.orphanProbe.originalSol!==0)return
-    // Same-socket replay failed in run 48161684731. Reset the native channel using the existing recovery path.
-    if(!await c.freshReplayConnection(original))return
-    c.R.orphanProbe.freshConnection=true
-    c.R.ev('native_replay_probe',{orphanId:original.id,utterance:5,kind:'injected_delivery_loss'})
-    const replay=await c.sayTurn(5)
-    c.R.orphanProbe.replayId=replay?.id??null
-    c.R.orphanProbe.replayOutcome=replay?.outcome??null
+    await c.waitFor(()=>(c.r.turns||[]).some(t=>t.replayOf===original.id&&t.outcome),65000,'automatic_replay_terminal')
+    const retry=(c.r.turns||[]).find(t=>t.replayOf===original.id&&t.outcome)
+    c.R.orphanProbe.replayId=retry?.id??null;c.R.orphanProbe.replayOutcome=retry?.outcome??null
+    c.R.orphanProbe.freshConnection=c.R.counts.setupComplete===2
   },
-  pass:(o,c)=>Boolean(c.orphanExpired&&o.R.orphanProbe?.freshConnection&&o.R.orphanProbe?.orphanOutcome==='no_delegation'&&o.R.orphanProbe?.originalSol===0&&o.R.orphanProbe?.replayOutcome==='played'&&o.R.sol.filter(x=>x.turnId===o.R.orphanProbe?.replayId).length===1&&!o.R.faultProbe.ids.some(id=>hasResult(o.R,id))&&c.noOverlap)},
+  pass:(o,c)=>Boolean(c.orphanExpired&&o.R.orphanProbe?.freshConnection&&o.R.orphanProbe?.orphanOutcome==='no_delegation'&&o.R.orphanProbe?.originalSol===0&&o.R.orphanProbe?.replayOutcome==='played'&&o.r.metrics.nativeReplayAttempts===1&&o.r.metrics.nativeReplayDispatches===1&&o.r.metrics.nativeReplayResults===1&&o.R.sol.filter(x=>x.turnId===o.R.orphanProbe?.replayId).length===1&&!o.R.faultProbe.ids.some(id=>hasResult(o.R,id))&&c.noOverlap)},
  limpieza_bloqueada:{desc:'Sol 1 cancelado tarda 24 s en cerrar (persistencia): el turno 2 no debe solapar escritor; tope 5 s (cleanup_blocked); turno 3 tras cierre OK.',sol:k=>k===1?{delayMs:40000,cleanupMs:24000}:{delayMs:800},
   exercised:R=>{const a=firstEvent(R,'sol_abort_signal'),z=firstEvent(R,'sol_aborted_settled');return Boolean(a&&z&&R.timeline.some(x=>x.ev==='tool_call'&&x.t>a.t&&x.t+5350<=z.t))},
   run:async c=>{await c.say(5);await c.waitFor(()=>c.R.has('sol_dispatch'),30000,'dispatch');await c.sleep(1500);await c.say(4);await c.waitFor(()=>c.R.has('sol_aborted_settled'),40000,'cleanup');await c.sleep(1500);await c.say(7);await c.waitFor(()=>c.played()>=1,30000,'turn3_played');await c.sleep(1000)},
