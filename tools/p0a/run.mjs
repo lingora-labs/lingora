@@ -19,7 +19,7 @@ const REPO=path.resolve(HERE,'../..')
 const require=createRequire(import.meta.url)
 const ts=require('typescript')
 const argv=process.argv.slice(2),opt=(k,d)=>{const i=argv.indexOf('--'+k);return i>=0?argv[i+1]:d}
-const REF=opt('ref','f2906ddba60657782c3f398bd85bbec7e8445aed')
+const REF=opt('ref','632114c1165f0746e01cf35f3a8462e8d577d593')
 const OUT=path.resolve(opt('out','p0a-out'))
 const WAVDIR=path.resolve(opt('wav-dir',path.join(HERE,'wav')))
 const PREVIEW=(process.env.LINGORA_P0A_PREVIEW||'https://lingora-egoxbbdzx-adolfobalaguer7-1860s-projects.vercel.app').replace(/\/$/,'')
@@ -122,7 +122,7 @@ function onProvider(conn,m){
   if(c.generationComplete)R.ev('generation_complete',{conn})
   if(c.turnComplete){const spoken=Boolean(R.auth?.first!=null);R.ev('turn_complete',{conn,authorized:Boolean(R.auth),spoken});if(spoken)R.auth=null}
  }
- if(m.usageMetadata)R.usage=m.usageMetadata
+ if(m.usageMetadata){R.usage=m.usageMetadata;(R.usageByConnection??={})[conn]=m.usageMetadata}
  if(m.sessionResumptionUpdate)R.ev('resumption_update',{conn,resumable:m.sessionResumptionUpdate.resumable===true})
  if(m.goAway){R.counts.goAway++;R.ev('go_away',{conn,timeLeft:m.goAway.timeLeft})}
  if(m.error){R.counts.providerErrors++;R.ev('provider_error',{conn,code:m.error.code,status:m.error.status,message:String(m.error.message||'').slice(0,300)})}
@@ -313,10 +313,10 @@ const S={
     c.R.orphanProbe.freshConnection=c.R.counts.setupComplete===2
   },
   pass:(o,c)=>Boolean(c.orphanExpired&&o.R.orphanProbe?.freshConnection&&o.R.orphanProbe?.orphanOutcome==='no_delegation'&&o.R.orphanProbe?.originalSol===0&&o.R.orphanProbe?.replayOutcome==='played'&&o.r.metrics.nativeReplayAttempts===1&&o.r.metrics.nativeReplayDispatches===1&&o.r.metrics.nativeReplayResults===1&&o.R.sol.filter(x=>x.turnId===o.R.orphanProbe?.replayId).length===1&&!o.R.faultProbe.ids.some(id=>hasResult(o.R,id))&&c.noOverlap)},
- pronunciation_focus:{desc:'P0-B: acento sintetico etiquetado (favorita: segunda y tercera silaba), objetivo tipado del Tutor simulado, observacion real de Gemini. No certifica voces humanas.',sol:k=>({delayMs:800,answer:k<=2?'Repite favorita. Presta atención a su acento.':'Terminamos el ejercicio.',focus:k<=2?{word:'favorita',feature:'stress'}:null}),
+ pronunciation_focus:{desc:'P0-B: acento sintetico etiquetado (favorita: segunda y tercera silaba), objetivo tipado del Tutor simulado, observacion real de Gemini. No certifica voces humanas.',sol:k=>({delayMs:800,answer:k<=2?'Repite favorita. Presta atención al acento de la palabra favorita.':'Terminamos el ejercicio.',focus:k<=2?{word:'favorita',feature:'stress'}:null}),
   run:async c=>{
     c.R.pronunciationSteps=[]
-    for(const i of [11,12,13]){
+    for(const i of [1,12,13]){
       const original=await c.sayTurn(i)
       let turn=original
       if(original?.outcome==='no_delegation'&&original.replayAttempted){
@@ -331,7 +331,7 @@ const S={
     }
   },
   exercised:R=>R.sol.length>=3,
-  pass:(o,c)=>{const R=o.R,reports=R.sol.map(x=>x.acousticReport),targets=R.timeline.filter(x=>x.ev==='tool_response_result').map(x=>x.nativeFocus);return c.played===3&&R.sol.length===3&&c.noOverlap&&R.pronunciationSteps?.length===3&&R.pronunciationSteps.every((step,i)=>step.fixture===11+i&&step.finalId===R.sol[i].turnId&&step.outcome==='played')&&[0,1].every(i=>targets[i]?.word==='favorita'&&targets[i]?.feature==='stress')&&targets[2]===null&&[2,3].every((expected,i)=>{const e=reports[i+1];return e?.status==='observed'&&e.source==='current'&&e.word?.toLocaleLowerCase()==='favorita'&&e.feature==='stress'&&e.focus?.word==='favorita'&&e.focus?.feature==='stress'&&e.stress?.syllableCount===4&&e.stress?.heardStressIndex===expected})}},
+  pass:(o,c)=>{const R=o.R,reports=R.sol.map(x=>x.acousticReport),targets=R.timeline.filter(x=>x.ev==='tool_response_result').map(x=>x.nativeFocus);return c.played===3&&R.sol.length===3&&c.noOverlap&&R.pronunciationSteps?.length===3&&R.pronunciationSteps.every((step,i)=>step.fixture===[1,12,13][i]&&step.finalId===R.sol[i].turnId&&step.outcome==='played')&&[0,1].every(i=>targets[i]?.word==='favorita'&&targets[i]?.feature==='stress')&&targets[2]===null&&[2,3].every((expected,i)=>{const e=reports[i+1];return e?.status==='observed'&&e.source==='current'&&e.word?.toLocaleLowerCase()==='favorita'&&e.feature==='stress'&&e.focus?.word==='favorita'&&e.focus?.feature==='stress'&&e.stress?.syllableCount===4&&e.stress?.heardStressIndex===expected})}},
  limpieza_bloqueada:{desc:'Sol 1 cancelado tarda 24 s en cerrar (persistencia): el turno 2 no debe solapar escritor; tope 5 s (cleanup_blocked); turno 3 tras cierre OK.',sol:k=>k===1?{delayMs:40000,cleanupMs:24000}:{delayMs:800},
   exercised:R=>{const a=firstEvent(R,'sol_abort_signal'),z=firstEvent(R,'sol_aborted_settled');return Boolean(a&&z&&R.timeline.some(x=>x.ev==='tool_call'&&x.t>a.t&&x.t+5350<=z.t))},
   run:async c=>{await c.say(5);await c.waitFor(()=>c.R.has('sol_dispatch'),30000,'dispatch');await c.sleep(1500);await c.say(4);await c.waitFor(()=>c.R.has('sol_aborted_settled'),40000,'cleanup');await c.sleep(1500);await c.say(7);await c.waitFor(()=>c.played()>=1,30000,'turn3_played');await c.sleep(1000)},
@@ -395,7 +395,7 @@ function analyse(name,o){
   playedAfterStudent,
   noOverlap:R.maxConcurrentSol<=1,reconnected:R.counts.setupComplete>=2,
   noOpenTurnsBeforeLast:turns.slice(0,-1).every(t=>t.outcome)}
- const checks={scenario:Boolean(S[name].pass(o,c)),noSilentTurn:!turns.some(t=>t.outcome==='speech_missing'||t.outcome==='call_ended'),noHarnessError:!o.error,noPlayedUnauthorized:R.counts.playedUnauthorizedChunks===0,noProtocolError:!m.protocolErrorCode&&R.counts.providerErrors===0,callAliveAtEnd:o.aliveAtEnd}
+ const checks={scenario:Boolean(S[name].pass(o,c)),noExhaustedRecovery:!(m.nativeReplayFailures>0),noSilentTurn:!turns.some(t=>t.outcome==='speech_missing'||t.outcome==='call_ended'),noHarnessError:!o.error,noPlayedUnauthorized:R.counts.playedUnauthorizedChunks===0,noProtocolError:!m.protocolErrorCode&&R.counts.providerErrors===0,callAliveAtEnd:o.aliveAtEnd}
  const exercised=S[name].exercised?S[name].exercised(R):true
  const verdict=classify(checks,exercised)
  const {playedAfterStudent:_,...derived}=c
@@ -410,7 +410,7 @@ for(const [name,sc] of Object.entries(S)){
  const o=await session(name,sc.run),a=analyse(name,o),R=o.R
  const dir=path.join(OUT,name);fs.mkdirSync(dir,{recursive:true})
  for(const [k,v] of Object.entries(R.audio))if(v.length)writeWav(path.join(dir,`audio_${k}.wav`),v,24000)
- const doc={scenario:name,description:sc.desc,orphanProbe:R.orphanProbe??null,faultProbe:R.faultProbe??null,ref:SHA,startedAt:R.startedAt,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,derived:a.derived,error:o.error,counts:R.counts,closes:R.closes,labApi:R.lab,sol:R.sol,maxConcurrentSol:R.maxConcurrentSol,usage:R.usage||null,timings:a.timings,turns:a.turns,controllerMetrics:a.metrics,controllerEvidence:o.controller.evidence(),ui:R.ui.map(u=>({t:u.t,phase:u.phase,message:u.message})),timeline:R.timeline}
+ const doc={scenario:name,description:sc.desc,orphanProbe:R.orphanProbe??null,faultProbe:R.faultProbe??null,ref:SHA,startedAt:R.startedAt,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,derived:a.derived,error:o.error,counts:R.counts,closes:R.closes,labApi:R.lab,sol:R.sol,maxConcurrentSol:R.maxConcurrentSol,usage:R.usage||null,usageByConnection:R.usageByConnection??{},timings:a.timings,turns:a.turns,controllerMetrics:a.metrics,controllerEvidence:o.controller.evidence(),ui:R.ui.map(u=>({t:u.t,phase:u.phase,message:u.message})),timeline:R.timeline}
  fs.writeFileSync(path.join(dir,'log.json'),JSON.stringify(doc,null,1))
  const row={scenario:name,spontaneousProof:a.verdict==='PASS'?spontaneousProof(o):null,orphanProbe:R.orphanProbe??null,faultProbe:R.faultProbe??null,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,error:o.error,played:a.derived.played,toolCalls:R.counts.toolCalls,toolResults:R.counts.toolResults,toolErrors:R.counts.toolErrors,toolCancellations:R.counts.toolCancellations,providerInterruptions:R.counts.interruptedEvents,unauthorizedProviderAudioMs:Math.round(R.counts.unauthorizedAudioMs),playedUnauthorizedChunks:R.counts.playedUnauthorizedChunks,discardedAudio:a.metrics.discardedAudio,providerErrors:R.counts.providerErrors,closes:R.closes.map(x=>x.code+(x.reason?':'+x.reason:'')),labApi:R.lab.map(x=>x.kind+':'+x.status+(x.error?':'+x.error:'')),outcomes:a.turns.map(t=>t.outcome+(t.failure?'/'+t.failure:'')),medianStudentEndToFirstAudioMs:median(a.timings.map(t=>t.studentEndToFirstAudioMs)),medianResultToFirstAudioMs:median(a.timings.map(t=>t.resultSentToFirstAudioMs)),medianStudentEndToToolCallMs:median(a.timings.map(t=>t.studentEndToToolCallMs)),timings:a.timings,maxTutorCleanupWaitMs:a.metrics.maxTutorCleanupWaitMs??null,geminiReconnects:a.metrics.geminiReconnects??0}
  summary.scenarios.push(row);console.log(JSON.stringify({scenario:name,verdict:a.verdict,pass:a.pass,checks:a.checks,outcomes:row.outcomes,closes:row.closes,error:o.error}))

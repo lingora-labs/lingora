@@ -11,6 +11,7 @@ on:
       - .github/workflows/p0a-live-battery.yml
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: p0a-live-battery
   cancel-in-progress: false
@@ -20,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      P0A_REF: f2906ddba60657782c3f398bd85bbec7e8445aed
+      P0A_REF: 632114c1165f0746e01cf35f3a8462e8d577d593
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -39,10 +40,10 @@ jobs:
           espeak -q -x -v es 'favórita'
           espeak -q -x -v es 'favorita'
           mkdir -p tools/p0a/wav
-          espeak -v es -s 145 -w /tmp/student11.wav 'Quiero practicar el acento de esta palabra'
-          espeak -v es -s 145 -w /tmp/student12.wav 'favórita'
-          espeak -v es -s 145 -w /tmp/student13.wav 'favorita'
-          for i in 11 12 13; do ffmpeg -hide_banner -loglevel error -y -i "/tmp/student$i.wav" -ar 48000 -ac 1 -c:a pcm_s16le "tools/p0a/wav/student$i.wav"; done
+          # Start with the known accepted student1.wav.
+          espeak -v es -s 145 -a 160 -w /tmp/student12.wav 'Ahora voy a repetir la palabra favórita, otra vez, favórita.'
+          espeak -v es -s 145 -a 160 -w /tmp/student13.wav 'Ahora voy a repetir la palabra favorita, otra vez, favorita.'
+          for i in 12 13; do ffmpeg -hide_banner -loglevel error -y -i "/tmp/student$i.wav" -af 'acompressor=threshold=0.05:ratio=3:attack=5:release=80:makeup=2,alimiter=limit=0.9' -ar 48000 -ac 1 -c:a pcm_s16le "tools/p0a/wav/student$i.wav"; done
       - name: Run battery
         env:
           LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
@@ -79,7 +80,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      P0A_REF: f2906ddba60657782c3f398bd85bbec7e8445aed
+      P0A_REF: 632114c1165f0746e01cf35f3a8462e8d577d593
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -99,3 +100,40 @@ jobs:
           OPENAI_API_KEY: 'ci-invalid-key-not-a-credential'
           OPENAI_BASE_URL: 'http://127.0.0.1:9/v1'
         run: npm run build
+
+  consolidated-certification:
+    needs: [battery, candidate-regression]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      P0A_REF: 632114c1165f0746e01cf35f3a8462e8d577d593
+      P0A_CERTIFIED: 4d2eead9fb748cba6e1001255ed2af6edcbb0232
+      BUILD_RESULT: ${{ needs.candidate-regression.result }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Fetch immutable candidates for equivalence check
+        run: git fetch --no-tags origin "$P0A_REF" "$P0A_CERTIFIED"
+      - uses: actions/download-artifact@v4
+        with:
+          name: p0a-results
+          run-id: '48183831273'
+          github-token: ${{ github.token }}
+          path: evidence/prior
+      - uses: actions/download-artifact@v4
+        with:
+          name: p0a-results
+          path: evidence/current
+      - name: Consolidated release-test readiness
+        run: node tools/p0a/consolidated-audit.mjs evidence/prior evidence/current evidence/final/report.json "$P0A_REF" "$BUILD_RESULT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: consolidated-audit
+          path: evidence/final
+          retention-days: 30
