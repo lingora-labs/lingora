@@ -284,3 +284,56 @@ lifecycle.inject(life,{voiceActivity:{type:'ACTIVITY_START'}})
 lifecycle.expire(life,previousLife)
 assert.equal(life.activityTurn.outcome,undefined)
 console.log('PASS P0-A: orphan activity is explicit; correlated tool receipts are unique; no automatic paid retry')
+
+
+// A deterministic clock runs the actual production watchdog callback, not a direct call to expireDelegation.
+function fakeLifecycleClock(){
+ let now=10000,seq=0;const tasks=new Map()
+ return {performance:{now:()=>now},setTimeout(fn,delay){const id=++seq;tasks.set(id,{fn,at:now+delay});return id},clearTimeout(id){tasks.delete(id)},advance(ms){const end=now+ms;for(;;){const next=[...tasks.entries()].filter(([,v])=>v.at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;tasks.delete(next[0]);now=next[1].at;next[1].fn()}now=end},pending:()=>tasks.size}
+}
+async function testLifecycleClock(make,deadline){
+ const clock=fakeLifecycleClock(),wire=[],ui=[];let delegates=0
+ const controller=make(clock,p=>ui.push(p),async()=>{delegates++;return 'Respuesta verificada.'})
+ const state={metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0}},ws:{readyState:WebSocket.OPEN,send(s){wire.push(JSON.parse(s))}}}
+ const ev=type=>controller.inject(state,{voiceActivity:{type}})
+ const tool=id=>controller.inject(state,{toolCall:{functionCalls:[{id,name:'consultar_sol',args:{intent:'Hola',acoustic:{status:'not_requested',source:'current'}}}]}})
+ const cancel=id=>controller.inject(state,{toolCallCancellation:{ids:[id]}})
+ const responses=id=>wire.flatMap(m=>m.toolResponse?.functionResponses??[]).filter(x=>x.id===id)
+ const flush=async()=>{for(let i=0;i<16;i++)await Promise.resolve()}
+ ev('ACTIVITY_START');ev('ACTIVITY_END')
+ assert.equal(clock.pending(),1)
+ clock.advance(deadline-1);assert.equal(state.activityTurn.outcome,undefined)
+ clock.advance(1);assert.equal(state.activityTurn.outcome,'no_delegation')
+ assert.equal(state.metrics.noDelegationTurns,1);assert.equal(delegates,0)
+ assert.match(ui.at(-1).message,/llamada sigue activa/)
+ tool('late');tool('late');assert.equal(responses('late').length,1)
+ assert.equal(responses('late')[0].response.error,'turn_not_verified')
+ // A new activity must cancel the old watchdog, not close the new turn.
+ ev('ACTIVITY_START');ev('ACTIVITY_END');const old=state.activityTurn
+ clock.advance(deadline-1);ev('ACTIVITY_START');clock.advance(1)
+ assert.equal(old.outcome,'superseded_before_tool');assert.equal(state.activityTurn.outcome,undefined)
+ // Local interruption before provider cancellation: exactly one local terminal reply.
+ ev('ACTIVITY_END');tool('local-first');ev('ACTIVITY_START');cancel('local-first')
+ await flush()
+ assert.equal(responses('local-first').length,1)
+ assert.equal(responses('local-first')[0].response.error,'turn_cancelled')
+ assert.equal(state.toolReceipts.get('local-first').state,'answered')
+ assert.equal(delegates,0)
+ // Provider cancellation first: no response to an already cancelled tool.
+ ev('ACTIVITY_END');tool('provider-first');cancel('provider-first');ev('ACTIVITY_START')
+ await flush()
+ assert.equal(responses('provider-first').length,0)
+ assert.equal(state.toolReceipts.get('provider-first').state,'cancelled')
+ assert.equal(delegates,0)
+ // A legitimate new turn still works.
+ ev('ACTIVITY_END');tool('valid');clock.advance(350);await flush()
+ assert.equal(responses('valid').length,1)
+ assert.equal(responses('valid')[0].response.result,'Respuesta verificada.')
+ assert.equal(delegates,1);assert.equal(state.metrics.solResults,1)
+ assert.equal(state.metrics.providerToolCalls,state.metrics.toolAnswered+state.metrics.toolCancelled)
+ assert.equal(clock.pending(),0)
+}
+const deadline=Number(source('app/beta/voice/gemini-sarah-session.js').match(/const NO_DELEGATION_MS=(\d+)/)[1])
+const makeClockController=(clock,notify,delegate)=>new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','performance','setTimeout','clearTimeout',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]),clock.performance,clock.setTimeout,clock.clearTimeout)(notify,delegate,()=>null)
+await testLifecycleClock(makeClockController,deadline)
+console.log('PASS P0-A actual watchdog callback and both cancellation orders (simulated provider)')
