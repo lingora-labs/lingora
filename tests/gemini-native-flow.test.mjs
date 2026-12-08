@@ -134,7 +134,7 @@ assert.equal(ledger.turns.length,2)
 assert.equal(ledger.turns[0].outcome,'superseded_before_tool')
 assert.ok(Number.isFinite(ledger.turns[0].activityEndMs))
 assert.notEqual(ledger.turns[0].id,ledger.turns[1].id)
-ledger.responseTurn=ledger.turns[1];ledger.responseTurn.playbackMs=1;ledger.responseTurn.delegatedMs=1;ledger.approved=true
+ledger.responseTurn=ledger.turns[1];ledger.responseTurn.playbackMs=1;ledger.responseTurn.firstAudioMs=1;ledger.responseTurn.delegatedMs=1;ledger.approved=true
 controller.inject(ledger,{serverContent:{turnComplete:true}})
 assert.equal(ledger.responseTurn.outcome,'played')
 assert.ok(hook.includes('verifiedNativeReceipt'))
@@ -479,7 +479,7 @@ async function testAutomaticNativeReplay(make){
  const clock=fakeLifecycleClock(),wire=[],ui=[];let delegates=0,tokens=0
  const WS=class{static OPEN=1;constructor(){this.readyState=1}send(s){wire.push(JSON.parse(s))}close(){this.readyState=3}}
  const ctl=make(clock,p=>ui.push(p),async()=>{delegates++;return 'Respuesta nueva.'},WS,async()=>{tokens++;return {ok:true,json:async()=>({token:'auth_tokens/test'})}})
- const makeState=()=>({access:'test',ready:true,tokenRequestMs:-20000,metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,ctx:{sampleRate:48000},gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0}},ws:new WS()})
+ const makeState=()=>({access:'test',ready:true,tokenRequestMs:-20000,metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,ctx:{sampleRate:48000},gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0},push(){},endTurn(){}},ws:new WS()})
  const state=makeState()
  const flush=async()=>{for(let i=0;i<48;i++)await Promise.resolve()}
  const ev=type=>ctl.inject(state,{voiceActivity:{type}})
@@ -502,6 +502,8 @@ async function testAutomaticNativeReplay(make){
  assert.equal(wire.filter(m=>m.realtimeInput?.audio).length,2)
  assert.equal(wire.flatMap(m=>m.toolResponse?.functionResponses??[]).filter(x=>x.response.result).length,1)
  tool('duplicate-replay');await flush();assert.equal(delegates,1)
+ ctl.inject(state,{serverContent:{modelTurn:{parts:[{inlineData:{data:'AAAA',mimeType:'audio/pcm;rate=24000'}}]}}})
+ ctl.inject(state,{serverContent:{turnComplete:true}})
  assert.equal(clock.pending(),0)
  // New physical speech during reconnection invalidates the old replay.
  const clock2=fakeLifecycleClock();let tokens2=0
@@ -518,3 +520,37 @@ async function testAutomaticNativeReplay(make){
 const makeReplayController=(clock,notify,delegate,WS,fetcher)=>new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','performance','setTimeout','clearTimeout','WebSocket','fetch',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]),clock.performance,clock.setTimeout,clock.clearTimeout,WS,fetcher)(notify,delegate,()=>null)
 await testAutomaticNativeReplay(makeReplayController)
 console.log('PASS P0-A bounded automatic native replay and physical speech precedence')
+
+
+async function testToolCompletionBeforeSpeech(make){
+ const clock=fakeLifecycleClock(),wire=[],ui=[];let delegates=0,pushes=0,flushes=0
+ const ctl=make(clock,p=>ui.push(p),async()=>{delegates++;return 'Respuesta verificada.'})
+ const r={ready:true,metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0},push(){pushes++},endTurn(){flushes++}},ws:{readyState:WebSocket.OPEN,send(s){wire.push(JSON.parse(s))}}}
+ const flush=async()=>{for(let i=0;i<32;i++)await Promise.resolve()}
+ const ev=type=>ctl.inject(r,{voiceActivity:{type}})
+ const tool=id=>ctl.inject(r,{toolCall:{functionCalls:[{id,name:'consultar_sol',args:{intent:'Hola',acoustic:{status:'not_requested',source:'current'}}}]}})
+ const pcm={inlineData:{data:'AAAA',mimeType:'audio/pcm;rate=24000'}}
+ const audio=()=>ctl.inject(r,{serverContent:{modelTurn:{parts:[pcm]}}})
+ const complete=()=>{ctl.inject(r,{serverContent:{generationComplete:true}});ctl.inject(r,{serverContent:{turnComplete:true}})}
+ const start=async id=>{ev('ACTIVITY_START');ev('ACTIVITY_END');tool(id);clock.advance(350);await flush()}
+ await start('original')
+ assert.equal(delegates,1);assert.equal(r.approved,true)
+ tool('duplicate');await flush()
+ assert.equal(delegates,1);assert.equal(r.approvedCall,'duplicate');assert.equal(r.metrics.solReused,1)
+ complete();assert.equal(r.approved,true);assert.equal(r.responseTurn.providerDoneMs,undefined);assert.equal(flushes,0)
+ clock.advance(600);audio();assert.equal(pushes,1);assert.equal(r.metrics.discardedAudio,0)
+ r.responseTurn.playbackMs=clock.performance.now()
+ complete();assert.equal(r.responseTurn.outcome,'played');assert.equal(r.approved,false)
+ audio();assert.equal(pushes,1);assert.equal(r.metrics.discardedAudio,1);assert.equal(clock.pending(),0)
+ // Same gate for a non-duplicate early tool completion; new speech revokes it.
+ await start('interrupted');complete();assert.equal(r.approved,true)
+ ev('ACTIVITY_START');assert.equal(r.approved,false);audio();assert.equal(pushes,1)
+ ev('ACTIVITY_END');tool('next');clock.advance(350);await flush()
+ complete();clock.advance(9999);assert.equal(r.approved,true)
+ clock.advance(1);assert.equal(r.approved,false);assert.equal(r.responseTurn.outcome,'speech_missing')
+ assert.equal(r.metrics.firstSpeechTimeouts,1);assert.match(ui.at(-1).message,/respuesta está escrita/)
+ audio();assert.equal(pushes,1);assert.equal(clock.pending(),0)
+ assert.equal(delegates,3)
+}
+await testToolCompletionBeforeSpeech(makeClockController)
+console.log('PASS P0-A exact duplicate-tool completion before PCM, real completion, new activity revocation and bounded missing speech')
