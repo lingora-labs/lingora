@@ -106,7 +106,8 @@ assert.equal(burst.videoFailed,true);assert.equal(burst.metrics.expiredVideoBloc
 assert.ok(calls.length>0,'bounded fail-open retains native PCM')
 assert.equal(burst.metrics.pairedAudioBlocks,0,'no false lip sync claim')
 assert.equal(burst.metrics.videoResets,0)
-assert.ok(c.includes('constrainNativeAcoustic(reported,focus)'))
+assert.ok(c.includes('constrainNativeAcoustic(sensor,focus)'))
+ assert.ok(c.includes('const focus=r.acousticFocus??undefined'),'only canonical Tutor focus can constrain sensor evidence')
 console.log('PASS 3.46s delayed real-block simulation: matched PCM/frame timestamps, one-block backpressure, immediate interruption and bounded truthful fallback')
 
 // The reported 6s timeout must not permanently disable the avatar.
