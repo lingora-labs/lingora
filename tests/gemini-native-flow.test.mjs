@@ -30,7 +30,7 @@ console.log('PASS explicit bounded audio-only fallback, native PCM, interruption
 
  // Real controller lifecycle exercised with simulated provider activity; no billed audio.
  const controllerSource=source('app/beta/voice/gemini-sarah-session.js').replace(/^import .*;$/gm,'').replace('export function','function').replace('return {start,stop,toggleMute,evidence:()=>evidence.slice()}','return {start,stop,toggleMute,evidence:()=>evidence.slice(),inject:(r,m)=>{current=r;handleMessage(r,m)},recover:(r,ws,code)=>{current=r;return recoverGemini(r,ws,code)},expire:(r,turn)=>{current=r;clearDelegationWatch(r);expireDelegation(r,turn)},capture:(r,frame)=>{current=r;rememberNativeCapture(r,frame)},gate:(r,voiced)=>replayMicGate(r,voiced)}')
- const makeController=new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]))
+ const makeController=new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]))
  const ui=[],controller=makeController(p=>ui.push(p),async()=>'',()=>null)
  let cuts=0
  const state={metrics:{nativeInterruptions:0},approved:false,interrupted:false,calls:new Map(),gpu:{sources:new Set([1]),interrupt(){cuts++;this.sources.clear();return 1}}}
@@ -335,7 +335,7 @@ async function testLifecycleClock(make,deadline){
  assert.equal(clock.pending(),0)
 }
 const deadline=Number(source('app/beta/voice/gemini-sarah-session.js').match(/const NO_DELEGATION_MS=(\d+)/)[1])
-const makeClockController=(clock,notify,delegate)=>new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','performance','setTimeout','clearTimeout',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]),clock.performance,clock.setTimeout,clock.clearTimeout)(notify,delegate,()=>null)
+const makeClockController=(clock,notify,delegate)=>new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus','performance','setTimeout','clearTimeout',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]),clock.performance,clock.setTimeout,clock.clearTimeout)(notify,delegate,()=>null)
 await testLifecycleClock(makeClockController,deadline)
 console.log('PASS P0-A actual watchdog callback and both cancellation orders (simulated provider)')
 
@@ -517,7 +517,7 @@ async function testAutomaticNativeReplay(make){
  assert.equal(clock2.pending(),0)
 }
 
-const makeReplayController=(clock,notify,delegate,WS,fetcher)=>new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','performance','setTimeout','clearTimeout','WebSocket','fetch',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]),clock.performance,clock.setTimeout,clock.clearTimeout,WS,fetcher)(notify,delegate,()=>null)
+const makeReplayController=(clock,notify,delegate,WS,fetcher)=>new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus','performance','setTimeout','clearTimeout','WebSocket','fetch',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]),clock.performance,clock.setTimeout,clock.clearTimeout,WS,fetcher)(notify,delegate,()=>null)
 await testAutomaticNativeReplay(makeReplayController)
 console.log('PASS P0-A bounded automatic native replay and physical speech precedence')
 
@@ -554,3 +554,33 @@ async function testToolCompletionBeforeSpeech(make){
 }
 await testToolCompletionBeforeSpeech(makeClockController)
 console.log('PASS P0-A exact duplicate-tool completion before PCM, real completion, new activity revocation and bounded missing speech')
+
+// The next exercise is authored by the canonical Tutor, not the native sensor.
+async function testCanonicalNativeFocus(make){
+ const clock=fakeLifecycleClock(),wire=[],received=[];let n=0
+ const ctl=make(clock,()=>{},async(q,signal,acoustic)=>{received.push(acoustic);n++;return n===1?{reply:'Repite favorita, con atención al acento.',focus:{word:'favorita',feature:'stress'}}:n===2?{reply:'Repite favorita otra vez.',focus:{word:'favorita',feature:'stress'}}:{reply:'Ahora conversemos.',focus:null}})
+ const r={ready:true,metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0},push(){},endTurn(){}},ws:{readyState:WebSocket.OPEN,send(s){wire.push(JSON.parse(s))}}}
+ const flush=async()=>{for(let i=0;i<32;i++)await Promise.resolve()}
+ const step=async(id,acoustic)=>{
+   ctl.inject(r,{voiceActivity:{type:'ACTIVITY_START'}});ctl.inject(r,{voiceActivity:{type:'ACTIVITY_END'}})
+   ctl.inject(r,{toolCall:{functionCalls:[{id,name:'consultar_sol',args:{intent:'Hola',acoustic}}]}})
+   clock.advance(350);await flush()
+   const result=wire.flatMap(m=>m.toolResponse?.functionResponses??[]).find(x=>x.id===id)
+   ctl.inject(r,{serverContent:{turnComplete:true}});assert.equal(r.approved,true)
+   ctl.inject(r,{serverContent:{modelTurn:{parts:[{inlineData:{data:'AAAA',mimeType:'audio/pcm;rate=24000'}}]}}})
+   r.responseTurn.playbackMs=clock.performance.now();ctl.inject(r,{serverContent:{turnComplete:true}})
+   return result.response
+ }
+ const fake={word:'casa',feature:'vowel'}
+ const first=await step('focus1',{status:'not_requested',source:'current',focus:fake})
+ assert.deepEqual(first.nativeFocus,{word:'favorita',feature:'stress'})
+ assert.equal(received[0].focus,undefined)
+ const second=await step('focus2',{status:'observed',source:'current',word:'casa',feature:'vowel',observation:'vowel',focus:fake})
+ assert.equal(received[1].status,'inconclusive');assert.deepEqual(received[1].focus,first.nativeFocus)
+ assert.deepEqual(second.nativeFocus,first.nativeFocus)
+ const third=await step('focus3',{status:'observed',source:'current',word:'favorita',feature:'stress',observation:'stress',stress:{syllableCount:4,heardStressIndex:2,cue:'duration'}})
+ assert.equal(received[2].status,'observed');assert.equal(third.nativeFocus,null);assert.equal(r.acousticFocus,undefined)
+ assert.equal(n,3);assert.equal(clock.pending(),0)
+}
+await testCanonicalNativeFocus(makeClockController)
+console.log('PASS P0-B canonical Tutor focus: no sensor-selected target, mismatched feature inconclusive, explicit clear')

@@ -16,6 +16,20 @@ export function parseNativeFocus(value:unknown):NativeAcousticFocus|undefined{
   const x=value as Record<string,unknown>,word=cleanField(x.word,100)
   if(word&&NATIVE_ACOUSTIC_FEATURES.some(f=>f===x.feature))return {word,feature:x.feature as NativeAcousticFocus['feature']}
 }
+// The canonical Tutor chooses the target. Validate complete words, not substrings.
+export function groundNativeFocus(value:unknown,reply:string):NativeAcousticFocus|null{
+  const focus=parseNativeFocus(value)
+  if(!focus)return null
+  const words=(text:string)=>wordKey(text).match(/[\p{L}\p{M}\p{N}]+/gu)??[]
+  const target=words(focus.word),actual=words(reply)
+  return target.length&&actual.some((_,i)=>target.every((w,j)=>actual[i+j]===w))?focus:null
+}
+export function resolveNativeFocusDeclarations(values:unknown[],reply:string):NativeAcousticFocus|null{
+  if(!values.length)return null
+  const focus=groundNativeFocus(values[0],reply)
+  if(!focus)return null
+  return values.every(v=>{const other=groundNativeFocus(v,reply);return other&&wordKey(other.word)===wordKey(focus.word)&&other.feature===focus.feature})?focus:null
+}
 export function constrainNativeAcoustic(value:unknown,focus?:NativeAcousticFocus):NativeAcousticEvidence{
   const e=parseNativeAcousticEvidence(value)
   if(!focus)return e

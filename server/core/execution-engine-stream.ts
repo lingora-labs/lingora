@@ -21,6 +21,8 @@ import { creditLearningProgress } from '../../lib/progress-tokens'
 import type { ArtifactFailure } from './artifact-side-effect'
 import { ecoPreview, ecoSession, ecoVariant, solCost } from '../mentors/eco-cache'
 
+import { groundNativeFocus, type NativeAcousticFocus } from '../../lib/voice/call/gemini-protocol'
+
 interface SSEDelta { delta: string }
 /** 7.5 P1-A: what the recognizer heard, sent before the Tutor answers so the student sees it at once. */
 interface SSEVoice { voice: { transcript: string; uncertain: string[]; asrModel: string; asrMs: number; nativeTurnId?: string; nativeAcoustic?: NonNullable<ChatRequest['voice']>['nativeAcoustic']; nativePriorAcoustic?: NonNullable<ChatRequest['voice']>['nativePriorAcoustic'] } }
@@ -29,6 +31,7 @@ interface SSEDone {
   turnState?: 'complete' | 'complete_with_failures' | 'failed'
   servedModel?: string
   voice?: SSEVoice['voice']
+  nativeTutorFocus?: { turnId: string; focus: NativeAcousticFocus|null }
   clientDeliveries?: string[]
   state: SessionState
   artifact?: ArtifactPayload
@@ -317,6 +320,7 @@ export function executePlanStream(
           done: true,
           servedModel: stream.servedModel,
           ...(voiceFacts ? { voice: voiceFacts } : {}),
+          ...(request.voice?.asrModel==='gemini-native-delegation'&&request.voice.nativeTurnId ? {nativeTutorFocus:{turnId:request.voice.nativeTurnId,focus:groundNativeFocus(stream.nativeTutorFocus,fullText)}} : {}),
           state: wireState,
           ...(artifact ? { artifact } : {}),
           ...(artifacts.length ? { artifacts } : {}),

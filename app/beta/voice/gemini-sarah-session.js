@@ -1,6 +1,6 @@
 // Gemini native voice for the isolated Sarah preview. No separate ASR or TTS.
 import {GeminiGpuOutput} from './gemini-gpu-output';
-import {GEMINI_MODEL as MODEL,setupForSession,parseNativeAcousticEvidence,constrainNativeAcoustic,nativeDispatchDelay} from '../../../lib/voice/call/gemini-protocol';
+import {GEMINI_MODEL as MODEL,setupForSession,parseNativeAcousticEvidence,constrainNativeAcoustic,nativeDispatchDelay,groundNativeFocus} from '../../../lib/voice/call/gemini-protocol';
 // Isolated laboratory only. One activity deadline, never a session or spending limit.
 const NO_DELEGATION_MS=5000;
 // A blocked persistence cleanup must never silently hold a new student turn.
@@ -248,7 +248,7 @@ async function askSol(r,call){
   // the already completed Tutor result; they must not buy a second Tutor turn.
   const cached=r.activityTurn?.cachedReply
   if(cached&&cached.intent===q.trim()&&r.activityTurn.playbackMs===undefined&&r.activityTurn.firstAudioMs===undefined&&!r.activityTurn.outcome&&!r.activityOpen){
-    if(settleTool(r,id,{result:cached.answer})){
+    if(settleTool(r,id,{result:cached.answer,nativeFocus:cached.focus??null})){
       r.approved=true;r.approvedCall=id;r.interrupted=false;r.responseTurn=r.activityTurn
       watchFirstSpeech(r,r.responseTurn,id)
       r.metrics.solReused=(r.metrics.solReused||0)+1
@@ -265,13 +265,11 @@ async function askSol(r,call){
   r.metrics[providerMetric]=(r.metrics[providerMetric]||0)+1;
   if(rawAcoustic?.status==='observed'&&parsedAcoustic.status!=='observed')r.metrics.acousticMalformed=(r.metrics.acousticMalformed||0)+1;
   const prior=r.lastAcoustic;
-  // A focus must be grounded in the last canonical Tutor reply. Keep it when
-  // the sensor omits it while that reply still contains the active target.
-  const tutorText=(r.lastTutorAnswer||'').normalize('NFC').toLocaleLowerCase()
-  const grounded=focus=>Boolean(focus&&tutorText.includes(focus.word.normalize('NFC').toLocaleLowerCase()))
-  const focus=grounded(parsedAcoustic.focus)?parsedAcoustic.focus:grounded(r.acousticFocus)?r.acousticFocus:undefined
+  // Gemini reports acoustics; only the last verified Tutor reply sets the exercise.
+  const focus=r.acousticFocus??undefined
   const reported=parsedAcoustic.source==='previous'?(parsedAcoustic.status==='observed'&&prior?.evidence?.status==='observed'&&prior.evidence.word===parsedAcoustic.word&&prior.evidence.feature===parsedAcoustic.feature?{...prior.evidence,source:'previous'}:{status:'inconclusive',source:'previous'}):parsedAcoustic
-  const acoustic=constrainNativeAcoustic(reported,focus)
+  const {focus:providerFocus,...sensor}=reported
+  const acoustic=constrainNativeAcoustic(sensor,focus)
   const acousticMetric=acoustic.status==='observed'?'acousticObserved':acoustic.status==='inconclusive'?'acousticInconclusive':acoustic.status==='not_requested'?'acousticNotRequested':'acousticUnavailable';
   if(r.calls.size||(r.gpu?.hasAudio??r.gpu?.sources.size)){
     if(r.responseTurn?.solStartMs!==undefined)closeTurn(r.responseTurn,'superseded_by_tool')
@@ -328,15 +326,18 @@ async function askSol(r,call){
     const tail=work.then(()=>{},()=>{})
     r.delegationTail=tail
     void tail.then(()=>{if(r.delegationTail===tail)r.delegationTail=undefined})
-    const answer=await work;
+    const completion=await work;
+    const answer=typeof completion==='string'?completion:completion?.reply;
+    const nextFocus=groundNativeFocus(typeof completion==='object'&&completion?completion.focus:null,typeof answer==='string'?answer:'');
     if(current!==r||ctrl.signal.aborted||r.calls.get(id)!==ctrl)return;
     if(typeof answer!=='string'||!answer.trim())throw Error('sol_identity_or_completion_unverified');
     turn.solResultMs=stamp();turn.evidenceAcknowledged=true;timing.solDone=performance.now();metricMax(r,'maxSolMs',timing.solDone-timing.solStart);
-    const delivered=settleTool(r,id,{result:answer});
+    const delivered=settleTool(r,id,{result:answer,nativeFocus:nextFocus});
     if(!delivered){closeTurn(turn,'delivery_failed');return;}
     // Cache only in memory; do not include the canonical reply in exported telemetry.
-    Object.defineProperty(turn,'cachedReply',{value:{intent:q.trim(),answer},configurable:true,enumerable:false})
-    r.lastTutorAnswer=answer
+    Object.defineProperty(turn,'cachedReply',{value:{intent:q.trim(),answer,focus:nextFocus},configurable:true,enumerable:false})
+    r.acousticFocus=nextFocus??undefined
+    r.metrics[nextFocus?'nativeFocusAccepted':'nativeFocusCleared']=(r.metrics[nextFocus?'nativeFocusAccepted':'nativeFocusCleared']||0)+1
     r.approved=true;r.approvedCall=id;r.interrupted=false;r.metrics.solResults++;if(turn.replayOf)r.metrics.nativeReplayResults=(r.metrics.nativeReplayResults||0)+1;turn.delegatedMs=stamp();watchFirstSpeech(r,turn,id);log('sol_result',{id,model:'gpt-6.1-sol',chars:answer.length})
   }catch(e){
     if(!ctrl.signal.aborted&&current===r&&r.calls.get(id)===ctrl){
