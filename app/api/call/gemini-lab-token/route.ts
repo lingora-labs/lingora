@@ -28,7 +28,7 @@ export async function GET(){
 export async function POST(req:NextRequest){
   if(!enabled())return reply({error:'lab_disabled'},404)
   if(!sameOrigin(req))return reply({error:'forbidden'},403)
-  let body:{credential?:unknown;freeProject?:unknown;metrics?:unknown}
+  let body:{credential?:unknown;freeProject?:unknown;recoverGpu?:unknown;metrics?:unknown}
   try{
     const raw=await req.text()
     if(raw.length>2048)return reply({error:'invalid_request'},400)
@@ -38,12 +38,16 @@ export async function POST(req:NextRequest){
   if(body.metrics&&typeof body.metrics==='object'&&!Array.isArray(body.metrics)){
     if(typeof body.credential!=='string'||body.credential.length>256||!pinOk(body.credential))return reply({error:'lingora_access_denied'},401)
     const metrics:Record<string,number>={}
-    for(const k of ['micChunks','micSamples','solCalls','solResults','audioChunks','discardedAudio','nativeInterruptions','frames','blocks','idleBlocks','underruns','maxFrameGapMs','maxGpuBlockMs','interruptions','sessionMs','lateFrames','audioChunksPlayed','maxGpuDelayMs','videoResets','voicedChunks','maxCaptureGapMs','activityStarts','activityEnds','activityCutoffs','maxEndToSolMs','maxSolMs','maxGeminiAfterSolMs','maxEndToNativeAudioMs','timedAudioTurns','timedInputTurns','geminiPromptTokens','geminiResponseTokens','geminiTotalTokens','maxPlaybackLeadMs','videoFailures','audioQueueLimits','audioOverflows','protocolErrorCode','acousticObserved','acousticInconclusive','acousticNotRequested','acousticUnavailable','expiredVideoBlocks','staleVideoBlocks','idleDropped','speechFrames','idleFrames','videoFrozenMs','pairedAudioBlocks','audioOnlyBlocks','audioSamplesScheduled','maxDecodeMs','maxPacketBytes','maxPairWaitMs','maxEndToPlaybackMs','acousticProviderObserved','acousticProviderInconclusive','acousticProviderOther','acousticMalformed']){
+    for(const k of ['micChunks','micSamples','solCalls','solResults','audioChunks','discardedAudio','nativeInterruptions','frames','blocks','idleBlocks','underruns','maxFrameGapMs','maxGpuBlockMs','interruptions','sessionMs','lateFrames','audioChunksPlayed','maxGpuDelayMs','videoResets','voicedChunks','maxCaptureGapMs','activityStarts','activityEnds','activityCutoffs','maxEndToSolMs','maxSolMs','maxGeminiAfterSolMs','maxEndToNativeAudioMs','timedAudioTurns','timedInputTurns','geminiPromptTokens','geminiResponseTokens','geminiTotalTokens','maxPlaybackLeadMs','videoFailures','audioQueueLimits','audioOverflows','protocolErrorCode','acousticObserved','acousticInconclusive','acousticNotRequested','acousticUnavailable','expiredVideoBlocks','staleVideoBlocks','idleDropped','speechFrames','idleFrames','videoFrozenMs','pairedAudioBlocks','audioOnlyBlocks','audioSamplesScheduled','maxDecodeMs','maxPacketBytes','maxPairWaitMs','maxEndToPlaybackMs','acousticProviderObserved','acousticProviderInconclusive','acousticProviderOther','acousticMalformed','gpuReconnects','gpuReconnectFailures','gpuSentBlocks','maxGpuBufferedBytes','maxIdleArrivalGapMs','firstSpeechBlockMs']){
       const v=(body.metrics as Record<string,unknown>)[k]
       if(typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=1000000000)metrics[k]=v
     }
     console.info('[sarah-av-session]',JSON.stringify(metrics))
     return reply({recorded:true})
+  }
+  if(body.recoverGpu===true){
+    if(typeof body.credential!=='string'||body.credential.length>256||!pinOk(body.credential))return reply({error:'lingora_access_denied'},401)
+    try{return reply({gpu:await openSarahGpu()})}catch(e){return reply({error:'gpu_recovery_unavailable'},e instanceof Error&&e.message==='gpu_busy'?409:503)}
   }
   if(body.freeProject!==true||typeof body.credential!=='string'||body.credential.length>256)
     return reply({error:'free_project_confirmation_required'},400)

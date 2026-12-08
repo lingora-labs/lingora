@@ -9,7 +9,7 @@ const ctx={currentTime:1,createBuffer:(_,n,r)=>({duration:n/r,getChannelData:()=
 const wsMessages=[]
 function makeOutput(failed=false){
  const out=Object.create(C.prototype)
- Object.assign(out,{ctx,canvas:{},info:{samples:15360},epoch:0,seq:0,blocks:new Map(),playQueue:[],sources:new Set(),audioQueue:[],audioPendingSeconds:0,videoFailed:failed,frames:[],segments:[],segment:null,next:ctx.currentTime,idleAt:ctx.currentTime,speechAt:Infinity,metrics:{audioChunksPlayed:0,audioSamplesScheduled:0,pairedAudioBlocks:0,audioOnlyBlocks:0,underruns:0,videoResets:0,interruptions:0,maxPairWaitMs:0,maxGpuDelayMs:0,maxGpuBlockMs:0,maxPacketBytes:0,maxDecodeMs:0,lateFrames:0,blocks:0,idleBlocks:0,idleDropped:0,staleVideoBlocks:0,expiredVideoBlocks:0},closed:false,gpuReady:!failed,samples:15360,fps:25,status(){},ws:{readyState:WebSocket.OPEN,send(s){wsMessages.push(JSON.parse(s))}},reject(){},fail(){}})
+ Object.assign(out,{ctx,canvas:{},info:{samples:15360},epoch:0,seq:0,connection:0,recovering:false,recoveryAttempts:0,maxRecoveries:2,blocks:new Map(),playQueue:[],sources:new Set(),audioQueue:[],audioPendingSeconds:0,videoFailed:failed,frames:[],segments:[],segment:null,next:ctx.currentTime,idleAt:ctx.currentTime,speechAt:Infinity,metrics:{audioChunksPlayed:0,audioSamplesScheduled:0,pairedAudioBlocks:0,audioOnlyBlocks:0,underruns:0,videoResets:0,interruptions:0,maxPairWaitMs:0,maxGpuDelayMs:0,maxGpuBlockMs:0,maxPacketBytes:0,maxDecodeMs:0,lateFrames:0,blocks:0,idleBlocks:0,idleDropped:0,staleVideoBlocks:0,expiredVideoBlocks:0},closed:false,gpuReady:!failed,samples:15360,fps:25,status(){},ws:{readyState:WebSocket.OPEN,send(s){wsMessages.push(JSON.parse(s))}},reject(){},fail(){}})
  return out
 }
 const pcm=Buffer.alloc(2400*2).toString('base64')
@@ -97,8 +97,8 @@ assert.equal(pair.audioPendingSeconds,0)
 assert.equal(wsMessages.at(-1).type,'interrupt')
 const burst=makeOutput(false);calls.length=0;wsMessages.length=0
 for(let i=0;i<80;i++)burst.push(pcm,'audio/pcm;rate=24000')
-assert.equal(burst.blocks.size,2,'Chief two-block backpressure')
-assert.equal(wsMessages.length,2,'no flooding renderer')
+assert.equal(burst.blocks.size,1,'one outstanding block until acknowledgement')
+assert.equal(wsMessages.length,1,'no flooding renderer')
 assert.equal(calls.length,0)
 const timed=[...burst.blocks.values()][0];timed.sent=performance.now()-6100
 burst.pump()
@@ -107,4 +107,20 @@ assert.ok(calls.length>0,'bounded fail-open retains native PCM')
 assert.equal(burst.metrics.pairedAudioBlocks,0,'no false lip sync claim')
 assert.equal(burst.metrics.videoResets,0)
 assert.ok(c.includes("parsedAcoustic.status==='not_requested'?{status:'inconclusive'"))
-console.log('PASS 3.46s delayed real-block simulation: matched PCM/frame timestamps, two-block backpressure, immediate interruption and bounded truthful fallback')
+console.log('PASS 3.46s delayed real-block simulation: matched PCM/frame timestamps, one-block backpressure, immediate interruption and bounded truthful fallback')
+
+// The reported 6s timeout must not permanently disable the avatar.
+const recovering=makeOutput(false);calls.length=0;wsMessages.length=0
+recovering.ws.close=()=>{}
+recovering.renew=async()=>({url:'wss://fixture.invalid',token:'fixture',samples:15360,fps:25})
+let reconnected=0;recovering.connect=info=>{reconnected++;recovering.recovering=false;recovering.gpuReady=true;assert.equal(info.samples,15360)}
+recovering.push(speech,'audio/pcm;rate=24000')
+const pendingSamples=recovering.audioPendingSeconds
+const overdue=[...recovering.blocks.values()][0];overdue.sent=performance.now()-6100
+recovering.pump();await Promise.resolve();await Promise.resolve()
+assert.equal(reconnected,1);assert.equal(recovering.videoFailed,false);assert.equal(recovering.metrics.gpuReconnects,1)
+assert.equal(recovering.audioPendingSeconds,pendingSamples);assert.equal(recovering.blocks.size,0);assert.equal(calls.length,0)
+recovering.pump();assert.equal(recovering.blocks.size,1,'the original audio block is sent again after a new socket')
+assert.equal(recovering.playQueue[0].pcm.length,23040)
+recovering.interrupt();assert.equal(recovering.audioPendingSeconds,0)
+console.log('PASS first-speech timeout recovery: new GPU session, original PCM preserved, no permanent audio-only downgrade')

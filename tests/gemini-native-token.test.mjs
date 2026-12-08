@@ -72,8 +72,8 @@ function jpegSize(b){
 if(process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF===p.GEMINI_BRANCH){
   const info=await G.openSarahGpu()
   await new Promise((resolve,reject)=>{
-    const started=Date.now(),ws=new WebSocket(info.url,{handshakeTimeout:10000});let ended=false,ready=false,first=false,received=0,epoch=0,sent=0,firstAudio=0,maxDelay=0
-    const timer=setTimeout(()=>end(Error('GPU first frame timeout')),20000)
+    const started=Date.now(),ws=new WebSocket(info.url,{handshakeTimeout:10000});let ended=false,ready=false,first=false,received=0,epoch=0,sent=0,firstAudio=0,maxDelay=0,idle=0
+    const timer=setTimeout(()=>end(Error('GPU idle-to-speech transport timeout')),45000)
     function end(error){
       if(ended)return;ended=true;clearTimeout(timer)
       if(ws.readyState===WebSocket.OPEN){ws.send(JSON.stringify({type:'close'}));ws.close()}else if(ws.readyState===WebSocket.CONNECTING)ws.terminate()
@@ -88,12 +88,14 @@ if(process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF===p.GEM
         assert.equal(m.type,'block');assert.equal(m.fps,25);assert.ok(m.frameSizes.length>0)
         const start=4+n+m.audioBytes;const [w,h]=jpegSize(b.subarray(start,start+m.frameSizes[0]));assert.ok(w>=256&&h>=256)
         if(m.id===0){
-          if(first)return;first=true
-          console.log('PASS Sarah GPU: first real idle frame '+w+'x'+h+', '+m.fps+' FPS protocol, '+(Date.now()-started)+'ms')
-          sendBlock();return
+          idle++
+          if(!first){first=true;console.log('PASS Sarah GPU: first real idle frame '+w+'x'+h+', '+m.fps+' FPS protocol, '+(Date.now()-started)+'ms')}
+          // Reproduce the user's idle-to-first-speech transition, not an immediate handshake.
+          if(idle===15&&sent===0){console.log('GPU idle-to-speech preflight: 15 real idle blocks, '+(Date.now()-started)+'ms');sendBlock()}
+          return
         }
         if(m.epoch!==epoch)return
-        assert.equal(m.id,sent);assert.equal(m.validSamples,info.samples)
+        assert.equal(m.id,sent);assert.equal(m.validSamples,info.samples);assert.equal(m.frameSizes.length,Math.round(info.samples*25/16000));assert.ok(b.subarray(start,start+m.frameSizes[0]).length>100)
         maxDelay=Math.max(maxDelay,Date.now()-firstAudio);received++
         if(received===6){epoch++;ws.send(JSON.stringify({type:'interrupt',epoch}));sendBlock();return}
         if(received===12){console.log('PASS Sarah GPU: 12 real consecutive PCM-driven blocks, interruption and next epoch; max block round trip '+maxDelay+'ms; '+w+'x'+h);end();return}

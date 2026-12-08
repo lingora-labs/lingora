@@ -2,39 +2,76 @@
 // A speech block is committed only with its matching decoded frames. A bounded,
 // explicitly reported audio-only fallback preserves native audio if the renderer fails.
 export class GeminiGpuOutput {
-  constructor(ctx,canvas,info,onStatus,onFailure){
-    this.ctx=ctx;this.canvas=canvas;this.info=info;this.status=onStatus;this.fail=onFailure
+  constructor(ctx,canvas,info,onStatus,onFailure,renew){
+    this.ctx=ctx;this.canvas=canvas;this.info=info;this.status=onStatus;this.fail=onFailure;this.renew=renew;this.connection=0;this.recovering=false;this.recoveryAttempts=0;this.maxRecoveries=2
     this.epoch=0;this.seq=0;this.samples=info.samples;this.fps=25;this.gpuReady=false
     this.blocks=new Map();this.playQueue=[];this.segments=[];this.segment=null;this.sources=new Set();this.frames=[]
     this.audioQueue=[];this.audioPendingSeconds=0;this.next=ctx.currentTime;this.idleAt=ctx.currentTime;this.speechAt=Infinity
     this.closed=false;this.started=false;this.videoFailed=false;this.visible=false;this.idleDecode=false
     this.lastDraw=0;this.created=performance.now();this.frozenMs=0
-    this.metrics={frames:0,blocks:0,idleBlocks:0,underruns:0,maxFrameGapMs:0,maxGpuBlockMs:0,interruptions:0,lateFrames:0,audioChunksPlayed:0,maxGpuDelayMs:0,videoResets:0,speechFrames:0,idleFrames:0,expiredVideoBlocks:0,staleVideoBlocks:0,idleDropped:0,pairedAudioBlocks:0,audioOnlyBlocks:0,audioSamplesScheduled:0,maxDecodeMs:0,maxPacketBytes:0,maxPairWaitMs:0}
+    this.metrics={frames:0,blocks:0,idleBlocks:0,underruns:0,maxFrameGapMs:0,maxGpuBlockMs:0,interruptions:0,lateFrames:0,audioChunksPlayed:0,maxGpuDelayMs:0,videoResets:0,speechFrames:0,idleFrames:0,expiredVideoBlocks:0,staleVideoBlocks:0,idleDropped:0,pairedAudioBlocks:0,audioOnlyBlocks:0,audioSamplesScheduled:0,maxDecodeMs:0,maxPacketBytes:0,maxPairWaitMs:0,gpuReconnects:0,gpuReconnectFailures:0,gpuSentBlocks:0,maxGpuBufferedBytes:0,maxIdleArrivalGapMs:0,firstSpeechBlockMs:0}
     this.ready=new Promise((resolve,reject)=>{this.resolve=resolve;this.reject=reject})
-    this.ws=new WebSocket(info.url);this.ws.binaryType='arraybuffer'
-    this.timer=setTimeout(()=>this.error('La GPU no entregó vídeo real.'),18000)
     this.interval=setInterval(()=>this.pump(),25);this.draw()
-    this.ws.onopen=()=>this.ws.send(JSON.stringify({type:'auth',token:info.token}))
-    this.ws.onmessage=e=>{try{
-      if(this.closed||this.videoFailed)return
+    this.connect(info)
+  }
+  connect(info){
+    if(this.closed)return
+    this.info=info;this.gpuReady=false;this.videoFailed=false;this.recovering=false;this.epoch=0
+    const connection=++this.connection,ws=new WebSocket(info.url)
+    this.ws=ws;ws.binaryType='arraybuffer'
+    clearTimeout(this.timer)
+    this.timer=setTimeout(()=>{if(this.connection===connection&&!this.gpuReady)this.recover('La GPU no confirmó la conexión.')},10000)
+    ws.onopen=()=>{if(this.connection===connection&&!this.closed)ws.send(JSON.stringify({type:'auth',token:info.token}))}
+    ws.onmessage=e=>{try{
+      if(this.closed||this.videoFailed||this.recovering||this.connection!==connection)return
       if(typeof e.data==='string'){
         const m=JSON.parse(e.data)
         if(m.type==='error')throw Error('gpu_error')
         if(m.type==='ready'){
-          if(this.gpuReady||!Number.isSafeInteger(m.samples)||m.samples<=0||m.samples>16000||m.fps!==25||m.samples!==this.info.samples)throw Error('gpu_geometry')
-          this.gpuReady=true;this.pump()
+          if(this.gpuReady||!Number.isSafeInteger(m.samples)||m.samples!==this.samples||m.fps!==25)throw Error('gpu_geometry')
+          this.gpuReady=true;clearTimeout(this.timer)
+          this.status({gpuLabel:'GPU conectada · preparando vídeo',gpuVideo:this.started})
+          this.pump()
         }
       }else this.receive(e.data)
-    }catch{this.error('Se interrumpió la transmisión neuronal de Sarah.')}}
-    this.ws.onerror=()=>this.error('No se pudo conectar con la GPU de Sarah.')
-    this.ws.onclose=()=>{if(!this.closed)this.error('Terminó la sesión de la GPU de Sarah.')}
+    }catch{this.recover('Se interrumpió la transmisión neuronal de Sarah.')}}
+    ws.onerror=()=>{if(this.connection===connection)this.recover('No se pudo conectar con la GPU de Sarah.')}
+    ws.onclose=()=>{if(!this.closed&&this.connection===connection)this.recover('Terminó la sesión de la GPU de Sarah.')}
+  }
+  // Reconnect only after a transport failure; retain the audio that has not yet
+  // been presented. Invalidate old decoder promises with a socket generation.
+  async recover(message){
+    if(this.closed||this.recovering||this.videoFailed)return
+    if(!this.renew||this.recoveryAttempts>=this.maxRecoveries){this.error(message);return}
+    this.recovering=true;this.gpuReady=false;this.recoveryAttempts++;this.connection++
+    this.metrics.gpuReconnects=(this.metrics.gpuReconnects||0)+1
+    clearTimeout(this.timer)
+    const old=this.ws
+    try{if(old.readyState===WebSocket.OPEN)old.send(JSON.stringify({type:'close'}));old.close()}catch{}
+    const pending=this.playQueue.map(b=>{this.closeImages(b.images);return {rate:b.rate,pcm:Array.from(b.pcm),ended:true,index:0}})
+    this.playQueue=[];this.blocks.clear()
+    this.segments=[...pending,...this.segments]
+    this.frames=this.frames.filter(f=>{if(f.speech)return true;f.image.close();return false})
+    this.idleDecode=false;this.idleAt=this.ctx.currentTime
+    this.status({gpuLabel:'Recuperando conexión de vídeo · audio conservado',gpuVideo:this.started})
+    const generation=this.connection
+    try{
+      const info=await this.renew()
+      if(this.closed||this.connection!==generation)return
+      if(info.samples!==this.samples||info.fps!==25)throw Error('gpu_geometry')
+      this.connect(info)
+    }catch{
+      if(this.closed||this.connection!==generation)return
+      this.metrics.gpuReconnectFailures=(this.metrics.gpuReconnectFailures||0)+1
+      this.recovering=false;this.error('No se pudo recuperar el vídeo de Sarah.')
+    }
   }
   get hasAudio(){return this.sources.size>0||this.audioPendingSeconds>0}
   closeImages(images){for(const im of images||[])im.close()}
   clearFrames(){for(const f of this.frames)f.image.close();this.frames=[];this.idleAt=this.ctx.currentTime}
   error(message){
     if(this.closed||this.videoFailed)return
-    this.videoFailed=true;this.metrics.videoFailures=(this.metrics.videoFailures||0)+1;clearTimeout(this.timer);this.reject(Error(message))
+    this.videoFailed=true;this.recovering=false;this.connection=(this.connection||0)+1;this.metrics.videoFailures=(this.metrics.videoFailures||0)+1;clearTimeout(this.timer);this.reject(Error(message))
     this.blocks.clear();this.clearFrames()
     // Preserve every queued native sample in its original order, never an unmatched mouth animation.
     for(const b of this.playQueue){this.closeImages(b.images);this.audioQueue.push({pcm:b.pcm,rate:b.rate})}
@@ -98,17 +135,18 @@ export class GeminiGpuOutput {
       while(this.audioQueue.length&&this.next-now<1.5){const b=this.audioQueue.shift();this.schedule(b.pcm,b.rate)}
       return
     }
-    if(!this.gpuReady||this.ws.readyState!==WebSocket.OPEN)return
+    if(this.recovering||!this.gpuReady||this.ws.readyState!==WebSocket.OPEN)return
     // Never discard 60 blocks and keep flooding a stalled transport. Bounded fail-open.
     if([...this.blocks.values()].some(b=>performance.now()-b.sent>6000)){
-      this.metrics.expiredVideoBlocks++;this.error('La GPU no entregó a tiempo un bloque audiovisual');return
+      this.metrics.expiredVideoBlocks++;void this.recover('La GPU no entregó a tiempo un bloque audiovisual');return
     }
     while(this.playQueue.length&&this.playQueue[0].images&&this.next-now<1.65){
       const b=this.playQueue.shift();this.schedule(b.pcm,b.rate,b.images,b.sent)
     }
     try{
-      // Chief: two in-flight complete blocks, original temporal geometry, one persistent session.
-      while(this.blocks.size<2&&this.playQueue.length<3&&this.next-now<2.2){
+      // Pace one real renderer acknowledgement at a time. The idle stream may
+      // already be filling the tunnel; never add a second outstanding request.
+      while(this.blocks.size<1&&this.playQueue.length<3&&this.next-now<2.2){
         const s=this.segments[0];if(!s)return
         const need=Math.round(this.samples*s.rate/16000)
         if(!s.pcm.length){if(s.ended){this.segments.shift();continue}return}
@@ -116,15 +154,16 @@ export class GeminiGpuOutput {
         const original=Int16Array.from(s.pcm.splice(0,need)),{pcm,valid}=this.rendererPcm(original,s.rate),id=++this.seq
         const b={id,pcm:original,rate:s.rate,valid,sent:performance.now(),images:null}
         this.blocks.set(id,b);this.playQueue.push(b)
-        this.ws.send(JSON.stringify({type:'audio',epoch:this.epoch,id,index:s.index++,validSamples:valid,last:s.ended&&!s.pcm.length,pcm:btoa(String.fromCharCode(...pcm))}))
+        this.ws.send(JSON.stringify({type:'audio',epoch:this.epoch,id,index:0,validSamples:valid,last:true,pcm:btoa(String.fromCharCode(...pcm))}))
+        this.metrics.gpuSentBlocks=(this.metrics.gpuSentBlocks||0)+1;this.metrics.maxGpuBufferedBytes=Math.max(this.metrics.maxGpuBufferedBytes||0,this.ws.bufferedAmount||0)
       }
-    }catch{this.error('La GPU no pudo recibir el audio nativo.')}
+    }catch{void this.recover('La GPU no pudo recibir el audio nativo.')}
   }
   resetVideo(){
     this.metrics.videoResets++;this.epoch++
     this.blocks.clear();for(const b of this.playQueue)this.closeImages(b.images)
     this.playQueue=[];this.segments=[];this.segment=null;this.audioQueue=[];this.audioPendingSeconds=0;this.clearFrames();this.idleDecode=false
-    if(!this.videoFailed&&this.ws.readyState===WebSocket.OPEN)this.ws.send(JSON.stringify({type:'interrupt',epoch:this.epoch}))
+    if(!this.videoFailed&&!this.recovering&&this.gpuReady&&this.ws.readyState===WebSocket.OPEN)this.ws.send(JSON.stringify({type:'interrupt',epoch:this.epoch}))
   }
   receive(buffer){
     if(!(buffer instanceof ArrayBuffer)||buffer.byteLength<4||buffer.byteLength>8_000_000)throw Error('invalid_packet')
@@ -139,10 +178,11 @@ export class GeminiGpuOutput {
     this.metrics.maxPacketBytes=Math.max(this.metrics.maxPacketBytes,buffer.byteLength)
     const now=this.ctx.currentTime,started=performance.now()
     if(block){
-      block.decoding=true;this.metrics.blocks++;this.metrics.maxGpuDelayMs=Math.max(this.metrics.maxGpuDelayMs,Math.round(started-block.sent))
+      block.decoding=true;this.metrics.blocks++;if(!this.metrics.firstSpeechBlockMs)this.metrics.firstSpeechBlockMs=Math.round(started-block.sent);this.metrics.maxGpuDelayMs=Math.max(this.metrics.maxGpuDelayMs,Math.round(started-block.sent))
       if(Number.isFinite(m.modelMs))this.metrics.maxGpuBlockMs=Math.max(this.metrics.maxGpuBlockMs,Math.round(m.modelMs))
     }else{
       this.metrics.idleBlocks++
+      if(this.lastIdleArrival)this.metrics.maxIdleArrivalGapMs=Math.max(this.metrics.maxIdleArrivalGapMs||0,Math.round(started-this.lastIdleArrival));this.lastIdleArrival=started
       if(this.idleDecode||this.sources.size||this.playQueue.some(b=>b.decoding)||this.idleAt>now+1.2){this.metrics.idleDropped++;return}
       this.idleDecode=true
     }
@@ -153,24 +193,24 @@ export class GeminiGpuOutput {
       blobs.push(new Blob([buffer.slice(cursor,cursor+size)],{type:'image/jpeg'}));cursor+=size
     }
     if(cursor!==buffer.byteLength)throw Error('packet_trailing_bytes')
-    const epoch=this.epoch
+    const epoch=this.epoch,connection=this.connection
     // A bounded decode job owns one real block. No per-frame deadlines before pairing.
     void Promise.allSettled(blobs.map(blob=>createImageBitmap(blob))).then(results=>{
       const images=results.filter(x=>x.status==='fulfilled').map(x=>x.value)
-      if(!block&&epoch===this.epoch)this.idleDecode=false
-      if(this.closed||this.videoFailed||epoch!==this.epoch){this.closeImages(images);return}
+      if(!block&&epoch===this.epoch&&connection===this.connection)this.idleDecode=false
+      if(this.closed||this.videoFailed||this.recovering||epoch!==this.epoch||connection!==this.connection){this.closeImages(images);return}
       if(images.length!==blobs.length){this.closeImages(images);this.error('No se pudo decodificar el vídeo de Sarah.');return}
       this.metrics.maxDecodeMs=Math.max(this.metrics.maxDecodeMs,Math.round(performance.now()-started))
       if(block){
         if(this.blocks.get(m.id)!==block){this.closeImages(images);return}
-        this.blocks.delete(m.id);block.images=images;this.pump()
+        this.blocks.delete(m.id);block.images=images;this.recoveryAttempts=0;this.pump()
       }else{
         if(this.sources.size){this.closeImages(images);this.metrics.idleDropped++;return}
         const at=Math.max(this.ctx.currentTime+.02,this.idleAt)
         images.forEach((image,i)=>this.frames.push({image,at:at+i/this.fps,speech:false}))
         this.frames.sort((a,b)=>a.at-b.at);this.idleAt=at+images.length/this.fps
       }
-    }).catch(()=>this.error('No se pudo preparar el vídeo de Sarah.'))
+    }).catch(()=>{if(connection===this.connection)void this.recover('No se pudo preparar el vídeo de Sarah.')})
   }
   draw=()=>{
     if(this.closed)return
@@ -204,7 +244,7 @@ export class GeminiGpuOutput {
     return {...this.metrics,maxFrameGapMs:Math.max(this.metrics.maxFrameGapMs,tail),videoFrozenMs:Math.round(this.frozenMs+Math.max(0,tail-650))}
   }
   close(){
-    if(this.closed)return;this.closed=true;clearTimeout(this.timer);clearInterval(this.interval);cancelAnimationFrame(this.raf)
+    if(this.closed)return;this.closed=true;this.connection=(this.connection||0)+1;clearTimeout(this.timer);clearInterval(this.interval);cancelAnimationFrame(this.raf)
     for(const s of this.sources){s.onended=null;try{s.stop()}catch{};try{s.disconnect()}catch{}}
     this.sources.clear();this.blocks.clear();for(const b of this.playQueue)this.closeImages(b.images)
     this.playQueue=[];this.segments=[];this.audioQueue=[];this.audioPendingSeconds=0;this.clearFrames()
