@@ -73,3 +73,7 @@ PASS exige ruta objetivo ejercitada y criterios cumplidos; INCONCLUSO si no se p
 ## GitHub Actions
 
 El workflow de laboratorio fija el commit de código bajo prueba y lo lee con git show. Cambiar tools/p0a/RUN en la rama de laboratorio inicia la batería. Nunca se activa el candidato. El entorno usa el secreto existente y la URL inmutable del baseline. La procedencia del proyecto gratuito está documentada en el aprovisionamiento de Vercel; su facturación no se ha verificado independientemente.
+
+## Focalización de los tres escenarios pendientes
+
+La nueva ejecución reduce el sondeo de eventos a 5 ms, inicia la interrupción inmediatamente tras toolCall, y no cambia la guarda del producto. El caso huérfano espera el resultado terminal de cada intervención específica, reproduce una sola vez el mismo WAV únicamente si el watchdog vence sin una inferencia de Sol y Gemini termina su generación. Es una prueba de viabilidad de recuperación por audio nativo, no una recuperación automática implementada en producto. La limpieza simulada dura 24 segundos y utiliza otro clip para aumentar la probabilidad de una segunda delegación. Los resultados siguen siendo estrictos: no se sustituye una prueba no ejercitada por PASS. El escenario de replay prueba la capacidad del proveedor, no una implementación de recuperación del micrófono en producción.
