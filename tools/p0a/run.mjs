@@ -19,7 +19,7 @@ const REPO=path.resolve(HERE,'../..')
 const require=createRequire(import.meta.url)
 const ts=require('typescript')
 const argv=process.argv.slice(2),opt=(k,d)=>{const i=argv.indexOf('--'+k);return i>=0?argv[i+1]:d}
-const REF=opt('ref','cd64e61574fec2e245240570a2d79304b928e15f')
+const REF=opt('ref','2508493f634e3152285dc8b01aacc9e2c72695d3')
 const OUT=path.resolve(opt('out','p0a-out'))
 const WAVDIR=path.resolve(opt('wav-dir',path.join(HERE,'wav')))
 const PREVIEW=(process.env.LINGORA_P0A_PREVIEW||'https://lingora-egoxbbdzx-adolfobalaguer7-1860s-projects.vercel.app').replace(/\/$/,'')
@@ -115,12 +115,12 @@ function onProvider(conn,m){
   if(c.interrupted){R.auth=null;R.lastResultId=null}
   for(const p of c.modelTurn?.parts||[])if(p.inlineData?.data&&p.inlineData.mimeType?.startsWith('audio/pcm')){
    const {buf,ms}=pcmMs(p.inlineData.data,p.inlineData.mimeType);R.counts.providerAudioChunks++;R.counts.providerAudioMs+=ms;R.audio.all.push(buf)
-   if(R.auth){R.counts.authorizedAudioMs+=ms;R.audio.auth.push(buf);if(!R.auth.first){R.auth.first=R.t();R.ev('first_authorized_audio',{conn,id:R.auth.id})}}
+   if(R.auth){R.counts.authorizedAudioMs+=ms;R.audio.auth.push(buf);if(R.auth.first==null&&ms>0){R.auth.first=R.t();R.ev('first_authorized_audio',{conn,id:R.auth.id})}}
    else{R.counts.unauthorizedAudioChunks++;R.counts.unauthorizedAudioMs+=ms;R.audio.unauth.push(buf);R.ev('unauthorized_provider_audio',{conn,ms:Math.round(ms)})}
   }else if(p.text)R.ev('provider_text_part',{conn,chars:p.text.length})
   if(c.interrupted){R.counts.interruptedEvents++;R.ev('provider_interrupted',{conn});R.auth=null}
   if(c.generationComplete)R.ev('generation_complete',{conn})
-  if(c.turnComplete){R.ev('turn_complete',{conn,authorized:Boolean(R.auth)});R.auth=null}
+  if(c.turnComplete){const spoken=Boolean(R.auth?.first!=null);R.ev('turn_complete',{conn,authorized:Boolean(R.auth),spoken});if(spoken)R.auth=null}
  }
  if(m.usageMetadata)R.usage=m.usageMetadata
  if(m.sessionResumptionUpdate)R.ev('resumption_update',{conn,resumable:m.sessionResumptionUpdate.resumable===true})
@@ -352,7 +352,7 @@ function analyse(name,o){
   playedAfterStudent,
   noOverlap:R.maxConcurrentSol<=1,reconnected:R.counts.setupComplete>=2,
   noOpenTurnsBeforeLast:turns.slice(0,-1).every(t=>t.outcome)}
- const checks={scenario:Boolean(S[name].pass(o,c)),noHarnessError:!o.error,noPlayedUnauthorized:R.counts.playedUnauthorizedChunks===0,noProtocolError:!m.protocolErrorCode&&R.counts.providerErrors===0,callAliveAtEnd:o.aliveAtEnd}
+ const checks={scenario:Boolean(S[name].pass(o,c)),noSilentTurn:!turns.some(t=>t.outcome==='speech_missing'||t.outcome==='call_ended'),noHarnessError:!o.error,noPlayedUnauthorized:R.counts.playedUnauthorizedChunks===0,noProtocolError:!m.protocolErrorCode&&R.counts.providerErrors===0,callAliveAtEnd:o.aliveAtEnd}
  const exercised=S[name].exercised?S[name].exercised(R):true
  const verdict=classify(checks,exercised)
  const {playedAfterStudent:_,...derived}=c
