@@ -85,14 +85,14 @@ try{
  assert.deepEqual(r.signals,[quiz]);assert.equal(r.rejected,0);assert.equal(r.failure,undefined)
  assert.equal(materializeNativeArtifact(r.signals[0])?.content.questions.length,3)
  pass('valid closure: one completion, one visible reply, native quiz materializes')
- const target={word:'favorita',feature:'stress'},native={...params,request:{...params.request,message:'Quiero practicar el acento.',voice:{asrModel:'gemini-native-delegation',nativeTurnId:'native-1',transcript:'Quiero practicar el acento.',uncertain:[],asrMs:0,clientSpeech:true,nativeAcoustic:{status:'not_requested',source:'current'}}}}
+ const target={word:'favorita',feature:'stress'},nativeFocusParams={...params,request:{...params.request,message:'Quiero practicar el acento.',voice:{asrModel:'gemini-native-delegation',nativeTurnId:'native-1',transcript:'Quiero practicar el acento.',uncertain:[],asrMs:0,clientSpeech:true,nativeAcoustic:{status:'not_requested',source:'current'}}}}
  const focused={reply:'Repite favorita.',artifacts:[],nativeFocus:target}
- r=await run(focused,native);assert.deepEqual(r.focus,target);assert.equal(r.text,focused.reply);assert.deepEqual(r.signals,[])
+ r=await run(focused,nativeFocusParams);assert.deepEqual(r.focus,target);assert.equal(r.text,focused.reply);assert.deepEqual(r.signals,[])
  assert.ok(r.tools.find(x=>x.function?.name==='complete_tutor_turn').function.parameters.properties.nativeFocus)
  r=await run(focused);assert.equal(r.focus,undefined);assert.ok(!r.tools.find(x=>x.function?.name==='complete_tutor_turn').function.parameters.properties.nativeFocus)
- r=await run({...focused,nativeFocus:{word:'casa',feature:'vowel'}},native);assert.equal(r.focus,null)
- r=await run({reply:'Sigamos hablando.',artifacts:[]},native);assert.equal(r.focus,null)
- r=await run({envelope:[{name:'complete_tutor_turn',args:JSON.stringify(focused)},{name:'complete_tutor_turn',args:JSON.stringify({...focused,nativeFocus:{word:'favorita',feature:'vowel'}})}]},native);assert.equal(r.focus,null)
+ r=await run({...focused,nativeFocus:{word:'casa',feature:'vowel'}},nativeFocusParams);assert.equal(r.focus,null)
+ r=await run({reply:'Sigamos hablando.',artifacts:[]},nativeFocusParams);assert.equal(r.focus,null)
+ r=await run({envelope:[{name:'complete_tutor_turn',args:JSON.stringify(focused)},{name:'complete_tutor_turn',args:JSON.stringify({...focused,nativeFocus:{word:'favorita',feature:'vowel'}})}]},nativeFocusParams);assert.equal(r.focus,null)
  pass('P0-B typed native focus in existing closure; one completion, unchanged legacy schema, invalid/conflicting target rejected')
 
  // 2. REAL DEFECT FIXED IN 7.4.1: an invalid artifact declaration never destroys the Tutor's reply
