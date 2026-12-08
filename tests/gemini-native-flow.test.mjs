@@ -29,7 +29,7 @@ assert.ok(source('server/api/chat-entry.ts').includes("?'gemini-native-delegatio
 console.log('PASS explicit bounded audio-only fallback, native PCM, interruption and next turn; native delegation contract')
 
  // Real controller lifecycle exercised with simulated provider activity; no billed audio.
- const controllerSource=source('app/beta/voice/gemini-sarah-session.js').replace(/^import .*;$/gm,'').replace('export function','function').replace('return {start,stop,toggleMute,evidence:()=>evidence.slice()}','return {start,stop,toggleMute,evidence:()=>evidence.slice(),inject:(r,m)=>{current=r;handleMessage(r,m)},recover:(r,ws,code)=>{current=r;return recoverGemini(r,ws,code)}}')
+ const controllerSource=source('app/beta/voice/gemini-sarah-session.js').replace(/^import .*;$/gm,'').replace('export function','function').replace('return {start,stop,toggleMute,evidence:()=>evidence.slice()}','return {start,stop,toggleMute,evidence:()=>evidence.slice(),inject:(r,m)=>{current=r;handleMessage(r,m)},recover:(r,ws,code)=>{current=r;return recoverGemini(r,ws,code)},expire:(r,turn)=>{current=r;clearDelegationWatch(r);expireDelegation(r,turn)}}')
  const makeController=new Function('MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay',controllerSource+'\nreturn createGeminiSarahSession')('test',handle=>({sessionResumption:handle?{handle}:{}}),...['parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay'].map(k=>load('lib/voice/call/gemini-protocol.ts')[k]))
  const ui=[],controller=makeController(p=>ui.push(p),async()=>'',()=>null)
  let cuts=0
@@ -251,3 +251,36 @@ assert.equal(wire.at(-1).toolResponse.functionResponses[0].response.result,'Cont
 assert.ok(hook.includes("throw new Error('NATIVE_ACOUSTIC_RECEIPT_MISMATCH')"))
 assert.ok(hook.includes('if (!opts?.requireSol) {'))
 console.log('PASS native receipt failure: no unverified Tutor text, no automatic paid retry, next student turn succeeds without GPU restart')
+
+// P0-A: explicit orphan outcome, late/invalid/duplicate tool settlement, next utterance recovers.
+const lifecycleWire=[],lifecycleUi=[];let lifecycleDispatch=0
+const lifecycle=makeController(p=>lifecycleUi.push(p),async()=>{lifecycleDispatch++;return 'Seguimos.'},()=>null)
+const life={metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0}},ws:{readyState:WebSocket.OPEN,send(s){lifecycleWire.push(JSON.parse(s))}}}
+const lifeTool=(id,intent='Hola',name='consultar_sol')=>({toolCall:{functionCalls:[{id,name,args:{intent,acoustic:{status:'not_requested',source:'current'}}}]}})
+lifecycle.inject(life,{voiceActivity:{type:'ACTIVITY_START'}})
+lifecycle.inject(life,{voiceActivity:{type:'ACTIVITY_END'}})
+assert.ok(life.delegationWatch!==undefined)
+lifecycle.expire(life,life.activityTurn)
+assert.equal(life.turns[0].outcome,'no_delegation');assert.equal(life.metrics.noDelegationTurns,1)
+assert.equal(life.approved,false);assert.equal(lifecycleDispatch,0)
+assert.match(lifecycleUi.at(-1).message,/llamada sigue activa/)
+lifecycle.inject(life,lifeTool('late'))
+lifecycle.inject(life,lifeTool('late'))
+assert.equal(lifecycleWire.length,1);assert.equal(life.metrics.toolDuplicates,1)
+assert.equal(lifecycleWire[0].toolResponse.functionResponses[0].response.error,'turn_not_verified')
+lifecycle.inject(life,{voiceActivity:{type:'ACTIVITY_START'}})
+lifecycle.inject(life,{voiceActivity:{type:'ACTIVITY_END'}})
+lifecycle.inject(life,lifeTool('bad',''))
+assert.equal(lifecycleWire.at(-1).toolResponse.functionResponses[0].response.error,'invalid_tool_call')
+assert.equal(lifecycleDispatch,0)
+life.activityEndedAt=performance.now()-500
+lifecycle.inject(life,lifeTool('valid'))
+await new Promise(resolve=>setTimeout(resolve,0))
+assert.equal(lifecycleDispatch,1);assert.equal(life.metrics.solResults,1)
+assert.equal(life.metrics.providerToolCalls,3);assert.equal(life.metrics.toolAnswered,3)
+assert.equal(lifecycleWire.at(-1).toolResponse.functionResponses[0].response.result,'Seguimos.')
+const previousLife=life.activityTurn
+lifecycle.inject(life,{voiceActivity:{type:'ACTIVITY_START'}})
+lifecycle.expire(life,previousLife)
+assert.equal(life.activityTurn.outcome,undefined)
+console.log('PASS P0-A: orphan activity is explicit; correlated tool receipts are unique; no automatic paid retry')

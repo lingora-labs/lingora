@@ -1,6 +1,8 @@
 // Gemini native voice for the isolated Sarah preview. No separate ASR or TTS.
 import {GeminiGpuOutput} from './gemini-gpu-output';
 import {GEMINI_MODEL as MODEL,setupForSession,parseNativeAcousticEvidence,constrainNativeAcoustic,nativeDispatchDelay} from '../../../lib/voice/call/gemini-protocol';
+// Isolated laboratory only. One activity deadline, never a session or spending limit.
+const NO_DELEGATION_MS=5000;
 const ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 export function createGeminiSarahSession(notify,delegate,getCanvas){
 let current=null,evidence=[],origin=performance.now();
@@ -21,7 +23,39 @@ function completeIfDrained(r){
   const t=r.responseTurn
   if(t?.providerDoneMs!==undefined&&t.playbackMs!==undefined&&!r.gpu?.hasAudio)closeTurn(t,'played')
 }
-function cancel(r,ids=null,reason='cancelled'){for(const [id,c] of r.calls){if(ids===null||ids.includes(id)){if(c.dispatched===false){r.metrics.solPrevented=(r.metrics.solPrevented||0)+1;closeTurn(c.turn,'resumed_before_dispatch')}else closeTurn(c.turn,reason);c.abort();r.calls.delete(id);log('sol_cancelled',{id,dispatched:c.dispatched!==false})}}}
+// Single receipt ledger per provider connection; no student text retained.
+function settleTool(r,id,response,terminal){
+  const entry=r.toolReceipts?.get(id)
+  if(!entry||entry.state!=='pending')return false
+  if(terminal){entry.state=terminal;const key=terminal==='cancelled'?'toolCancelled':'toolUndelivered';r.metrics[key]=(r.metrics[key]||0)+1;return false}
+  let sent=false
+  try{sent=send(r,{toolResponse:{functionResponses:[{id,name:entry.name,response}]}})}catch{}
+  entry.state=sent?'answered':'undelivered'
+  const key=sent?'toolAnswered':'toolUndelivered';r.metrics[key]=(r.metrics[key]||0)+1
+  return sent
+}
+function cancel(r,ids=null,reason='cancelled'){
+  for(const [id,c] of r.calls)if(ids===null||ids.includes(id)){
+    if(c.dispatched===false){r.metrics.solPrevented=(r.metrics.solPrevented||0)+1;closeTurn(c.turn,'resumed_before_dispatch')}else closeTurn(c.turn,reason)
+    c.abort();r.calls.delete(id)
+    settleTool(r,id,{error:'turn_cancelled'},reason==='provider_cancelled'||reason==='provider_interrupted'?'cancelled':reason==='gemini_disconnected'||current!==r?'undelivered':undefined)
+    log('sol_cancelled',{id,dispatched:c.dispatched!==false})
+  }
+}
+function clearDelegationWatch(r){clearTimeout(r.delegationWatch);r.delegationWatch=undefined}
+function expireDelegation(r,turn){
+  if(current!==r||r.activityTurn!==turn||r.activityOpen||turn.outcome||turn.solStartMs!==undefined||[...r.calls.values()].some(c=>c.turn===turn))return
+  closeTurn(turn,'no_delegation');r.failedActivity=true;r.approved=false;r.approvedCall=null;r.interrupted=true
+  r.metrics.noDelegationTurns=(r.metrics.noDelegationTurns||0)+1
+  log('no_delegation',{turnId:turn.id})
+  notify({phase:'listening',message:'No recibí una intervención verificable. Repite tu última frase; la llamada sigue activa.'})
+}
+function watchDelegation(r){
+  clearDelegationWatch(r)
+  const turn=r.activityTurn
+  if(!turn||turn.outcome||turn.solStartMs!==undefined||[...r.calls.values()].some(c=>c.turn===turn))return
+  r.delegationWatch=setTimeout(()=>expireDelegation(r,turn),NO_DELEGATION_MS)
+}
 function waitForTurn(signal,delay){
   if(signal.aborted||delay<=0)return Promise.resolve(!signal.aborted)
   return new Promise(resolve=>{
@@ -46,14 +80,14 @@ function voiceActivity(r,event){
   const now=performance.now();
   if(event.type==='ACTIVITY_START'){
     r.metrics.activityStarts=(r.metrics.activityStarts||0)+1;
-    r.failedActivity=false;r.activityOpen=true;r.activityEndedAt=null;cutForSpeech(r);
+    clearDelegationWatch(r);r.failedActivity=false;r.activityOpen=true;r.activityEndedAt=null;cutForSpeech(r);
     if(r.activityTurn&&r.activityTurn.solStartMs===undefined&&!r.activityTurn.outcome)closeTurn(r.activityTurn,'superseded_before_tool')
     r.turnTiming=null;r.activityTurn=newTurn(r);
   }else if(event.type==='ACTIVITY_END'){
-    r.metrics.activityEnds=(r.metrics.activityEnds||0)+1;r.activityOpen=false;r.activityEndedAt=now;if(r.activityTurn)r.activityTurn.activityEndMs=stamp();
+    r.metrics.activityEnds=(r.metrics.activityEnds||0)+1;r.activityOpen=false;r.activityEndedAt=now;if(r.activityTurn)r.activityTurn.activityEndMs=stamp();watchDelegation(r);
   }
 }
-function finish(r,reason){if(current!==r)return;current=null;clearTimeout(r.connectTimer);completeIfDrained(r);for(const t of r.turns||[])closeTurn(t,'call_ended');const turns=r.turns||[];const metrics={...r.metrics,...(r.gpu?.snapshotMetrics?.()??r.gpu?.metrics),sessionMs:Math.round(performance.now()-origin)};void fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.access,metrics,turns}),keepalive:true}).catch(()=>{});cancel(r);if(r.gpu){r.gpu.close();r.gpu=null}else if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect();r.src?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false,gpuVideo:false,report:JSON.stringify({engine:'Gemini Live + GPU',durationMs:metrics.sessionMs,metrics,turns},null,2)});log('session_end',{reason})}
+function finish(r,reason){if(current!==r)return;current=null;clearTimeout(r.connectTimer);clearDelegationWatch(r);completeIfDrained(r);for(const t of r.turns||[])closeTurn(t,'call_ended');const turns=r.turns||[];const metrics={...r.metrics,...(r.gpu?.snapshotMetrics?.()??r.gpu?.metrics),sessionMs:Math.round(performance.now()-origin)};void fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.access,metrics,turns}),keepalive:true}).catch(()=>{});cancel(r);if(r.gpu){r.gpu.close();r.gpu=null}else if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect();r.src?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false,gpuVideo:false,report:JSON.stringify({engine:'Gemini Live + GPU',durationMs:metrics.sessionMs,metrics,turns},null,2)});log('session_end',{reason})}
 function encode(samples,rate){
   // Integrate over each source interval: basic anti-aliasing for the 16kHz wire.
   const step=rate/16000,n=Math.floor(samples.length/step),bytes=new Uint8Array(n*2),v=new DataView(bytes.buffer);
@@ -74,21 +108,24 @@ function play(r,data,mime){
 }
 async function askSol(r,call){
   const id=call.id,name=call.name,q=call.args?.intent;
-  if(typeof id!=='string'||name!=='consultar_sol'||typeof q!=='string'||!q.trim()||q.length>4000){log('invalid_tool_call');return}
-  r.seenToolIds??=new Set()
-  if(r.seenToolIds.has(id))return
-  if(r.seenToolIds.size>=256)r.seenToolIds.delete(r.seenToolIds.values().next().value)
-  r.seenToolIds.add(id);r.metrics.providerToolCalls=(r.metrics.providerToolCalls||0)+1
-  if(r.failedActivity){
-    // No automatic paid retry and no second Tutor. Wait for the student's next utterance.
-    r.metrics.solRetriesSuppressed=(r.metrics.solRetriesSuppressed||0)+1
-    return
+  if(typeof id!=='string'||!id||typeof name!=='string'||!name){r.metrics.invalidToolEnvelope=(r.metrics.invalidToolEnvelope||0)+1;log('invalid_tool_envelope');return}
+  r.toolReceipts??=new Map()
+  if(r.toolReceipts.has(id)){r.metrics.toolDuplicates=(r.metrics.toolDuplicates||0)+1;return}
+  r.toolReceipts.set(id,{name,state:'pending'});r.metrics.providerToolCalls=(r.metrics.providerToolCalls||0)+1
+  if(name!=='consultar_sol'||typeof q!=='string'||!q.trim()||q.length>4000){
+    r.metrics.invalidToolCalls=(r.metrics.invalidToolCalls||0)+1
+    settleTool(r,id,{error:'invalid_tool_call'});return
   }
+  if(r.failedActivity){
+    r.metrics.solRetriesSuppressed=(r.metrics.solRetriesSuppressed||0)+1
+    settleTool(r,id,{error:'turn_not_verified',retry:'next_student_utterance'});return
+  }
+  clearDelegationWatch(r)
   // Repeated provider requests for exactly the same words in one activity may reuse
   // the already completed Tutor result; they must not buy a second Tutor turn.
   const cached=r.activityTurn?.cachedReply
   if(cached&&cached.intent===q.trim()&&r.activityTurn.playbackMs===undefined&&r.activityTurn.firstAudioMs===undefined&&!r.activityTurn.outcome&&!r.activityOpen){
-    if(send(r,{toolResponse:{functionResponses:[{id,name,response:{result:cached.answer}}]}})){
+    if(settleTool(r,id,{result:cached.answer})){
       r.approved=true;r.approvedCall=id;r.interrupted=false;r.responseTurn=r.activityTurn
       r.metrics.solReused=(r.metrics.solReused||0)+1
     }
@@ -137,7 +174,7 @@ async function askSol(r,call){
     if(current!==r||ctrl.signal.aborted||r.calls.get(id)!==ctrl)return;
     if(typeof answer!=='string'||!answer.trim())throw Error('sol_identity_or_completion_unverified');
     turn.solResultMs=stamp();turn.evidenceAcknowledged=true;timing.solDone=performance.now();metricMax(r,'maxSolMs',timing.solDone-timing.solStart);
-    const delivered=send(r,{toolResponse:{functionResponses:[{id,name,response:{result:answer}}]}});
+    const delivered=settleTool(r,id,{result:answer});
     if(!delivered){closeTurn(turn,'delivery_failed');return;}
     // Cache only in memory; do not include the canonical reply in exported telemetry.
     Object.defineProperty(turn,'cachedReply',{value:{intent:q.trim(),answer},configurable:true,enumerable:false})
@@ -153,7 +190,7 @@ async function askSol(r,call){
       log('sol_failure',{id,failure})
       // Release the pending provider call, but do not authorize any speech for
       // an unverified turn. Keep the microphone, GPU and conversation alive.
-      send(r,{toolResponse:{functionResponses:[{id,name,response:{error:'turn_not_verified',retry:'next_student_utterance'}}]}})
+      settleTool(r,id,{error:'turn_not_verified',retry:'next_student_utterance'})
       notify({phase:'listening',message:'No se pudo verificar esta respuesta. Repite tu última frase; la llamada sigue activa.'})
     }
   }
@@ -197,12 +234,12 @@ function connectGemini(r,token,handle){
 }
 async function recoverGemini(r,ws,code){
   if(current!==r||r.ws!==ws||r.geminiRecovering&&!r.ready&&r.provisioningGemini)return
-  r.ready=false;r.geminiRecovering=true;r.provisioningGemini=true;clearTimeout(r.connectTimer)
+  r.ready=false;r.geminiRecovering=true;r.provisioningGemini=true;clearTimeout(r.connectTimer);clearDelegationWatch(r)
   r.metrics.geminiCloseCode=code
   const incomplete=Boolean(r.calls.size||r.approved||r.activityTurn&&!r.activityTurn.outcome&&r.activityTurn.providerDoneMs===undefined)
   const resume=!incomplete?r.resumeHandle:undefined
   if(incomplete){closeTurn(r.activityTurn,'gemini_disconnected');closeTurn(r.responseTurn,'gemini_disconnected');cancel(r,null,'gemini_disconnected');clearAudio(r)}
-  r.approved=false;r.approvedCall=null;r.interrupted=false;r.activityTurn=null;r.turnTiming=null;r.activityEndedAt=null;r.activityOpen=false;r.failedActivity=false;r.resumeHandle=undefined;r.seenToolIds=new Set()
+  r.approved=false;r.approvedCall=null;r.interrupted=false;r.activityTurn=null;r.turnTiming=null;r.activityEndedAt=null;r.activityOpen=false;r.failedActivity=false;r.resumeHandle=undefined;r.toolReceipts=new Map()
   r.ws=null;try{ws?.close()}catch{}
   notify({phase:'connecting',message:incomplete?'Reconectando Sarah. Repite tu última frase cuando vuelva.':'Recuperando conexión de voz de Sarah…'})
   try{
