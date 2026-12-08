@@ -1,5 +1,25 @@
 # P0-A · batería en vivo contra Gemini Live (laboratorio)
 
+## Lanzarla desde GitHub (Ingeniería, sin agentes del box ni claves)
+
+El PIN de acceso de laboratorio ya está como secreto de Actions `LINGORA_P0A_PIN`
+(`lingora-labs/lingora`, Settings → Secrets and variables → Actions). Nadie maneja claves.
+El workflow `.github/workflows/p0a-live-battery.yml` vive **solo en la rama de laboratorio**
+`ae/7-7-sol-6-1-evaluation-gemini-native-lab` (nunca en `main`, sin merge). Ejecuta el candidato
+`37c05ef` leído con `git fetch` (no se despliega ni se activa), Sol simulado, sin GPU, sin OpenAI.
+
+1. Lanzar: haz un commit en la rama de laboratorio que cambie `tools/p0a/RUN` (cualquier texto), o desde
+   la terminal: `echo "run $(date -u +%FT%TZ)" > tools/p0a/RUN && git commit -am "P0-A run" && git push`.
+   (`workflow_dispatch` no está disponible porque exige el archivo en la rama por defecto.)
+2. Resultados: pestaña **Actions → "P0-A live Gemini battery (lab)"** → la ejecución (~15 min). La tabla
+   PASS/FAIL/INCONCLUSO sale en el **Summary**; los JSON y el audio (24 kHz) en el artefacto **p0a-results**
+   (30 días). Un paso de guarda borra el resultado y falla si apareciera el PIN o un token efímero.
+
+Para otra versión del candidato, cambia `P0A_REF` en el workflow (rama de laboratorio).
+El reparto de minutos es gratuito en repos públicos; no hay facturación implicada.
+
+## Ejecución local (alternativa)
+
 Ejecuta el controlador **real** de Sarah (`app/beta/voice/gemini-sarah-session.js`) y
 `lib/voice/call/gemini-protocol.ts` **tal como están en un commit** (por defecto el candidato
 P0-A `37c05ef2ded22d6df887e3c403371879e181e9cc`) contra **Gemini Live real**, con:
