@@ -22,7 +22,7 @@ const argv=process.argv.slice(2),opt=(k,d)=>{const i=argv.indexOf('--'+k);return
 const REF=opt('ref','490ee7bb79f2041cdccee338911b8ccaf3a378f5')
 const OUT=path.resolve(opt('out','p0a-out'))
 const WAVDIR=path.resolve(opt('wav-dir',path.join(HERE,'wav')))
-const PREVIEW=(process.env.LINGORA_P0A_PREVIEW||'https://lingora-egoxbbdzx-adolfobalaguer7-1860s-projects.vercel.app').replace(/\/$/,'')
+const PREVIEW=(process.env.LINGORA_P0A_PREVIEW||'https://lingora-git-ae-7-7-sol-6-f0adca-adolfobalaguer7-1860s-projects.vercel.app').replace(/\/$/,'')
 const ONLY=(opt('scenarios','')||'').split(',').filter(Boolean)
 const ACCESS=(process.env.LINGORA_P0A_ACCESS||(process.env.LINGORA_P0A_ACCESS_FILE?fs.readFileSync(process.env.LINGORA_P0A_ACCESS_FILE,'utf8'):'')).trim()
 if(!ACCESS){console.error('LINGORA_P0A_ACCESS or LINGORA_P0A_ACCESS_FILE is required (lab access credential, never commit it).');process.exit(2)}
@@ -190,9 +190,11 @@ async function labFetch(url,opts={}){
  let kind='other';try{const b=JSON.parse(opts.body||'{}');kind=b.metrics?'telemetry':b.recoverGemini?(b.resumeHandle?'token_resume':'token_fresh'):b.recoverGpu?'gpu':'token_initial_gpu'}catch{}
  if(kind.startsWith('token'))lastTokenAt=Date.now()
  const t=rec?.t(),{keepalive,...o}=opts
- const res=await realFetch(PREVIEW+url,{...o,headers:{...(o.headers||{}),Origin:new URL(PREVIEW).origin}})
- let info={};try{const j=await res.clone().json();info={error:j.error,providerStatus:j.providerStatus,token:typeof j.token==='string'?'auth_tokens/…':undefined,model:j.model}}catch{}
+ let res
+ try{res=await realFetch(PREVIEW+url,{...o,redirect:'error',headers:{...(o.headers||{}),Origin:new URL(PREVIEW).origin}})}catch(e){if(rec&&kind.startsWith('token'))rec.infrastructureError='lab_endpoint_unreachable';throw Error('lab_endpoint_unreachable')}
+ let info={},json=true;try{const j=await res.clone().json();info={error:j.error,providerStatus:j.providerStatus,token:typeof j.token==='string'?'auth_tokens/…':undefined,model:j.model}}catch{json=false}
  rec?.lab.push({t,ms:rec.t()-t,kind,status:res.status,...info});rec?.ev('lab_api',{kind,status:res.status,error:info.error})
+ if(kind.startsWith('token')&&(!json||res.status===404||res.status>=500||res.status===401||res.status===403)){const reason='lab_endpoint_unavailable_http_'+res.status;if(rec)rec.infrastructureError=reason;throw Error(reason)}
  return res
 }
 globalThis.fetch=labFetch
@@ -465,10 +467,19 @@ function analyse(name,o){
 const median=a=>{const s=a.filter(x=>x!=null).sort((x,y)=>x-y);const mid=Math.floor(s.length/2);return !s.length?null:s.length%2?s[mid]:(s[mid-1]+s[mid])/2}
 
 const summary={ref:SHA,preview:new URL(PREVIEW).host,model:proto.GEMINI_MODEL,startedAt:new Date().toISOString(),sol:'SIMULATED (no OpenAI)',renderer:'timing stand-in (no GPU)',scenarios:[]}
+// Check the branch endpoint without minting a token or invoking a model.
+try{
+ const check=await realFetch(PREVIEW+'/api/call/gemini-lab-token',{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(15000)})
+ const meta=await check.json().catch(()=>null)
+ if(!check.ok||meta?.mode!=='private_access_link'||meta?.model!==proto.GEMINI_MODEL)throw Error('lab_endpoint_preflight_http_'+check.status)
+ console.log('[lab endpoint verified]',summary.preview,meta.model)
+}catch(e){summary.stopReason='lab_infrastructure_unavailable';summary.infrastructureError=String(e.message).startsWith('lab_endpoint_')?e.message:'lab_endpoint_preflight_unreachable';console.error('[lab infrastructure]',summary.preview,summary.infrastructureError)}
 for(const [name,sc] of Object.entries(S)){
+ if(summary.stopReason)break
  if(ONLY.length&&!ONLY.includes(name))continue
  solCfg=sc.sol;console.log(`[p0a] ${name} …`)
  const o=await session(name,sc.run),a=analyse(name,o),R=o.R
+ if(R.infrastructureError){summary.stopReason='lab_infrastructure_unavailable';summary.infrastructureError=R.infrastructureError;if(a.checks.noPlayedUnauthorized&&a.checks.noProtocolError){a.verdict='INCONCLUSO';a.pass=false;a.exercised=false}}
  const dir=path.join(OUT,name);fs.mkdirSync(dir,{recursive:true})
  for(const [k,v] of Object.entries(R.audio))if(v.length)writeWav(path.join(dir,`audio_${k}.wav`),v,24000)
  const doc={scenario:name,description:sc.desc,physicalProbe:R.physicalProbe??null,pronunciationSteps:R.pronunciationSteps??null,orphanProbe:R.orphanProbe??null,faultProbe:R.faultProbe??null,ref:SHA,startedAt:R.startedAt,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,derived:a.derived,error:o.error,counts:R.counts,closes:R.closes,labApi:R.lab,sol:R.sol,maxConcurrentSol:R.maxConcurrentSol,usage:R.usage||null,usageByConnection:R.usageByConnection??{},timings:a.timings,turns:a.turns,controllerMetrics:a.metrics,controllerEvidence:o.controller.evidence(),ui:R.ui.map(u=>({t:u.t,phase:u.phase,message:u.message})),timeline:R.timeline}
@@ -479,6 +490,7 @@ for(const [name,sc] of Object.entries(S)){
  if(R.counts.providerErrors>=2||R.closes.some(x=>x.code!==1000&&!(name==='recuperacion_1011'&&x.code===1011))){summary.stopReason='provider_error_or_unexpected_close';break}
 }
 summary.certification=certification(summary.scenarios,!ONLY.length,summary.stopReason)
+if(summary.stopReason==='lab_infrastructure_unavailable'){summary.certification.p0a='NOT_CERTIFIED';summary.certification.p0b='INCONCLUSO'}
 summary.finishedAt=new Date().toISOString();fs.writeFileSync(path.join(OUT,'summary.json'),JSON.stringify(summary,null,1))
 console.log(`[p0a] ${summary.scenarios.filter(s=>s.verdict==='PASS').length} PASS · ${summary.scenarios.filter(s=>s.verdict==='FAIL').length} FAIL · ${summary.scenarios.filter(s=>s.verdict==='INCONCLUSO').length} INCONCLUSO / ${summary.scenarios.length} → ${OUT}`)
 console.log('[certification]',JSON.stringify(summary.certification))
