@@ -64,9 +64,31 @@ jobs:
       - name: Run battery
         env:
           LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
-          P0A_MODE: ${{ contains(github.event.head_commit.message, '[human-pilot]') && 'human' || contains(github.event.head_commit.message, '[acoustic-only]') && 'acoustic' || 'full' }}
+          P0A_MODE: ${{ contains(github.event.head_commit.message, '[fidelity-only]') && 'fidelity' || contains(github.event.head_commit.message, '[human-pilot]') && 'human' || contains(github.event.head_commit.message, '[acoustic-only]') && 'acoustic' || 'full' }}
         run: |
           echo "::add-mask::$LINGORA_P0A_ACCESS"
+          if [[ "$P0A_MODE" == fidelity ]]; then
+            mkdir -p p0a-out/inputs
+            espeak -v es-la -s 145 -a 100 -w "/tmp/student14.wav" 'Soy Marruecos.'
+            espeak -v es-la -s 145 -a 100 -w "/tmp/student15.wav" 'Yo querer practicar español conversación.'
+            espeak -v es-la -s 145 -a 100 -w "/tmp/student16.wav" 'Hoy levantaste temprano, tomar café.'
+            espeak -v es-la -s 145 -a 100 -w "/tmp/student17.wav" 'Tengo ganas de viajar España.'
+            espeak -v es-la -s 145 -a 100 -w "/tmp/student18.wav" 'Puedo practicar español con tú.'
+            espeak -v es-la -s 145 -a 100 -w "/tmp/student19.wav" 'Pero está curioso del vinilo.'
+            espeak -v es-la -s 145 -a 100 -w "/tmp/student20.wav" 'Compré una tocadiscos.'
+            espeak -v es-la -s 145 -a 100 -w "/tmp/student21.wav" 'Necesito varios horas de reposo.'
+            espeak -v es-la -s 145 -a 100 -w "/tmp/student22.wav" 'Soy de Marruecos.'
+            espeak -v es-la -s 145 -a 100 -w "/tmp/student23.wav" 'Quiero practicar conversación en español.'
+            espeak -v es-la -s 145 -a 100 -w "/tmp/student24.wav" 'Me gusta viajar a España.'
+            espeak -v es-la -s 145 -a 100 -w "/tmp/student25.wav" 'Puedo practicar español contigo.'
+            for i in {14..25}; do
+              ffmpeg -hide_banner -loglevel error -y -i "/tmp/student$i.wav" -af 'volume=1.5,alimiter=limit=0.9' -ar 48000 -ac 1 -c:a pcm_s16le "tools/p0a/wav/student$i.wav"
+              cp "tools/p0a/wav/student$i.wav" p0a-out/inputs/
+            done
+            sha256sum p0a-out/inputs/*.wav > p0a-out/inputs/SHA256SUMS
+            node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out --scenarios fidelity_14,fidelity_15,fidelity_16,fidelity_17,fidelity_18,fidelity_19,fidelity_20,fidelity_21,fidelity_22,fidelity_23,fidelity_24,fidelity_25
+            exit $?
+          fi
           if [[ "$P0A_MODE" == human ]]; then
             node tools/p0a/human-mismatch-pilot.mjs "$P0A_REF" /tmp/p0b-human/manifest.jsonl /tmp/p0b-human p0a-out
             exit $?
@@ -107,7 +129,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
   candidate-regression:
-    if: ${{ !contains(github.event.head_commit.message, '[live-only]') && !contains(github.event.head_commit.message, '[acoustic-only]') && !contains(github.event.head_commit.message, '[human-pilot]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[live-only]') && !contains(github.event.head_commit.message, '[acoustic-only]') && !contains(github.event.head_commit.message, '[human-pilot]') && !contains(github.event.head_commit.message, '[fidelity-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -134,7 +156,7 @@ jobs:
 
   consolidated-certification:
     needs: [battery, candidate-regression]
-    if: ${{ always() && !contains(github.event.head_commit.message, '[ci-only]') && !contains(github.event.head_commit.message, '[acoustic-only]') && !contains(github.event.head_commit.message, '[human-pilot]') }}
+    if: ${{ always() && !contains(github.event.head_commit.message, '[ci-only]') && !contains(github.event.head_commit.message, '[acoustic-only]') && !contains(github.event.head_commit.message, '[human-pilot]') && !contains(github.event.head_commit.message, '[fidelity-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
