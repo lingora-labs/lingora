@@ -1,0 +1,49 @@
+name: FREE WILLY voice-only viability (lab)
+on:
+  push:
+    branches: [ae/7-7-sol-6-1-evaluation-gemini-native-lab]
+    paths: ['.github/workflows/voice-instrument-proof.yml','tools/p0a/tts-proof.mjs','lib/voice/call/tts-proof.ts']
+permissions:
+  contents: read
+concurrency:
+  group: free-willy-voice-proof
+  cancel-in-progress: false
+jobs:
+  voice-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Fixed text to streaming PCM, authorized free project only
+        env:
+          LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
+          P0A_REF: ${{ github.sha }}
+        run: node tools/p0a/tts-proof.mjs
+      - name: Offline independent audio transcription
+        if: always()
+        run: |
+          if test -f p0a-out/tts-proof/results.json && compgen -G 'p0a-out/tts-proof/*.wav' > /dev/null; then
+            python -m pip install --disable-pip-version-check faster-whisper==1.2.1
+            python tools/p0a/tts-proof-check.py
+          else
+            echo 'No audio available for independent measurement'
+            exit 1
+          fi
+      - name: Check artifact contains no credential or token
+        if: always()
+        env:
+          LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
+        run: |
+          if grep -rlF -- "$LINGORA_P0A_ACCESS" p0a-out 2>/dev/null || grep -rlE 'auth_tokens/[A-Za-z0-9]' p0a-out 2>/dev/null; then rm -rf p0a-out; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voice-instrument-proof
+          path: p0a-out
+          if-no-files-found: error
+          retention-days: 7

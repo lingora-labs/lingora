@@ -23,12 +23,12 @@ function pinOk(s:string){
 }
 export async function GET(){
   if(!enabled())return reply({error:'lab_disabled'},404)
-  return reply({mode:configured()?'private_access_link':'unconfigured',model:MODEL,verbatimProbe:true,manualProbe:true,directTurn:true,revision:process.env.VERCEL_GIT_COMMIT_SHA??null})
+  return reply({mode:configured()?'private_access_link':'unconfigured',model:MODEL,verbatimProbe:true,manualProbe:true,directTurn:true,ttsProof:true,revision:process.env.VERCEL_GIT_COMMIT_SHA??null})
 }
 export async function POST(req:NextRequest){
   if(!enabled())return reply({error:'lab_disabled'},404)
   if(!sameOrigin(req))return reply({error:'forbidden'},403)
-  let body:{credential?:unknown;freeProject?:unknown;recoverGpu?:unknown;recoverGemini?:unknown;verbatimProbe?:unknown;manualProbe?:unknown;directTurn?:unknown;resumeHandle?:unknown;metrics?:unknown;turns?:unknown}
+  let body:{credential?:unknown;freeProject?:unknown;recoverGpu?:unknown;recoverGemini?:unknown;verbatimProbe?:unknown;manualProbe?:unknown;directTurn?:unknown;ttsProbe?:unknown;resumeHandle?:unknown;metrics?:unknown;turns?:unknown}
   try{
     const raw=await req.text()
     if(raw.length>32768)return reply({error:'invalid_request'},400)
@@ -80,6 +80,13 @@ export async function POST(req:NextRequest){
     recent.set(client,now)
   }else{return reply({error:'gemini_not_configured'},503)}
   try{
+    // Synthetic voice-only feasibility proof; no GPU, no arbitrary user text, no Live token.
+    if(body.ttsProbe!==undefined){
+      if(body.recoverGemini!==true||typeof body.ttsProbe!=='number'||!Number.isInteger(body.ttsProbe)||body.ttsProbe<0||body.ttsProbe>=3)return reply({error:'invalid_tts_probe'},400)
+      const {probeTts}=await import('../../../../lib/voice/call/tts-proof')
+      const result=await probeTts(key,body.ttsProbe)
+      return reply(result,result.ok?200:502)
+    }
     // Recover only the voice connection. The existing GPU socket already owns its slot.
     if(body.recoverGemini===true){
       const handle=body.resumeHandle
