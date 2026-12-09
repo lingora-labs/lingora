@@ -23,12 +23,12 @@ function pinOk(s:string){
 }
 export async function GET(){
   if(!enabled())return reply({error:'lab_disabled'},404)
-  return reply({mode:configured()?'private_access_link':'unconfigured',model:MODEL,verbatimProbe:true,manualProbe:true})
+  return reply({mode:configured()?'private_access_link':'unconfigured',model:MODEL,verbatimProbe:true,manualProbe:true,directTurn:true,revision:process.env.VERCEL_GIT_COMMIT_SHA??null})
 }
 export async function POST(req:NextRequest){
   if(!enabled())return reply({error:'lab_disabled'},404)
   if(!sameOrigin(req))return reply({error:'forbidden'},403)
-  let body:{credential?:unknown;freeProject?:unknown;recoverGpu?:unknown;recoverGemini?:unknown;verbatimProbe?:unknown;manualProbe?:unknown;resumeHandle?:unknown;metrics?:unknown;turns?:unknown}
+  let body:{credential?:unknown;freeProject?:unknown;recoverGpu?:unknown;recoverGemini?:unknown;verbatimProbe?:unknown;manualProbe?:unknown;directTurn?:unknown;resumeHandle?:unknown;metrics?:unknown;turns?:unknown}
   try{
     const raw=await req.text()
     if(raw.length>32768)return reply({error:'invalid_request'},400)
@@ -39,21 +39,24 @@ export async function POST(req:NextRequest){
   if(body.metrics&&typeof body.metrics==='object'&&!Array.isArray(body.metrics)){
     if(typeof body.credential!=='string'||body.credential.length>256||!pinOk(body.credential))return reply({error:'lingora_access_denied'},401)
     const metrics:Record<string,number>={}
-    for(const k of ['micChunks','micSamples','solCalls','solResults','audioChunks','discardedAudio','nativeInterruptions','frames','blocks','idleBlocks','underruns','maxFrameGapMs','maxGpuBlockMs','interruptions','sessionMs','lateFrames','audioChunksPlayed','maxGpuDelayMs','videoResets','voicedChunks','maxCaptureGapMs','activityStarts','activityEnds','activityCutoffs','maxEndToSolMs','maxSolMs','maxGeminiAfterSolMs','maxEndToNativeAudioMs','timedAudioTurns','timedInputTurns','geminiPromptTokens','geminiResponseTokens','geminiTotalTokens','maxPlaybackLeadMs','videoFailures','audioQueueLimits','audioOverflows','protocolErrorCode','acousticObserved','acousticInconclusive','acousticNotRequested','acousticUnavailable','expiredVideoBlocks','staleVideoBlocks','idleDropped','speechFrames','idleFrames','videoFrozenMs','pairedAudioBlocks','audioOnlyBlocks','audioSamplesScheduled','maxDecodeMs','maxPacketBytes','maxPairWaitMs','maxEndToPlaybackMs','acousticProviderObserved','acousticProviderInconclusive','acousticProviderOther','acousticMalformed','gpuReconnects','gpuReconnectFailures','gpuSentBlocks','maxGpuBufferedBytes','maxIdleArrivalGapMs','firstSpeechBlockMs','maxPendingAudioMs','maxScheduledAheadMs','traceDropped','geminiReconnects','geminiReconnectFailures','geminiResumptions','geminiFreshConnections','geminiCloseCode','geminiDroppedCaptureChunks','geminiGoAway','maxSpeechPresentationLagMs','speechFramesOver80ms','speechFramesScheduled','speechFramesDropped','maxAudioClockOffsetMs','maxBlockDurationMismatchMs','transportBytes','minJpegQuality','minVideoPx','acks','lookaheadBlocks','neutralDraws','neutralHoldMs','providerToolCalls','solPrevented','solReused','syntheticToolTurns','solTurnFailures','acousticReceiptFailures','solRetriesSuppressed']){
+    for(const k of ['micChunks','micSamples','solCalls','solResults','audioChunks','discardedAudio','nativeInterruptions','frames','blocks','idleBlocks','underruns','maxFrameGapMs','maxGpuBlockMs','interruptions','sessionMs','lateFrames','audioChunksPlayed','maxGpuDelayMs','videoResets','voicedChunks','maxCaptureGapMs','activityStarts','activityEnds','activityCutoffs','maxEndToSolMs','maxSolMs','maxGeminiAfterSolMs','maxEndToNativeAudioMs','timedAudioTurns','timedInputTurns','geminiPromptTokens','geminiResponseTokens','geminiTotalTokens','maxPlaybackLeadMs','videoFailures','audioQueueLimits','audioOverflows','protocolErrorCode','acousticObserved','acousticInconclusive','acousticNotRequested','acousticUnavailable','expiredVideoBlocks','staleVideoBlocks','idleDropped','speechFrames','idleFrames','videoFrozenMs','pairedAudioBlocks','audioOnlyBlocks','audioSamplesScheduled','maxDecodeMs','maxPacketBytes','maxPairWaitMs','maxEndToPlaybackMs','acousticProviderObserved','acousticProviderInconclusive','acousticProviderOther','acousticMalformed','gpuReconnects','gpuReconnectFailures','gpuSentBlocks','maxGpuBufferedBytes','maxIdleArrivalGapMs','firstSpeechBlockMs','maxPendingAudioMs','maxScheduledAheadMs','traceDropped','geminiReconnects','geminiReconnectFailures','geminiResumptions','geminiFreshConnections','geminiCloseCode','geminiDroppedCaptureChunks','geminiGoAway','maxSpeechPresentationLagMs','speechFramesOver80ms','speechFramesScheduled','speechFramesDropped','maxAudioClockOffsetMs','maxBlockDurationMismatchMs','transportBytes','minJpegQuality','minVideoPx','acks','lookaheadBlocks','neutralDraws','neutralHoldMs','providerToolCalls','solPrevented','solReused','syntheticToolTurns','solTurnFailures','acousticReceiptFailures','solRetriesSuppressed','toolAnswered','toolCancelled','toolUndelivered','toolDuplicates','invalidToolCalls','invalidToolEnvelope','noDelegationTurns','maxTutorCleanupWaitMs','tutorCleanupTimeouts','toolVadCancelled','toolVadCancellationAcks','nativeReplayAttempts','nativeReplayDispatches','nativeReplayResults','nativeReplayFailures','nativeReplaySuperseded','firstSpeechTimeouts','toolOnlyCompletions','nativeFocusAccepted','nativeFocusCleared','physicalMissingActivities','physicalEarlyEnds','physicalRecoveryBlocked','nativeCompleteAudioReplays','nativeAcousticRetries']){
       const v=(body.metrics as Record<string,unknown>)[k]
       if(typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=1000000000)metrics[k]=v
     }
     console.info('[sarah-av-session]',JSON.stringify(metrics))
     if(Array.isArray(body.turns)){
-      const outcomes=new Set(['played','activity_start','superseded_before_tool','superseded_by_tool','provider_cancelled','provider_interrupted','sol_failed','delivery_failed','call_ended','cancelled','gemini_disconnected','resumed_before_dispatch'])
+      const outcomes=new Set(['played','activity_start','superseded_before_tool','superseded_by_tool','provider_cancelled','provider_interrupted','sol_failed','delivery_failed','call_ended','cancelled','gemini_disconnected','resumed_before_dispatch','no_delegation','cleanup_blocked','speech_missing','no_provider_activity','premature_provider_end','acoustic_retry'])
       const statuses=new Set(['observed','inconclusive','not_requested','unavailable'])
       for(const t of body.turns.slice(0,64)){
         if(!t||typeof t!=='object'||typeof t.id!=='string'||!/^[a-z0-9-]{1,80}$/.test(t.id))continue
         const row:Record<string,unknown>={id:t.id,outcome:outcomes.has(t.outcome)?t.outcome:'unknown'}
         if(statuses.has(t.acoustic))row.acoustic=t.acoustic
         if(t.evidenceAcknowledged===true)row.evidenceAcknowledged=true
-        if(['acoustic_receipt','stream_incomplete','tutor_unverified','request_failed'].includes(t.failure))row.failure=t.failure
-        for(const k of ['activityStartMs','activityEndMs','solStartMs','solResultMs','delegatedMs','firstAudioMs','playbackMs','providerDoneMs','finishedMs'])if(Number.isSafeInteger(t[k])&&t[k]>=0&&t[k]<=1000000000)row[k]=t[k]
+        if(t.replayAttempted===true)row.replayAttempted=true
+        if(typeof t.replayOf==='string'&&/^[a-z0-9-]{1,80}$/.test(t.replayOf))row.replayOf=t.replayOf
+        if(t.replayTransport==='complete_audio')row.replayTransport='complete_audio'
+        if(['acoustic_receipt','stream_incomplete','tutor_unverified','request_failed','cleanup_timeout','first_speech_timeout','provider_activity_missing','provider_ended_during_voice','replay_unverified'].includes(t.failure))row.failure=t.failure
+        for(const k of ['activityStartMs','activityEndMs','physicalEndMs','solStartMs','solResultMs','delegatedMs','firstAudioMs','playbackMs','providerDoneMs','finishedMs'])if(Number.isSafeInteger(t[k])&&t[k]>=0&&t[k]<=1000000000)row[k]=t[k]
         console.info('[sarah-av-turn]',JSON.stringify(row))
       }
     }
@@ -81,11 +84,11 @@ export async function POST(req:NextRequest){
     if(body.recoverGemini===true){
       const handle=body.resumeHandle
       if(handle!==undefined&&(typeof handle!=='string'||!handle||handle.length>1800||/[\u0000-\u001f]/.test(handle)))return reply({error:'invalid_resume_handle'},400)
-      const result=await mintGeminiToken(key,fetch,handle as string|undefined,body.verbatimProbe===true,body.manualProbe===true&&body.verbatimProbe===true)
+      const result=await mintGeminiToken(key,fetch,handle as string|undefined,body.verbatimProbe===true,body.manualProbe===true&&body.verbatimProbe===true,body.directTurn===true)
       if(!result.ok)return reply({error:result.reason,providerStatus:result.status},502)
       return reply({token:result.token,model:MODEL})
     }
-    const [gpu,result]=await Promise.all([openSarahGpu().catch((e:unknown)=>{console.warn('[sarah-gpu]',JSON.stringify({reason:e instanceof Error&&/^gpu_[a-z0-9_]+$/.test(e.message)?e.message:'gpu_unreachable'}));return null}),mintGeminiToken(key)])
+    const [gpu,result]=await Promise.all([openSarahGpu().catch((e:unknown)=>{console.warn('[sarah-gpu]',JSON.stringify({reason:e instanceof Error&&/^gpu_[a-z0-9_]+$/.test(e.message)?e.message:'gpu_unreachable'}));return null}),mintGeminiToken(key,fetch,undefined,false,false,body.directTurn===true)])
     if(!gpu)return reply({error:'gpu_unavailable'},503)
     if(!result.ok){
       console.warn('[eco-native-token]',JSON.stringify({providerStatus:result.status,reason:result.reason}))

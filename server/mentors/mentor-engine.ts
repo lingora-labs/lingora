@@ -98,7 +98,7 @@ import { getModeInstruction, TUTOR_PROHIBITIONS } from '@/lib/tutorProtocol'
 import { buildContextPack, formatContextPack, formatLanguageTurnNote, type ContextPack, type VoiceInputFacts } from '@/lib/context-pack'
 import { imageCapability } from '../tools/image-generator'
 import { observeSpeechAcoustics } from '../tools/speech-perception'
-import { formatNativeAcousticEvidence } from '../../lib/voice/call/gemini-protocol'
+import { formatNativeAcousticEvidence, resolveNativeFocusDeclarations, type NativeAcousticFocus } from '../../lib/voice/call/gemini-protocol'
 import { SET_EXPLANATORY_LANGUAGE_TOOL, parseExplanatoryLanguage, parseLanguageEvidence, parseLanguageBasis, decideLanguageDeclaration, resolveExplanatoryLanguage } from '@/lib/explanatory-language'
 import { UPDATE_STUDENT_MEMORY_TOOL, parseMemoryOps, formatMemoryBlock, selectHistoryWindow, planHistoryBudget, formatContextNote, type TutorMemoryOp } from '@/lib/tutor-memory'
 import { formatQuizEvidence } from '@/lib/quiz-evidence'
@@ -194,7 +194,7 @@ type NormalizedMentorCall = {
 }
 
 export interface ProviderUsage { prompt: number; completion: number; cached: number; calls: number; reasoning?: number; effort?: string; write30?: number; write12?: number; writeUsageCalls?: number }
-export type MentorStream = AsyncGenerator<string> & { artifactSignals: ArtifactSignal[]; textDeliveries: TextDelivery[]; explanatoryLanguage?: string; explanatoryLanguageSource?: 'student_request' | 'student_turn' | 'tutor_detected'; languageRejection?: string; memoryOps?: TutorMemoryOp[]; learningFacts?: LearningFactDeclaration[]; deliveryFailure?: string; deliveryFailures?: string[]; rejectedSignals?: number; rejectedReasons?: string[]; usage?: ProviderUsage; servedModel?: string }
+export type MentorStream = AsyncGenerator<string> & { artifactSignals: ArtifactSignal[]; textDeliveries: TextDelivery[]; explanatoryLanguage?: string; explanatoryLanguageSource?: 'student_request' | 'student_turn' | 'tutor_detected'; languageRejection?: string; memoryOps?: TutorMemoryOp[]; learningFacts?: LearningFactDeclaration[]; deliveryFailure?: string; deliveryFailures?: string[]; rejectedSignals?: number; rejectedReasons?: string[]; usage?: ProviderUsage; servedModel?: string; nativeTutorFocus?: NativeAcousticFocus|null }
 
 export const PRODUCT_MODEL = 'gpt-5.6-sol'
 /** 7.7-SOL: the model under evaluation. It is served ONLY in an isolated Vercel preview of the evaluation branch
@@ -497,6 +497,7 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
  const voiceFacts:VoiceInputFacts|null=params.request?.voice?{...(params.request.voice.asrModel==='gemini-native-delegation'?{transport:'gemini-native' as const}:{}),uncertain:params.request.voice.uncertain??[],interruptedTutor:params.request.voice.interruptedTutor??null}:null
  const built=buildMentorPrompt({message:n.message,state:n.state,systemDirective:n.systemDirective,plan:n.plan,action:n.action,priorContext:n.priorContext,history:n.history,opening:n.opening,spaceContext:n.spaceContext,voice:voiceFacts})
  const {user,languageNote}=built
+ const nativeFocusEnabled=params.request?.voice?.asrModel==='gemini-native-delegation'&&Boolean(params.request.voice.nativeTurnId)
  const acousticSamples=params.request?.voice?.speechSamples
  const speechAvailability=acousticSamples
    ? '\n[CALL ACOUSTIC INPUT] Actual audio is available for ' + [acousticSamples.current?'current':'',acousticSamples.previous?'previous':''].filter(Boolean).join(' and ') + '. When pronunciation is requested, call inspect_speech_audio BEFORE claiming to have heard it. The instrument observes; only you teach. Ordinary conversation needs no audio analysis.'
@@ -511,11 +512,12 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
  const model=expectedProductModel()
  const budget=resolveOutputBudget(n.plan,pack)
  // The opening greeting settles no language: that tool exists only once the student has written.
- const COMPLETE_TUTOR_TURN_TOOL=completeTutorTurnTool({image:imageCapability().available})
+ const COMPLETE_TUTOR_TURN_TOOL=completeTutorTurnTool({image:imageCapability().available,nativeFocus:nativeFocusEnabled})
  const tools=n.opening?[COMPLETE_TUTOR_TURN_TOOL,DELIVER_FROM_TEXT_TOOL]:[COMPLETE_TUTOR_TURN_TOOL,DELIVER_FROM_TEXT_TOOL,SET_EXPLANATORY_LANGUAGE_TOOL,UPDATE_STUDENT_MEMORY_TOOL,RECORD_LEARNING_FACT_TOOL,...(acousticSamples?[INSPECT_SPEECH_AUDIO_TOOL]:[])]
  const fit=fitHistory(n.history,built,tools)
  const variant=ecoVariant()
-  const baseMessages:any[]=[...ecoSystemMessages(variant,built.system+speechAvailability+fit.note,built.stableSystem,built.dynamicSystem+speechAvailability+fit.note),...fit.history,{role:'user',content:user},{role:'system',content:languageNote}]
+  const nativeFocusContract=nativeFocusEnabled?'\n[NATIVE FOCUS CONTRACT] For a specific next pronunciation repetition, use the existing complete_tutor_turn closure with nativeFocus {word, feature}, artifacts: [] when none, and your actual reply or already streamed reply. This is your next exercise, not a sensor verdict. Omit when there is no specific target. No extra completion or artifact is needed.':''
+  const baseMessages:any[]=[...ecoSystemMessages(variant,built.system+speechAvailability+nativeFocusContract+fit.note,built.stableSystem,built.dynamicSystem+speechAvailability+nativeFocusContract+fit.note),...fit.history,{role:'user',content:user},{role:'system',content:languageNote}]
   if(ecoPreview()) console.info('[eco-prefix]',JSON.stringify({variant,model,stableDigest:ecoDigest([built.stableSystem,tools,tutorEffort()]),stableChars:built.stableSystem.length,dynamicChars:built.dynamicSystem.length,historyTurns:fit.history.length,toolCount:tools.length,opening:n.opening}))
  let response:AsyncIterable<any>|undefined
  // Wrong or missing configuration: refused before the provider is called (nothing was served, so no servedModel).
@@ -565,6 +567,7 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
    if(gate.failure){if(gate.served)box.w!.servedModel=gate.served;fail(gate.failure);yield modelFailureMessage(gate.failure,gate.served,model);return}
    if(!calls.size){console.info('[tutor-language]',JSON.stringify({declaredIn:n.state.explanatoryLanguage??null,opening:n.opening,tools:[],declaredOut:null,spokenChars:spoken.length,model,served}));if(!spoken.trim()){fail('empty_response');yield fallback}return}
    let closed:ReturnType<typeof parseClosedTutorTurn>=null
+   const nativeFocusDeclarations:unknown[]=[]
    let declared:string|undefined
    let languageKept:string|undefined
    let memoryCalled=false
@@ -583,6 +586,7 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
        // Several closures in one turn are merged (7.4 kept only the first and dropped the rest).
        const prior=closed as {reply:string;artifacts:ArtifactSignal[]}|null
        closed=parseClosedTutorTurn(raw,spoken)
+       if(nativeFocusEnabled&&raw&&typeof raw==='object'&&Object.prototype.hasOwnProperty.call(raw,'nativeFocus'))nativeFocusDeclarations.push(closed?(raw as Record<string,unknown>).nativeFocus:null)
        if(!closed&&raw&&typeof raw==='object'){
          const item=raw as Record<string,unknown>
          const reply=typeof item.reply==='string'&&item.reply.trim()?item.reply:spoken
@@ -658,10 +662,12 @@ export async function getMentorResponseStream(params: MentorRuntimeParams): Prom
      const reply=(closed as {reply:string}).reply
      if(!spoken.trim()&&reply.trim()){spoken=reply;yield reply}
      signals.push(...(closed as {artifacts:ArtifactSignal[]}).artifacts)
+     if(nativeFocusEnabled&&!params.signal?.aborted)box.w!.nativeTutorFocus=resolveNativeFocusDeclarations(nativeFocusDeclarations,spoken)
    }else if(!spoken.trim()){fail('empty_response');yield fallback}
  })() as MentorStream
  box.w=wrapped
  wrapped.artifactSignals=signals
  wrapped.textDeliveries=deliveries
+ if(nativeFocusEnabled)wrapped.nativeTutorFocus=null
  return wrapped
 }

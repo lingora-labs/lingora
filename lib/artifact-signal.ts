@@ -1,4 +1,5 @@
 import { NATIVE_ARTIFACT_CONTENT_TOOL_SCHEMA } from './native-visual-schema'
+import { NATIVE_ACOUSTIC_FEATURES } from './voice/call/gemini-protocol'
 // SEEK 5.0 E-06/P8 — structured artifact signal. Not inferred from pedagogical text.
 export type ArtifactSignalType = 'show_visual' | 'emit_pdf' | 'show_quiz' | 'emit_audio' | 'emit_image' | 'table_matrix' | 'schema_pro' | 'quiz' | 'chart' | 'flowchart' | 'infographic'
 export type ArtifactSignalTrigger = 'pedagogical_completion' | 'explicit_user_request'
@@ -121,18 +122,19 @@ Do not claim files already exist: the runtime will materialize your choices or v
 /** The full contract (with the image capability). The engine uses artifactChannelInstruction() per deployment. */
 export const ARTIFACT_CHANNEL_INSTRUCTION = artifactChannelInstruction({ image: true })
 
-export function completeTutorTurnTool(opts: { image: boolean }) {
+export function completeTutorTurnTool(opts: { image: boolean; nativeFocus?: boolean }) {
   const types = ['emit_pdf', 'emit_audio', ...(opts.image ? ['emit_image'] : []), 'table_matrix', 'schema_pro', 'quiz', 'chart', 'flowchart', 'infographic']
   const formats = ['pdf', 'pdf_html', 'audio', ...(opts.image ? ['image'] : []), 'native']
   return {
   type: 'function' as const,
   function: {
     name: 'complete_tutor_turn',
-    description: 'Optional typed delivery of tutor-authored native components and files. Ordinary dialogue remains free assistant text; no tool call required.',
+    description: 'Optional typed delivery of tutor-authored native components and files. Ordinary dialogue remains free assistant text; no tool call required.'+(opts.nativeFocus?' In a native call the same closure can declare nativeFocus for the next specific pronunciation exercise.':'') ,
     parameters: {
       type: 'object', additionalProperties: false,
       properties: {
         reply: { type: 'string', description: 'Complete student-facing answer; write the material itself, never an introductory promise.' },
+        ...(opts.nativeFocus ? { nativeFocus: { type: 'object', additionalProperties: false, description: 'The actual next pronunciation target chosen by the Tutor and named in its reply. Omit if no specific target.', properties: { word: { type: 'string' }, feature: { type: 'string', enum: [...NATIVE_ACOUSTIC_FEATURES] } }, required: ['word','feature'] } } : {}),
         artifacts: { type: 'array', description: 'Only artifacts authorized by the current student message. [] when none.', items: {
           type: 'object', additionalProperties: false,
           properties: {

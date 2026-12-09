@@ -130,3 +130,35 @@ const fixtureHash=createHash('sha256').update(fixture).digest('hex')
 const match=new Function('createHash','timingSafeEqual','Buffer','process',matcher.replace('d1d4966cb21bd23d7fc8ca265a39077471b5d89f84e9c2e4aab8a724c7d20797',fixtureHash)+'\nreturn pinOk')(createHash,timingSafeEqual,Buffer,{env:{LINGORA_LIVE_TRIAL_PIN:pin}})
 assert.equal(match(pin),true);assert.equal(match(fixture),true);assert.equal(match(''),false);assert.equal(match(fixture+'x'),false)
 console.log('PASS direct private link: valid link accepted, existing PIN preserved, invalid link denied')
+
+assert.deepEqual(p.groundNativeFocus({word:'favorita',feature:'stress'},'Repite FAVORITA.'),{word:'favorita',feature:'stress'})
+assert.equal(p.groundNativeFocus({word:'casa',feature:'vowel'},'repasa casamiento'),null)
+assert.equal(p.groundNativeFocus({word:'favorita',feature:'grammar'},'favorita'),null)
+assert.deepEqual(p.resolveNativeFocusDeclarations([{word:'favorita',feature:'stress'},{word:'favorita',feature:'stress'}],'favorita'),{word:'favorita',feature:'stress'})
+assert.equal(p.resolveNativeFocusDeclarations([{word:'favorita',feature:'stress'},{word:'favorita',feature:'vowel'}],'favorita'),null)
+assert.equal(p.resolveNativeFocusDeclarations([],'favorita'),null)
+console.log('PASS P0-B canonical target grounding, duplicate agreement and conflict rejection')
+
+// An erroneous written acute accent must not erase an otherwise valid heard-stress report.
+const acuteTarget={word:'favorita',feature:'stress'}
+const displaced={status:'observed',source:'current',word:'favórita',feature:'stress',observation:'Second syllable prominent',focus:{word:'favórita',feature:'stress'},stress:{syllableCount:4,heardStressIndex:2,cue:'duration'}}
+const accepted=p.constrainNativeAcoustic(displaced,acuteTarget)
+assert.equal(accepted.status,'observed');assert.equal(accepted.word,'favórita');assert.deepEqual(accepted.focus,acuteTarget);assert.equal(accepted.stress.heardStressIndex,2)
+assert.equal(p.constrainNativeAcoustic({...displaced,word:'familia',focus:undefined},acuteTarget).status,'inconclusive')
+assert.equal(p.sameNativeTargetWord('año','ano','stress'),false)
+assert.equal(p.sameNativeTargetWord('favórita','favorita','vowel'),false)
+assert.equal(p.constrainNativeAcoustic({...displaced,stress:undefined},acuteTarget).status,'inconclusive')
+console.log('PASS P0-B stress identity: lexical match without substituting written stress for heard evidence')
+
+/* Recover redundant fields only from the provider's own consistent typed report. */
+const omittedFeature={...displaced,feature:undefined,observation:undefined}
+const normalized=p.constrainNativeAcoustic(omittedFeature,acuteTarget)
+assert.equal(normalized.status,'observed')
+assert.equal(normalized.feature,'stress')
+assert.equal(normalized.stress.heardStressIndex,2)
+assert.equal(normalized.stress.cue,'duration')
+assert.equal(p.constrainNativeAcoustic({...omittedFeature,focus:undefined},acuteTarget).status,'inconclusive')
+assert.equal(p.constrainNativeAcoustic({...omittedFeature,feature:'vowel'},acuteTarget).status,'inconclusive')
+assert.equal(p.constrainNativeAcoustic({...omittedFeature,stress:{...displaced.stress,cue:undefined}},acuteTarget).status,'inconclusive')
+assert.equal(p.constrainNativeAcoustic({...omittedFeature,stress:{...displaced.stress,heardStressIndex:3}},acuteTarget).stress.heardStressIndex,3)
+console.log('PASS P0-B normalize typed evidence without replacing actual heard stress')

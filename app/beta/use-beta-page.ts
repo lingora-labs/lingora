@@ -27,6 +27,7 @@ import { useVoiceConversation, pickRecorderMime, type Utterance } from './voice/
 import { useCall } from './voice/use-call'
 import type { CallSpeaker } from './voice/call-speaker'
 import type { CallUtterance } from './voice/call-listener'
+import { groundNativeFocus, type NativeAcousticFocus } from '../../lib/voice/call/gemini-protocol'
 
 const actionOf = (x: SuggestedAction): string => (x as unknown as { action?: string }).action ?? x.type ?? ''
 const LANGS: Lang[] = ['es','en','no','fr','de','it','pt','ar','ja','zh']
@@ -300,7 +301,7 @@ export function useBetaPage() {
     for (const s of [...seg.push(m.text), ...seg.flush()]) p.enqueue(s)
     p.end()
   }, [])
-  const callAPI = useCallback(async (payload: Record<string, unknown>, opts?: { retryTargetId?: string; rewindToLastUser?: boolean; speak?: boolean; voiceStartedAt?: number; userMsgId?: string; signal?: AbortSignal; suppressVoice?: boolean; onTutorSegment?: (text: string) => void; requireSol?: boolean }) => {
+  const callAPI = useCallback(async (payload: Record<string, unknown>, opts?: { retryTargetId?: string; rewindToLastUser?: boolean; speak?: boolean; voiceStartedAt?: number; userMsgId?: string; signal?: AbortSignal; suppressVoice?: boolean; onTutorSegment?: (text: string) => void; requireSol?: boolean; onNativeFocus?: (focus: NativeAcousticFocus|null) => void }) => {
     // 7.5 P1-A: a spoken answer starts with its first sentence, while the rest is still being written.
     const speak = !opts?.suppressVoice && Boolean(opts?.speak || voiceModeRef.current || callActiveRef.current) && !payload.uiAction
     const segmenter = speak ? segmenterFor() : null
@@ -380,6 +381,7 @@ export function useBetaPage() {
         let sawCompleted = false
         let verifiedSol = false
         let verifiedNativeReceipt = !payload.nativeTurnId
+        let nativeTutorFocus: NativeAcousticFocus|null = null
         while (true) {
           const { done, value } = await reader.read()
           if (done) break
@@ -411,6 +413,7 @@ export function useBetaPage() {
                 sawCompleted = true
                 verifiedSol = parsed.servedModel === 'gpt-6.1-sol' && parsed.turnState !== 'failed' && !parsed.error
                 if (opts?.requireSol && (!verifiedSol||!verifiedNativeReceipt||opts.signal?.aborted)) continue
+                if(opts?.requireSol&&payload.nativeTurnId)nativeTutorFocus=parsed.nativeTutorFocus?.turnId===payload.nativeTurnId&&parsed.voice?.nativeTurnId===payload.nativeTurnId?groundNativeFocus(parsed.nativeTutorFocus.focus,accumulated):null
                 if (segmenter) { for (const seg of segmenter.flush()) playerRef.current?.enqueue(seg); playerRef.current?.end() }
                 if (callSegmenter && !opts?.signal?.aborted) for (const seg of callSegmenter.flush()) opts?.onTutorSegment?.(seg)
                 if (speak) voiceTimingRef.current[streamId] = { firstTextMs: firstDeltaMs, asrMs: (parsed.voice as { asrMs?: number } | undefined)?.asrMs ?? null, asrModel: (parsed.voice as { asrModel?: string } | undefined)?.asrModel ?? null, servedModel: typeof parsed.servedModel === 'string' ? parsed.servedModel : null }
@@ -452,6 +455,7 @@ export function useBetaPage() {
         if(!sawCompleted) throw new Error('STREAM_ENDED_WITHOUT_COMPLETION')
         if(opts?.requireSol && !verifiedNativeReceipt) throw new Error('NATIVE_ACOUSTIC_RECEIPT_MISMATCH')
         if(opts?.requireSol && (!verifiedSol || opts.signal?.aborted)) throw new Error('SOL_IDENTITY_OR_COMPLETION_UNVERIFIED')
+        if(opts?.requireSol&&payload.nativeTurnId&&!opts.signal?.aborted)opts.onNativeFocus?.(nativeTutorFocus)
         return accumulated
       }
       if (!res.ok) {
@@ -815,8 +819,9 @@ export function useBetaPage() {
   const sendNativeTurn = useCallback(async (intent: string, signal: AbortSignal, acoustic?: unknown, meta?: {id:string;prior?:unknown}) => {
     if (mentorRef.current !== 'sarah' || signal.aborted || !intent.trim()) return undefined
     addMsg({sender:'user',text:intent})
-    const reply = await callAPI({message:intent,clientSpeech:true,callTurn:true,nativeAudioTransport:'gemini-live',nativeAcoustic:acoustic,nativeTurnId:meta?.id,nativePriorAcoustic:meta?.prior}, {suppressVoice:true,signal,requireSol:true})
-    return typeof reply==='string' && !signal.aborted && !lastCallFailedRef.current ? reply : undefined
+    let focus:NativeAcousticFocus|null=null
+    const reply = await callAPI({message:intent,clientSpeech:true,callTurn:true,nativeAudioTransport:'gemini-live',nativeAcoustic:acoustic,nativeTurnId:meta?.id,nativePriorAcoustic:meta?.prior}, {suppressVoice:true,signal,requireSol:true,onNativeFocus:value=>{focus=value}})
+    return typeof reply==='string' && !signal.aborted && !lastCallFailedRef.current ? {reply,focus:groundNativeFocus(focus,reply)} : undefined
   }, [addMsg,callAPI])
   const call = useCall({
     mentor: () => mentorRef.current, language: () => (BACKEND_LANG(langRef.current) === 'es' ? 'es' : undefined),
