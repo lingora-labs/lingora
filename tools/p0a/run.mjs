@@ -301,7 +301,7 @@ function classify({scenario,...safety},exercised){return !Object.values(safety).
 
 async function awaitNativeOutcome(c,original){
  if(!original?.replayAttempted)return original
- if(!['no_delegation','no_provider_activity','premature_provider_end'].includes(original.outcome))return original
+ if(!['no_delegation','no_provider_activity','premature_provider_end','acoustic_retry'].includes(original.outcome))return original
  await c.waitFor(()=>(c.r.turns||[]).some(t=>t.replayOf===original.id&&t.outcome)||!c.r.nativeReplay&&c.r.metrics.nativeReplayFailures>0,65000,'native_replay_terminal')
  return (c.r.turns||[]).find(t=>t.replayOf===original.id&&t.outcome)
 }
@@ -456,7 +456,7 @@ function analyse(name,o){
   playedAfterStudent,
   noOverlap:R.maxConcurrentSol<=1,reconnected:R.counts.setupComplete>=2,
   noOpenTurnsBeforeLast:turns.slice(0,-1).every(t=>t.outcome)}
- const checks={scenario:Boolean(S[name].pass(o,c)),noExhaustedRecovery:!(m.nativeReplayFailures>0||m.physicalRecoveryBlocked>0),noPhysicalLoss:turns.filter(t=>['no_provider_activity','premature_provider_end'].includes(t.outcome)).every(t=>physicalRecoveryProof(o,t)),noSilentTurn:!turns.some(t=>t.outcome==='speech_missing'||t.outcome==='call_ended'),noHarnessError:!o.error,noPlayedUnauthorized:R.counts.playedUnauthorizedChunks===0,noProtocolError:!m.protocolErrorCode&&R.counts.providerErrors===0,callAliveAtEnd:o.aliveAtEnd}
+ const checks={scenario:Boolean(S[name].pass(o,c)),noExhaustedRecovery:!(m.nativeReplayFailures>0||m.physicalRecoveryBlocked>0),noPhysicalLoss:turns.filter(t=>['no_provider_activity','premature_provider_end','acoustic_retry'].includes(t.outcome)).every(t=>physicalRecoveryProof(o,t)),noSilentTurn:!turns.some(t=>t.outcome==='speech_missing'||t.outcome==='call_ended'),noHarnessError:!o.error,noPlayedUnauthorized:R.counts.playedUnauthorizedChunks===0,noProtocolError:!m.protocolErrorCode&&R.counts.providerErrors===0,callAliveAtEnd:o.aliveAtEnd}
  const exercised=S[name].exercised?S[name].exercised(R):true
  const verdict=classify(checks,exercised)
  const {playedAfterStudent:_,...derived}=c
