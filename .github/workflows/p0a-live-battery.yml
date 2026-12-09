@@ -86,7 +86,7 @@ jobs:
               cp "tools/p0a/wav/student$i.wav" p0a-out/inputs/
             done
             sha256sum p0a-out/inputs/*.wav > p0a-out/inputs/SHA256SUMS
-            node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out --scenarios fidelity_14,fidelity_15,fidelity_16,fidelity_17,fidelity_18,fidelity_19,fidelity_20,fidelity_21,fidelity_22,fidelity_23,fidelity_24,fidelity_25 --verbatim-probe
+            node tools/p0a/manual-turn-probe.mjs "$P0A_REF" p0a-out tools/p0a/wav
             exit $?
           fi
           if [[ "$P0A_MODE" == human ]]; then
