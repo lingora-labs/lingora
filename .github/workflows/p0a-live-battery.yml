@@ -44,12 +44,33 @@ jobs:
           espeak -v es-la -s 145 -a 100 -w /tmp/student12.wav 'Ahora voy a repetir la palabra favórita, otra vez, favórita.'
           espeak -v es-la -s 145 -a 100 -w /tmp/student13.wav 'Ahora voy a repetir la palabra favorita, otra vez, favorita.'
           for i in 12 13; do ffmpeg -hide_banner -loglevel error -y -i "/tmp/student$i.wav" -af 'volume=1.5,alimiter=limit=0.9' -ar 48000 -ac 1 -c:a pcm_s16le "tools/p0a/wav/student$i.wav"; done
+      - name: Fetch open CC0 human speech pilot data (no credentials)
+        if: ${{ contains(github.event.head_commit.message, '[human-pilot]') }}
+        run: |
+          mkdir -p /tmp/p0b-human/audio
+          curl -fsSL --retry 2 --max-time 180 'https://raw.githubusercontent.com/lingolix/pronunciation-benchmark/f8750aa76d86efa67cdc0c5f2fea4b7c5b5a97c4/data/tier1/manifest_es.jsonl' -o /tmp/p0b-human/manifest.jsonl
+          curl -fsSL --retry 2 --max-time 300 'https://github.com/lingolix/pronunciation-benchmark/releases/download/v2026.10/pronbench-tier1-audio-v2026.10.zip' -o /tmp/p0b-human/audio.zip
+          python3 - <<'PY'
+          import zipfile, pathlib
+          ids='0006 0008 0030 0020 0021 0029 0001 0012 0004 0010 0100 0101 0102 0103 0104 0107 0109 0112 0114 0115'.split()
+          with zipfile.ZipFile('/tmp/p0b-human/audio.zip') as z:
+              for i in ids:
+                  name='es-'+i+'.wav'
+                  matches=[x for x in z.infolist() if pathlib.PurePosixPath(x.filename).name==name and x.file_size<2000000]
+                  if len(matches)!=1: raise RuntimeError('missing_or_ambiguous_'+name)
+                  pathlib.Path('/tmp/p0b-human/audio',name).write_bytes(z.read(matches[0]))
+          PY
+          rm /tmp/p0b-human/audio.zip
       - name: Run battery
         env:
           LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
-          P0A_MODE: ${{ contains(github.event.head_commit.message, '[acoustic-only]') && 'acoustic' || 'full' }}
+          P0A_MODE: ${{ contains(github.event.head_commit.message, '[human-pilot]') && 'human' || contains(github.event.head_commit.message, '[acoustic-only]') && 'acoustic' || 'full' }}
         run: |
           echo "::add-mask::$LINGORA_P0A_ACCESS"
+          if [[ "$P0A_MODE" == human ]]; then
+            node tools/p0a/human-mismatch-pilot.mjs "$P0A_REF" /tmp/p0b-human/manifest.jsonl /tmp/p0b-human p0a-out
+            exit $?
+          fi
           mkdir -p p0a-out/inputs
           # Synthetic controls only; preserve the exact input WAVs used by this run.
           for i in 6 7 12 13; do cp "tools/p0a/wav/student$i.wav" p0a-out/inputs/; done
@@ -86,7 +107,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
   candidate-regression:
-    if: ${{ !contains(github.event.head_commit.message, '[live-only]') && !contains(github.event.head_commit.message, '[acoustic-only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[live-only]') && !contains(github.event.head_commit.message, '[acoustic-only]') && !contains(github.event.head_commit.message, '[human-pilot]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -113,7 +134,7 @@ jobs:
 
   consolidated-certification:
     needs: [battery, candidate-regression]
-    if: ${{ always() && !contains(github.event.head_commit.message, '[ci-only]') && !contains(github.event.head_commit.message, '[acoustic-only]') }}
+    if: ${{ always() && !contains(github.event.head_commit.message, '[ci-only]') && !contains(github.event.head_commit.message, '[acoustic-only]') && !contains(github.event.head_commit.message, '[human-pilot]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
