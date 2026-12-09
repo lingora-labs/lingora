@@ -593,7 +593,7 @@ async function testPhysicalLiveness(make){
  const ctl=make(clock,()=>{},async()=>{delegates++;return 'Respuesta.'},WS,async()=>{tokens++;return {ok:true,json:async()=>({token:'auth_tokens/test'})}})
  const state=()=>({access:'test',ready:true,tokenRequestMs:-20000,metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,ctx:{sampleRate:48000},gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0},push(){},endTurn(){}},ws:new WS()})
  const r=state(),flush=async()=>{for(let i=0;i<48;i++)await Promise.resolve()}
- const frame=async(st,voiced,n)=>{for(let i=0;i<n;i++){clock.advance(20);ctl.physical(st,{data:'AAAA',ms:20,at:clock.performance.now(),voiced},voiced?-22:-90);await flush()}}
+ const frame=async(st,voiced,n)=>{for(let i=0;i<n;i++){clock.advance(20);ctl.physical(st,{data:'AAA=',ms:20,at:clock.performance.now(),voiced},voiced?-22:-90);await flush()}}
  const ev=(st,type)=>ctl.inject(st,{voiceActivity:{type}})
  const tool=(st,id)=>ctl.inject(st,{toolCall:{functionCalls:[{id,name:'consultar_sol',args:{intent:'Hola',acoustic:{status:'not_requested',source:'current'}}}]}})
  await frame(r,true,3);await frame(r,false,110);assert.equal(tokens,0,'short noise')
@@ -602,22 +602,37 @@ async function testPhysicalLiveness(make){
  assert.equal(tokens,1,'missing VAD fresh token');assert.equal(delegates,0,'no unverified dispatch');assert.equal(r.activityTurn,null)
  assert.equal(r.turns[0].outcome,'no_provider_activity');assert.equal(r.metrics.physicalMissingActivities,1)
  assert.equal(r.nativeReplay.phase,'connecting')
- ctl.inject(r,{setupComplete:{}});await flush();ev(r,'ACTIVITY_START')
- for(let i=0;i<200&&r.nativeReplay?.phase==='feeding';i++){clock.advance(20);await flush()}
+ ctl.inject(r,{setupComplete:{}});await flush()
  assert.equal(r.nativeReplay.phase,'awaiting')
- ev(r,'ACTIVITY_END');tool(r,'recovered');await flush();clock.advance(350);await flush()
- assert.equal(delegates,1,'replay delegated');assert.equal(r.metrics.nativeReplayResults,1)
+ assert.equal(r.nativeReplay.transport,'complete_audio')
+ const native=wire.filter(m=>m.clientContent)
+ assert.equal(native.length,1);assert.equal(native[0].clientContent.turnComplete,true)
+ const pcm=native[0].clientContent.turns.at(-1).parts[0].inlineData
+ assert.equal(pcm.mimeType,'audio/pcm;rate=16000');assert.ok(atob(pcm.data).length>0)
+ assert.equal(wire.filter(m=>m.realtimeInput?.audio).length,0)
+ const replayId=r.activityTurn.id
+ ev(r,'ACTIVITY_START');ev(r,'ACTIVITY_END');assert.equal(r.activityTurn.id,replayId)
+ tool(r,'recovered');await flush();clock.advance(350);await flush()
+ assert.equal(delegates,1,'replay delegated');assert.equal(r.metrics.nativeReplayResults,1);assert.equal(r.metrics.nativeCompleteAudioReplays,1)
  assert.equal(r.activityTurn.replayOf,r.turns[0].id)
  ctl.inject(r,{serverContent:{modelTurn:{parts:[{inlineData:{data:'AAAA',mimeType:'audio/pcm;rate=24000'}}]}}})
  r.responseTurn.playbackMs=clock.performance.now();ctl.inject(r,{serverContent:{turnComplete:true}})
  assert.equal(r.activityTurn.outcome,'played')
- const early=state();await frame(early,true,12);ev(early,'ACTIVITY_START');await frame(early,true,20)
+ const early=state();early.acousticFocus={word:'favorita',feature:'stress'};early.focusHistory={intent:'Quiero practicar el acento.',answer:'Repite favorita.'};await frame(early,true,12);ev(early,'ACTIVITY_START');await frame(early,true,20)
  ev(early,'ACTIVITY_END');tool(early,'partial');await flush();await frame(early,true,35)
  assert.equal(delegates,1,'partial text never delegated')
  await frame(early,false,60);await flush()
  assert.equal(early.turns[0].outcome,'premature_provider_end');assert.equal(early.metrics.physicalEarlyEnds,1)
  assert.equal(early.nativeReplay.phase,'connecting');assert.equal(tokens,2,'premature closure fresh token')
  assert.equal(delegates,1);assert.equal(wire.flatMap(x=>x.toolResponse?.functionResponses??[]).filter(x=>x.id==='partial').length,0)
+ ctl.inject(early,{setupComplete:{}});await flush()
+ const complete=wire.filter(m=>m.clientContent).at(-1).clientContent
+ assert.equal(complete.turns.length,3);assert.equal(complete.turns[0].parts[0].text,'Quiero practicar el acento.')
+ assert.equal(complete.turns[1].parts[0].text,'Repite favorita.')
+ assert.equal(complete.turns[2].parts[0].inlineData.mimeType,'audio/pcm;rate=16000')
+ assert.equal(early.nativeReplay.phase,'awaiting')
+ tool(early,'complete');await flush();clock.advance(350);await flush()
+ assert.equal(delegates,2);assert.equal(early.metrics.nativeCompleteAudioReplays,1)
 }
 await testPhysicalLiveness(makeReplayController)
 console.log('PASS P0-A physical liveness: lost provider activity, noise/playback exclusion, premature provider end, bounded native replay')
@@ -631,7 +646,7 @@ async function testPartialReplayRefused(make){
  const flush=async()=>{for(let i=0;i<48;i++)await Promise.resolve()}
  const frame=async(voiced,n)=>{for(let i=0;i<n;i++){clock.advance(20);ctl.physical(r,{data:'AAAA',ms:20,at:clock.performance.now(),voiced},voiced?-22:-90);await flush()}}
  const ev=type=>ctl.inject(r,{voiceActivity:{type}})
- await frame(true,30);await frame(false,95);assert.equal(r.nativeReplay.phase,'connecting')
+ await frame(true,12);ev('ACTIVITY_START');await frame(true,30);ev('ACTIVITY_END');clock.advance(5000);await flush();assert.equal(r.nativeReplay.phase,'connecting');assert.equal(r.nativeReplay.transport,'realtime_pcm')
  ctl.inject(r,{setupComplete:{}});await flush();ev('ACTIVITY_START')
  clock.advance(20);await flush();ev('ACTIVITY_END')
  ctl.inject(r,{toolCall:{functionCalls:[{id:'truncated',name:'consultar_sol',args:{intent:'H',acoustic:{status:'not_requested',source:'current'}}}]}})

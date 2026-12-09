@@ -138,3 +138,14 @@ assert.deepEqual(p.resolveNativeFocusDeclarations([{word:'favorita',feature:'str
 assert.equal(p.resolveNativeFocusDeclarations([{word:'favorita',feature:'stress'},{word:'favorita',feature:'vowel'}],'favorita'),null)
 assert.equal(p.resolveNativeFocusDeclarations([],'favorita'),null)
 console.log('PASS P0-B canonical target grounding, duplicate agreement and conflict rejection')
+
+// An erroneous written acute accent must not erase an otherwise valid heard-stress report.
+const acuteTarget={word:'favorita',feature:'stress'}
+const displaced={status:'observed',source:'current',word:'favórita',feature:'stress',observation:'Second syllable prominent',focus:{word:'favórita',feature:'stress'},stress:{syllableCount:4,heardStressIndex:2,cue:'duration'}}
+const accepted=p.constrainNativeAcoustic(displaced,acuteTarget)
+assert.equal(accepted.status,'observed');assert.equal(accepted.word,'favórita');assert.deepEqual(accepted.focus,acuteTarget);assert.equal(accepted.stress.heardStressIndex,2)
+assert.equal(p.constrainNativeAcoustic({...displaced,word:'familia',focus:undefined},acuteTarget).status,'inconclusive')
+assert.equal(p.sameNativeTargetWord('año','ano','stress'),false)
+assert.equal(p.sameNativeTargetWord('favórita','favorita','vowel'),false)
+assert.equal(p.constrainNativeAcoustic({...displaced,stress:undefined},acuteTarget).status,'inconclusive')
+console.log('PASS P0-B stress identity: lexical match without substituting written stress for heard evidence')

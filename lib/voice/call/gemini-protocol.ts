@@ -11,6 +11,10 @@ export type NativeAcousticEvidence =
 export const NATIVE_ACOUSTIC_FEATURES=['stress','vowel','consonant','rhythm','intonation','fluency'] as const
 const cleanField=(v:unknown,max:number)=>typeof v==='string'&&v.trim().length>0&&v.length<=max&&!/[\u0000-\u001f]/.test(v)?v.trim():null
 const wordKey=(w:string)=>w.normalize('NFC').toLocaleLowerCase()
+export function sameNativeTargetWord(word:string,target:string,feature:NativeAcousticFocus['feature']):boolean{
+  const key=(w:string)=>feature==='stress'?wordKey(w).normalize('NFD').replace(/\u0301/g,'').normalize('NFC'):wordKey(w)
+  return key(word)===key(target)
+}
 export function parseNativeFocus(value:unknown):NativeAcousticFocus|undefined{
   if(!value||typeof value!=='object'||Array.isArray(value))return
   const x=value as Record<string,unknown>,word=cleanField(x.word,100)
@@ -33,7 +37,7 @@ export function resolveNativeFocusDeclarations(values:unknown[],reply:string):Na
 export function constrainNativeAcoustic(value:unknown,focus?:NativeAcousticFocus):NativeAcousticEvidence{
   const e=parseNativeAcousticEvidence(value)
   if(!focus)return e
-  if(e.status!=='observed'||wordKey(e.word)!==wordKey(focus.word)||e.feature!==focus.feature)
+  if(e.status!=='observed'||!sameNativeTargetWord(e.word,focus.word,focus.feature)||e.feature!==focus.feature)
     return {status:'inconclusive',source:e.source,focus}
   return parseNativeAcousticEvidence({...e,focus})
 }
@@ -52,7 +56,7 @@ export function parseNativeAcousticEvidence(value:unknown):NativeAcousticEvidenc
   if(x.status==='not_requested'||x.status==='inconclusive'||x.status==='unavailable')return {...(focus?inconclusive:{status:x.status,source})}
   if(x.status!=='observed'||!NATIVE_ACOUSTIC_FEATURES.some(f=>f===x.feature))return fallback
   const word=cleanField(x.word,100),observation=cleanField(x.observation,400),limitation=cleanField(x.limitation,200)??'Observación del modelo, sin validación acústica independiente.'
-  if(!word||!observation||focus&&(wordKey(word)!==wordKey(focus.word)||x.feature!==focus.feature))return inconclusive
+  if(!word||!observation||focus&&(!sameNativeTargetWord(word,focus.word,focus.feature)||x.feature!==focus.feature))return inconclusive
   let stress:NativeStressReport|undefined
   if(x.feature==='stress'){
     const z=x.stress as Record<string,unknown>|undefined
