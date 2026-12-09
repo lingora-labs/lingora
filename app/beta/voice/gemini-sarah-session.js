@@ -139,7 +139,7 @@ function beginNativeReplay(r,turn){
   const cap=r.nativeCapture;r.nativeCapture=undefined
   if(!r.ready||!cap||cap.turnId!==turn.id||!cap.complete||cap.overflow||!cap.voiced||!cap.frames.length||turn.replayOf||turn.replayAttempted||r.nativeReplay||r.delegationTail||r.calls.size||r.approved)return false
   turn.replayAttempted=true
-  const job={originalId:turn.id,frames:cap.frames,phase:'connecting',activityId:null,cancelled:false,transport:['no_provider_activity','premature_provider_end'].includes(turn.outcome)?'complete_audio':'realtime_pcm'}
+  const job={originalId:turn.id,frames:cap.frames,phase:'connecting',activityId:null,cancelled:false,transport:['no_provider_activity','premature_provider_end'].includes(turn.outcome)||(turn.outcome==='no_delegation'&&r.acousticFocus)?'complete_audio':'realtime_pcm'}
   job.feedDone=new Promise(resolve=>{job.resolveFeed=resolve})
   r.nativeReplay=job;r.captureRing=[]
   r.metrics.nativeReplayAttempts=(r.metrics.nativeReplayAttempts||0)+1
