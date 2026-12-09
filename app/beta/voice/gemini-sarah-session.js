@@ -472,6 +472,7 @@ function abortDirect(r,reason){
 }
 function directFailure(r,d,reason){
   if(current!==r||r.directState!==d)return
+  if(r.activityOpen){send(r,{realtimeInput:{activityEnd:{}}});r.activityOpen=false;r.directVad=undefined;r.directRing=[]}
   if(d.providerId)settleTool(r,d.providerId,{error:'turn_not_verified',retry:'next_student_utterance'})
   closeTurn(d.turn,reason);d.turn.failure=reason
   r.approved=false;r.approvedCall=null;r.interrupted=true;clearSpeechWatch(r)
@@ -532,7 +533,8 @@ function scheduleDirect(r,d,final=false){
 }
 function directTranscript(r,tr){
   const d=r.directState
-  if(!d||d.cancelled||d.turn.outcome||typeof tr?.text!=='string'||!tr.text.length)return
+  if(!d||d.cancelled||typeof tr?.text!=='string'||!tr.text.length)return
+  if(d.turn.outcome){if(d.dispatched){d.turn.lateTranscript=true;r.metrics.directLateTranscripts=(r.metrics.directLateTranscripts||0)+1;log('late_transcript_after_terminal',{turnId:d.turn.id})}return}
   if(d.dispatched){
     // No second Tutor purchase or silent late text merge: a late fragment is an explicit
     // integrity failure. Suppress audio rather than read a response to a different sentence.
@@ -589,7 +591,7 @@ function handleMessage(r,m){
   if(m.error){log('provider_error',{code:m.error.code,status:m.error.status});if([429,500,503].includes(m.error.code)||['INTERNAL','UNAVAILABLE','RESOURCE_EXHAUSTED'].includes(m.error.status)){void recoverGemini(r,r.ws,1011)}else finish(r,'Error de Gemini');return}
   if(m.setupComplete!==undefined){clearTimeout(r.connectTimer);r.ready=true;r.geminiRecovering=false;if(r.nativeReplay?.phase==='connecting'){void feedNativeReplay(r,r.nativeReplay,r.ws);log('setup_complete',{model:MODEL,mode:r.mode});return}notify({phase:r.gpu?.hasAudio?'speaking':'listening',message:r.gpu?.hasAudio?'Sarah está hablando…':'Te escucho…'});log('setup_complete',{model:MODEL,mode:r.mode});return}
   if(m.sessionResumptionUpdate){const u=m.sessionResumptionUpdate;r.resumeHandle=u.resumable===true&&typeof u.newHandle==='string'&&u.newHandle.length<=1800?u.newHandle:undefined}
-  if(r.direct&&m.toolCallCancellation){const ids=m.toolCallCancellation.ids||[];const d=r.directState;if(d?.providerId&&ids.includes(d.providerId)){if(!d.delivered){d.providerId=undefined;log('direct_receipt_cancelled')}else directFailure(r,d,'provider_cancelled')}}
+  if(r.direct&&m.toolCallCancellation){const ids=m.toolCallCancellation.ids||[];const d=r.directState;if(d?.providerId&&ids.includes(d.providerId)){if(!d.delivered){settleTool(r,d.providerId,null,'cancelled');d.providerId=undefined;log('direct_receipt_cancelled')}else directFailure(r,d,'provider_cancelled')}}
   if(!r.direct&&m.toolCallCancellation){const ids=m.toolCallCancellation.ids||[];for(const id of ids){const entry=r.toolReceipts?.get(id);if(entry?.vadCancelled&&!entry.providerAcknowledged){entry.providerAcknowledged=true;r.metrics.toolVadCancellationAcks=(r.metrics.toolVadCancellationAcks||0)+1}}const active=ids.some(id=>r.calls.has(id)||r.approvedCall===id);cancel(r,ids,'provider_cancelled');if(active){clearSpeechWatch(r);closeTurn(r.responseTurn,'provider_cancelled');r.approved=false;if(!r.interrupted){r.interrupted=true;clearAudio(r)}notify({phase:'listening',message:'Te escucho…'})}log('tool_cancellation',{ids})}
   if(!r.direct&&m.voiceActivity){if(r.nativeReplay?.transport==='complete_audio')log('complete_audio_provider_activity',{type:m.voiceActivity.type});else voiceActivity(r,m.voiceActivity)}
   const c=m.serverContent;

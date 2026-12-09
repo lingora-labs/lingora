@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      P0A_REF: d30203b3227166eb14c1360548bed0a6f5aa4f17
+      P0A_REF: ${{ contains(github.event.head_commit.message, '[direct-candidate]') && github.sha || 'd30203b3227166eb14c1360548bed0a6f5aa4f17' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -64,10 +64,10 @@ jobs:
       - name: Run battery
         env:
           LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
-          P0A_MODE: ${{ contains(github.event.head_commit.message, '[fidelity-only]') && 'fidelity' || contains(github.event.head_commit.message, '[human-pilot]') && 'human' || contains(github.event.head_commit.message, '[acoustic-only]') && 'acoustic' || 'full' }}
+          P0A_MODE: ${{ contains(github.event.head_commit.message, '[direct-candidate]') && 'direct' || contains(github.event.head_commit.message, '[fidelity-only]') && 'fidelity' || contains(github.event.head_commit.message, '[human-pilot]') && 'human' || contains(github.event.head_commit.message, '[acoustic-only]') && 'acoustic' || 'full' }}
         run: |
           echo "::add-mask::$LINGORA_P0A_ACCESS"
-          if [[ "$P0A_MODE" == fidelity ]]; then
+          if [[ "$P0A_MODE" == fidelity || "$P0A_MODE" == direct ]]; then
             mkdir -p p0a-out/inputs
             espeak -v es-la -s 145 -a 100 -w "/tmp/student14.wav" 'Soy Marruecos.'
             espeak -v es-la -s 145 -a 100 -w "/tmp/student15.wav" 'Yo querer practicar español conversación.'
@@ -81,12 +81,18 @@ jobs:
             espeak -v es-la -s 145 -a 100 -w "/tmp/student23.wav" 'Quiero practicar conversación en español.'
             espeak -v es-la -s 145 -a 100 -w "/tmp/student24.wav" 'Me gusta viajar a España.'
             espeak -v es-la -s 145 -a 100 -w "/tmp/student25.wav" 'Puedo practicar español contigo.'
-            for i in {14..25}; do
+            espeak -v es-la -s 145 -a 100 -w "/tmp/student26.wav" 'Quiero practicar la pronunciación de favorita.'
+            espeak -v es-la -s 145 -a 100 -w "/tmp/student27.wav" 'Cambia de tema. Explícame la física cuántica.'
+            for i in {14..27}; do
               ffmpeg -hide_banner -loglevel error -y -i "/tmp/student$i.wav" -af 'volume=1.5,alimiter=limit=0.9' -ar 48000 -ac 1 -c:a pcm_s16le "tools/p0a/wav/student$i.wav"
               cp "tools/p0a/wav/student$i.wav" p0a-out/inputs/
             done
             sha256sum p0a-out/inputs/*.wav > p0a-out/inputs/SHA256SUMS
-            node tools/p0a/manual-turn-probe.mjs "$P0A_REF" p0a-out tools/p0a/wav
+            if [[ "$P0A_MODE" == direct ]]; then
+              node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out --direct-candidate --scenarios fidelity_14,fidelity_15,fidelity_16,fidelity_17,fidelity_18,fidelity_19,fidelity_20,fidelity_21,fidelity_22,fidelity_23,fidelity_24,fidelity_25,direct_topic_switch,direct_interrupt,direct_missing_receipt,direct_missing_transcript
+            else
+              node tools/p0a/manual-turn-probe.mjs "$P0A_REF" p0a-out tools/p0a/wav
+            fi
             exit $?
           fi
           if [[ "$P0A_MODE" == human ]]; then
@@ -133,7 +139,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      P0A_REF: d30203b3227166eb14c1360548bed0a6f5aa4f17
+      P0A_REF: ${{ contains(github.event.head_commit.message, '[direct-candidate]') && github.sha || 'd30203b3227166eb14c1360548bed0a6f5aa4f17' }}
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -156,11 +162,11 @@ jobs:
 
   consolidated-certification:
     needs: [battery, candidate-regression]
-    if: ${{ always() && !contains(github.event.head_commit.message, '[ci-only]') && !contains(github.event.head_commit.message, '[acoustic-only]') && !contains(github.event.head_commit.message, '[human-pilot]') && !contains(github.event.head_commit.message, '[fidelity-only]') }}
+    if: ${{ always() && !contains(github.event.head_commit.message, '[direct-candidate]') && !contains(github.event.head_commit.message, '[ci-only]') && !contains(github.event.head_commit.message, '[acoustic-only]') && !contains(github.event.head_commit.message, '[human-pilot]') && !contains(github.event.head_commit.message, '[fidelity-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      P0A_REF: d30203b3227166eb14c1360548bed0a6f5aa4f17
+      P0A_REF: ${{ contains(github.event.head_commit.message, '[direct-candidate]') && github.sha || 'd30203b3227166eb14c1360548bed0a6f5aa4f17' }}
       BUILD_RESULT: ${{ needs.candidate-regression.result }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
