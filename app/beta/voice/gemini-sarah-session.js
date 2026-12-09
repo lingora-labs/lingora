@@ -160,7 +160,7 @@ function sendCompleteNativeReplay(r,job){
   job.activityId=turn.id
   // Only genuine prior canonical dialogue may seed a fresh connection. No
   // transcript or fabricated text substitutes for the current native audio.
-  const history=r.acousticFocus&&r.focusHistory?[{role:'user',parts:[{text:r.focusHistory.intent}]},{role:'model',parts:[{text:r.focusHistory.answer},{text:'[Contexto interno de LINGORA, no verbalizar: nativeFocus='+JSON.stringify(r.acousticFocus)+'. Evalúa el rasgo realmente oído en el audio actual; no uses la ortografía como evidencia. Si no es distinguible, informa inconclusive.]'}]}]:[]
+  const history=r.acousticFocus&&r.focusHistory?[{role:'user',parts:[{text:r.focusHistory.intent}]},{role:'model',parts:[{text:r.focusHistory.answer},{text:'[Contexto interno de LINGORA, no verbalizar: nativeFocus='+JSON.stringify(r.acousticFocus)+'. Informa solo lo oído en esta grabación. Para acento, compara duración, intensidad y altura de las vocales de todas las sílabas antes de elegir el índice; puede ser cualquiera, incluso una sílaba no normativa. No leas el índice de la ortografía. Si no puedes distinguir la prominencia, informa inconclusive.]'}]}]:[]
   const turns=[...history,{role:'user',parts:[{inlineData:{mimeType:'audio/pcm;rate=16000',data}}]}]
   if(!send(r,{clientContent:{turns,turnComplete:true}}))throw Error('complete_audio_send_failed')
   job.completeSent=true
