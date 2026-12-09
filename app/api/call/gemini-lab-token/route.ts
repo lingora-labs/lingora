@@ -23,12 +23,12 @@ function pinOk(s:string){
 }
 export async function GET(){
   if(!enabled())return reply({error:'lab_disabled'},404)
-  return reply({mode:configured()?'private_access_link':'unconfigured',model:MODEL,verbatimProbe:true,manualProbe:true,directTurn:true,ttsProof:true,revision:process.env.VERCEL_GIT_COMMIT_SHA??null})
+  return reply({mode:configured()?'private_access_link':'unconfigured',model:MODEL})
 }
 export async function POST(req:NextRequest){
   if(!enabled())return reply({error:'lab_disabled'},404)
   if(!sameOrigin(req))return reply({error:'forbidden'},403)
-  let body:{credential?:unknown;freeProject?:unknown;recoverGpu?:unknown;recoverGemini?:unknown;verbatimProbe?:unknown;manualProbe?:unknown;directTurn?:unknown;ttsProbe?:unknown;resumeHandle?:unknown;metrics?:unknown;turns?:unknown}
+  let body:{credential?:unknown;freeProject?:unknown;recoverGpu?:unknown;recoverGemini?:unknown;resumeHandle?:unknown;metrics?:unknown;turns?:unknown}
   try{
     const raw=await req.text()
     if(raw.length>32768)return reply({error:'invalid_request'},400)
@@ -80,22 +80,15 @@ export async function POST(req:NextRequest){
     recent.set(client,now)
   }else{return reply({error:'gemini_not_configured'},503)}
   try{
-    // Synthetic voice-only feasibility proof; no GPU, no arbitrary user text, no Live token.
-    if(body.ttsProbe!==undefined){
-      if(body.recoverGemini!==true||typeof body.ttsProbe!=='number'||!Number.isInteger(body.ttsProbe)||body.ttsProbe<0||body.ttsProbe>=3)return reply({error:'invalid_tts_probe'},400)
-      const {probeTts}=await import('../../../../lib/voice/call/tts-proof')
-      const result=await probeTts(key,body.ttsProbe)
-      return reply(result,result.ok?200:502)
-    }
     // Recover only the voice connection. The existing GPU socket already owns its slot.
     if(body.recoverGemini===true){
       const handle=body.resumeHandle
       if(handle!==undefined&&(typeof handle!=='string'||!handle||handle.length>1800||/[\u0000-\u001f]/.test(handle)))return reply({error:'invalid_resume_handle'},400)
-      const result=await mintGeminiToken(key,fetch,handle as string|undefined,body.verbatimProbe===true,body.manualProbe===true&&body.verbatimProbe===true,body.directTurn===true)
+      const result=await mintGeminiToken(key,fetch,handle as string|undefined)
       if(!result.ok)return reply({error:result.reason,providerStatus:result.status},502)
       return reply({token:result.token,model:MODEL})
     }
-    const [gpu,result]=await Promise.all([openSarahGpu().catch((e:unknown)=>{console.warn('[sarah-gpu]',JSON.stringify({reason:e instanceof Error&&/^gpu_[a-z0-9_]+$/.test(e.message)?e.message:'gpu_unreachable'}));return null}),mintGeminiToken(key,fetch,undefined,false,false,body.directTurn===true)])
+    const [gpu,result]=await Promise.all([openSarahGpu().catch((e:unknown)=>{console.warn('[sarah-gpu]',JSON.stringify({reason:e instanceof Error&&/^gpu_[a-z0-9_]+$/.test(e.message)?e.message:'gpu_unreachable'}));return null}),mintGeminiToken(key)])
     if(!gpu)return reply({error:'gpu_unavailable'},503)
     if(!result.ok){
       console.warn('[eco-native-token]',JSON.stringify({providerStatus:result.status,reason:result.reason}))

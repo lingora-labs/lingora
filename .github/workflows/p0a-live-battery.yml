@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      P0A_REF: ${{ contains(github.event.head_commit.message, '[direct-candidate]') && github.sha || 'd30203b3227166eb14c1360548bed0a6f5aa4f17' }}
+      P0A_REF: d30203b3227166eb14c1360548bed0a6f5aa4f17
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -44,71 +44,20 @@ jobs:
           espeak -v es-la -s 145 -a 100 -w /tmp/student12.wav 'Ahora voy a repetir la palabra favórita, otra vez, favórita.'
           espeak -v es-la -s 145 -a 100 -w /tmp/student13.wav 'Ahora voy a repetir la palabra favorita, otra vez, favorita.'
           for i in 12 13; do ffmpeg -hide_banner -loglevel error -y -i "/tmp/student$i.wav" -af 'volume=1.5,alimiter=limit=0.9' -ar 48000 -ac 1 -c:a pcm_s16le "tools/p0a/wav/student$i.wav"; done
-      - name: Fetch open CC0 human speech pilot data (no credentials)
-        if: ${{ contains(github.event.head_commit.message, '[human-pilot]') }}
-        run: |
-          mkdir -p /tmp/p0b-human/audio
-          curl -fsSL --retry 2 --max-time 180 'https://raw.githubusercontent.com/lingolix/pronunciation-benchmark/f8750aa76d86efa67cdc0c5f2fea4b7c5b5a97c4/data/tier1/manifest_es.jsonl' -o /tmp/p0b-human/manifest.jsonl
-          curl -fsSL --retry 2 --max-time 300 'https://github.com/lingolix/pronunciation-benchmark/releases/download/v2026.10/pronbench-tier1-audio-v2026.10.zip' -o /tmp/p0b-human/audio.zip
-          python3 - <<'PY'
-          import zipfile, pathlib
-          ids='0006 0008 0030 0020 0021 0029 0001 0012 0004 0010 0100 0101 0102 0103 0104 0107 0109 0112 0114 0115'.split()
-          with zipfile.ZipFile('/tmp/p0b-human/audio.zip') as z:
-              for i in ids:
-                  name='es-'+i+'.wav'
-                  matches=[x for x in z.infolist() if pathlib.PurePosixPath(x.filename).name==name and x.file_size<2000000]
-                  if len(matches)!=1: raise RuntimeError('missing_or_ambiguous_'+name)
-                  pathlib.Path('/tmp/p0b-human/audio',name).write_bytes(z.read(matches[0]))
-          PY
-          rm /tmp/p0b-human/audio.zip
       - name: Run battery
         env:
           LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
-          P0A_MODE: ${{ contains(github.event.head_commit.message, '[direct-candidate]') && 'direct' || contains(github.event.head_commit.message, '[fidelity-only]') && 'fidelity' || contains(github.event.head_commit.message, '[human-pilot]') && 'human' || contains(github.event.head_commit.message, '[acoustic-only]') && 'acoustic' || 'full' }}
         run: |
           echo "::add-mask::$LINGORA_P0A_ACCESS"
-          if [[ "$P0A_MODE" == fidelity || "$P0A_MODE" == direct ]]; then
-            mkdir -p p0a-out/inputs
-            espeak -v es-la -s 145 -a 100 -w "/tmp/student14.wav" 'Soy Marruecos.'
-            espeak -v es-la -s 145 -a 100 -w "/tmp/student15.wav" 'Yo querer practicar español conversación.'
-            espeak -v es-la -s 145 -a 100 -w "/tmp/student16.wav" 'Hoy levantaste temprano, tomar café.'
-            espeak -v es-la -s 145 -a 100 -w "/tmp/student17.wav" 'Tengo ganas de viajar España.'
-            espeak -v es-la -s 145 -a 100 -w "/tmp/student18.wav" 'Puedo practicar español con tú.'
-            espeak -v es-la -s 145 -a 100 -w "/tmp/student19.wav" 'Pero está curioso del vinilo.'
-            espeak -v es-la -s 145 -a 100 -w "/tmp/student20.wav" 'Compré una tocadiscos.'
-            espeak -v es-la -s 145 -a 100 -w "/tmp/student21.wav" 'Necesito varios horas de reposo.'
-            espeak -v es-la -s 145 -a 100 -w "/tmp/student22.wav" 'Soy de Marruecos.'
-            espeak -v es-la -s 145 -a 100 -w "/tmp/student23.wav" 'Quiero practicar conversación en español.'
-            espeak -v es-la -s 145 -a 100 -w "/tmp/student24.wav" 'Me gusta viajar a España.'
-            espeak -v es-la -s 145 -a 100 -w "/tmp/student25.wav" 'Puedo practicar español contigo.'
-            espeak -v es-la -s 145 -a 100 -w "/tmp/student26.wav" 'Quiero practicar la pronunciación de favorita.'
-            espeak -v es-la -s 145 -a 100 -w "/tmp/student27.wav" 'Cambia de tema. Explícame la física cuántica.'
-            for i in {14..27}; do
-              ffmpeg -hide_banner -loglevel error -y -i "/tmp/student$i.wav" -af 'volume=1.5,alimiter=limit=0.9' -ar 48000 -ac 1 -c:a pcm_s16le "tools/p0a/wav/student$i.wav"
-              cp "tools/p0a/wav/student$i.wav" p0a-out/inputs/
-            done
-            sha256sum p0a-out/inputs/*.wav > p0a-out/inputs/SHA256SUMS
-            if [[ "$P0A_MODE" == direct ]]; then
-              node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out --direct-candidate --scenarios fidelity_14,fidelity_15,fidelity_16,fidelity_17,fidelity_18,fidelity_19,fidelity_20,fidelity_21,fidelity_22,fidelity_23,fidelity_24,fidelity_25,direct_topic_switch,direct_interrupt,direct_missing_receipt,direct_missing_transcript
-            else
-              node tools/p0a/manual-turn-probe.mjs "$P0A_REF" p0a-out tools/p0a/wav
-            fi
-            exit $?
-          fi
-          if [[ "$P0A_MODE" == human ]]; then
-            node tools/p0a/human-mismatch-pilot.mjs "$P0A_REF" /tmp/p0b-human/manifest.jsonl /tmp/p0b-human p0a-out
-            exit $?
-          fi
-          mkdir -p p0a-out/inputs
-          # Synthetic controls only; preserve the exact input WAVs used by this run.
-          for i in 6 7 12 13; do cp "tools/p0a/wav/student$i.wav" p0a-out/inputs/; done
-          sha256sum p0a-out/inputs/*.wav > p0a-out/inputs/SHA256SUMS
-          if [[ "$P0A_MODE" == acoustic ]]; then
-            python3 tools/p0a/measure-contrast.py p0a-out/inputs p0a-out
-            node tools/p0a/isolate-stress.mjs "$P0A_REF" p0a-out p0a-out/inputs
-          else
-            node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out
-          fi
+          # Wait for the restored laboratory preview, not the superseded direct/TTS endpoint.
+          node --input-type=module -e '
+          const url="https://lingora-git-ae-7-7-sol-6-f0adca-adolfobalaguer7-1860s-projects.vercel.app/api/call/gemini-lab-token";
+          let ok=false;
+          for(let i=0;i<72;i++){try{const r=await fetch(url,{redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10000)}),j=await r.json();if(r.ok&&j.mode==="private_access_link"&&j.model==="gemini-3.8-live"&&!j.directTurn&&!j.ttsProof&&!j.manualProbe){ok=true;break}}catch{};await new Promise(r=>setTimeout(r,5000))}
+          if(!ok)throw Error("restored_preview_unavailable");
+          console.log("Restored native Gemini endpoint available.");
+          '
+          node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out
       - name: Guard — no secret or token in results
         if: always()
         env:
@@ -135,11 +84,11 @@ jobs:
           if-no-files-found: error
           retention-days: 30
   candidate-regression:
-    if: ${{ !contains(github.event.head_commit.message, '[live-only]') && !contains(github.event.head_commit.message, '[acoustic-only]') && !contains(github.event.head_commit.message, '[human-pilot]') && !contains(github.event.head_commit.message, '[fidelity-only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[live-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      P0A_REF: ${{ contains(github.event.head_commit.message, '[direct-candidate]') && github.sha || 'd30203b3227166eb14c1360548bed0a6f5aa4f17' }}
+      P0A_REF: d30203b3227166eb14c1360548bed0a6f5aa4f17
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -162,11 +111,11 @@ jobs:
 
   consolidated-certification:
     needs: [battery, candidate-regression]
-    if: ${{ always() && !contains(github.event.head_commit.message, '[direct-candidate]') && !contains(github.event.head_commit.message, '[ci-only]') && !contains(github.event.head_commit.message, '[acoustic-only]') && !contains(github.event.head_commit.message, '[human-pilot]') && !contains(github.event.head_commit.message, '[fidelity-only]') }}
+    if: ${{ always() && !contains(github.event.head_commit.message, '[ci-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      P0A_REF: ${{ contains(github.event.head_commit.message, '[direct-candidate]') && github.sha || 'd30203b3227166eb14c1360548bed0a6f5aa4f17' }}
+      P0A_REF: d30203b3227166eb14c1360548bed0a6f5aa4f17
       BUILD_RESULT: ${{ needs.candidate-regression.result }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
