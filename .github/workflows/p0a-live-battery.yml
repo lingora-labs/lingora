@@ -47,9 +47,19 @@ jobs:
       - name: Run battery
         env:
           LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
+          P0A_MODE: ${{ contains(github.event.head_commit.message, '[acoustic-only]') && 'acoustic' || 'full' }}
         run: |
           echo "::add-mask::$LINGORA_P0A_ACCESS"
-          node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out
+          mkdir -p p0a-out/inputs
+          # Synthetic controls only; preserve the exact input WAVs used by this run.
+          for i in 6 7 12 13; do cp "tools/p0a/wav/student$i.wav" p0a-out/inputs/; done
+          sha256sum p0a-out/inputs/*.wav > p0a-out/inputs/SHA256SUMS
+          if [[ "$P0A_MODE" == acoustic ]]; then
+            python3 tools/p0a/measure-contrast.py p0a-out/inputs p0a-out
+            node tools/p0a/isolate-stress.mjs "$P0A_REF" p0a-out p0a-out/inputs
+          else
+            node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out
+          fi
       - name: Guard — no secret or token in results
         if: always()
         env:
@@ -76,7 +86,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
   candidate-regression:
-    if: ${{ !contains(github.event.head_commit.message, '[live-only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[live-only]') && !contains(github.event.head_commit.message, '[acoustic-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -103,7 +113,7 @@ jobs:
 
   consolidated-certification:
     needs: [battery, candidate-regression]
-    if: ${{ always() && !contains(github.event.head_commit.message, '[ci-only]') }}
+    if: ${{ always() && !contains(github.event.head_commit.message, '[ci-only]') && !contains(github.event.head_commit.message, '[acoustic-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
