@@ -69,7 +69,7 @@ function writeWav(file,chunks,rate){
  h.write('RIFF',0);h.writeUInt32LE(36+pcm.length,4);h.write('WAVEfmt ',8);h.writeUInt32LE(16,16);h.writeUInt16LE(1,20);h.writeUInt16LE(1,22);h.writeUInt32LE(rate,24);h.writeUInt32LE(rate*2,28);h.writeUInt16LE(2,32);h.writeUInt16LE(16,34);h.write('data',36);h.writeUInt32LE(pcm.length,40)
  fs.writeFileSync(file,Buffer.concat([h,pcm]))
 }
-const STUDENT={};for(let i=1;i<=13;i++){const f=path.join(WAVDIR,`student${i}.wav`);if(fs.existsSync(f))STUDENT[i]=readWav(f)}
+const STUDENT={};for(let i=1;i<=25;i++){const f=path.join(WAVDIR,`student${i}.wav`);if(fs.existsSync(f))STUDENT[i]=readWav(f)}
 if(!STUDENT[1])throw Error('student WAVs not found in '+WAVDIR)
 
 // ---------- recorder / taps ----------
@@ -127,7 +127,7 @@ function onProvider(conn,m){
    focus:proto.parseNativeFocus(raw.focus)??null,
    stress:raw.stress?{syllableCount:Number.isInteger(raw.stress.syllableCount)?raw.stress.syllableCount:null,heardStressIndex:Number.isInteger(raw.stress.heardStressIndex)?raw.stress.heardStressIndex:null,cue:['duration','intensity','pitch','combined'].includes(raw.stress.cue)?raw.stress.cue:null}:null
   }:null
-  R.ev('tool_call',{conn,id:fc.id,name:fc.name,intentChars:typeof fc.args?.intent==='string'?fc.args.intent.length:null,acoustic:raw?.status??null,...(diagnostic?{acousticDiagnostic:diagnostic}:{})})
+  R.ev('tool_call',{conn,id:fc.id,name:fc.name,intentChars:typeof fc.args?.intent==='string'?fc.args.intent.length:null,...(R.name.startsWith('fidelity_')&&typeof fc.args?.intent==='string'?{syntheticIntent:fc.args.intent.slice(0,1000)}:{}),acoustic:raw?.status??null,...(diagnostic?{acousticDiagnostic:diagnostic}:{})})
  }
  if(m.toolCallCancellation){R.counts.toolCancellations++;const ids=m.toolCallCancellation.ids||[];R.ev('tool_cancellation',{conn,ids});if(ids.includes(R.lastResultId)){R.auth=null;R.lastResultId=null}}
  const c=m.serverContent
@@ -207,7 +207,7 @@ function makeDelegate(getState){
  return (q,signal,acoustic,meta)=>{const R=rec,k=++n,cfg=solCfg(k),answer=cfg.answer??ANSWERS[(k-1)%ANSWERS.length],toolId=[...getState().calls].find(([,c])=>c.turn?.id===meta?.id)?.[0]
   if(!toolId)throw Error('missing_delegate_tool_correlation')
   R.activeSol++;R.maxConcurrentSol=Math.max(R.maxConcurrentSol,R.activeSol)
-  const entry={n:k,toolId,turnId:meta?.id,dispatchT:R.t(),intentChars:q.length,acoustic:acoustic?.status,...(R.name.startsWith('pronunciation_')?{acousticReport:acoustic}:{}),cfg};R.sol.push(entry);R.ev('sol_dispatch',{n:k,toolId,turnId:meta?.id,delayMs:cfg.delayMs,cleanupMs:cfg.cleanupMs??0})
+  const entry={n:k,toolId,turnId:meta?.id,dispatchT:R.t(),intentChars:q.length,...(R.name.startsWith('fidelity_')?{syntheticTutorInput:q.slice(0,1000)}:{}),acoustic:acoustic?.status,...(R.name.startsWith('pronunciation_')?{acousticReport:acoustic}:{}),cfg};R.sol.push(entry);R.ev('sol_dispatch',{n:k,toolId,turnId:meta?.id,delayMs:cfg.delayMs,cleanupMs:cfg.cleanupMs??0})
   return new Promise((res,rej)=>{
    let done=false;const end=(fn,v,ev)=>{if(done)return;done=true;R.activeSol--;entry.endT=R.t();entry.outcome=ev;R.ev('sol_'+ev,{n:k});fn(v)}
    const timer=setTimeout(()=>end(res,cfg.focus!==undefined?{reply:answer,focus:cfg.focus}:answer,'resolved'),cfg.delayMs)
@@ -408,6 +408,19 @@ const S={
   pass:(o,c)=>c.reconnected&&c.firstSolAborted&&c.firstSolNotDelivered&&c.playedAfterStudent(6)},
 }
 
+// Synthetic, non-identifying historical regression phrases. No human recordings.
+const FIDELITY=["Soy Marruecos.","Yo querer practicar español conversación.","Hoy levantaste temprano, tomar café.","Tengo ganas de viajar España.","Puedo practicar español con tú.","Pero está curioso del vinilo.","Compré una tocadiscos.","Necesito varios horas de reposo.","Soy de Marruecos.","Quiero practicar conversación en español.","Me gusta viajar a España.","Puedo practicar español contigo."]
+const normFidelity=s=>s.normalize('NFC').toLocaleLowerCase('es').match(/[\p{L}\p{M}\p{N}]+/gu)?.join(' ')??''
+for(let j=0;j<FIDELITY.length;j++){
+ const i=14+j
+ S['fidelity_'+i]={desc:'Fidelidad literal de entrada del alumno; no evalúa pronunciación ni pedagogía de Sol.',sol:()=>({delayMs:800,answer:'Entiendo. Gracias por tu frase.'}),
+ run:async c=>{const orig=await c.sayTurn(i),turn=await awaitNativeOutcome(c,orig);const rows=c.R.sol.filter(x=>x.turnId===turn?.id);const delivered=rows.length===1?rows[0].syntheticTutorInput:null;
+ c.R.fidelity={fixture:i,expected:FIDELITY[j],expectedClass:j<8?'error':'correct',delivered,decision:!delivered?'sin_evidencia':normFidelity(delivered)===normFidelity(FIDELITY[j])?'preservado':'alterado',turnId:turn?.id??null,dispatchCount:rows.length,provider:c.R.timeline.filter(x=>x.ev==='tool_call').map(x=>({id:x.id,intent:x.syntheticIntent??null}))}
+ },
+ exercised:R=>Boolean(R.fidelity?.delivered),
+ pass:(o,c)=>o.R.fidelity?.decision==='preservado'&&c.noOverlap
+ }
+}
 // Equivalent spontaneous recovery may be observed in any non-injected scenario.
 // Preserve its actual scenario, original/replayed IDs, socket transition and exact dispatch counts.
 function spontaneousProof(o){
@@ -476,16 +489,16 @@ try{
 }catch(e){summary.stopReason='lab_infrastructure_unavailable';summary.infrastructureError=String(e.message).startsWith('lab_endpoint_')?e.message:'lab_endpoint_preflight_unreachable';console.error('[lab infrastructure]',summary.preview,summary.infrastructureError)}
 for(const [name,sc] of Object.entries(S)){
  if(summary.stopReason)break
- if(ONLY.length&&!ONLY.includes(name))continue
+ if(ONLY.length&&!ONLY.includes(name)||!ONLY.length&&name.startsWith('fidelity_'))continue
  solCfg=sc.sol;console.log(`[p0a] ${name} …`)
  const o=await session(name,sc.run),a=analyse(name,o),R=o.R
  if(R.infrastructureError){summary.stopReason='lab_infrastructure_unavailable';summary.infrastructureError=R.infrastructureError;if(a.checks.noPlayedUnauthorized&&a.checks.noProtocolError){a.verdict='INCONCLUSO';a.pass=false;a.exercised=false}}
  const dir=path.join(OUT,name);fs.mkdirSync(dir,{recursive:true})
  for(const [k,v] of Object.entries(R.audio))if(v.length)writeWav(path.join(dir,`audio_${k}.wav`),v,24000)
- const doc={scenario:name,description:sc.desc,physicalProbe:R.physicalProbe??null,pronunciationSteps:R.pronunciationSteps??null,orphanProbe:R.orphanProbe??null,faultProbe:R.faultProbe??null,ref:SHA,startedAt:R.startedAt,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,derived:a.derived,error:o.error,counts:R.counts,closes:R.closes,labApi:R.lab,sol:R.sol,maxConcurrentSol:R.maxConcurrentSol,usage:R.usage||null,usageByConnection:R.usageByConnection??{},timings:a.timings,turns:a.turns,controllerMetrics:a.metrics,controllerEvidence:o.controller.evidence(),ui:R.ui.map(u=>({t:u.t,phase:u.phase,message:u.message})),timeline:R.timeline}
+ const doc={scenario:name,fidelity:R.fidelity??null,description:sc.desc,physicalProbe:R.physicalProbe??null,pronunciationSteps:R.pronunciationSteps??null,orphanProbe:R.orphanProbe??null,faultProbe:R.faultProbe??null,ref:SHA,startedAt:R.startedAt,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,derived:a.derived,error:o.error,counts:R.counts,closes:R.closes,labApi:R.lab,sol:R.sol,maxConcurrentSol:R.maxConcurrentSol,usage:R.usage||null,usageByConnection:R.usageByConnection??{},timings:a.timings,turns:a.turns,controllerMetrics:a.metrics,controllerEvidence:o.controller.evidence(),ui:R.ui.map(u=>({t:u.t,phase:u.phase,message:u.message})),timeline:R.timeline}
  fs.writeFileSync(path.join(dir,'log.json'),JSON.stringify(doc,null,1))
- const row={scenario:name,physicalProbe:R.physicalProbe??null,pronunciationSteps:R.pronunciationSteps??null,spontaneousProof:a.verdict==='PASS'?spontaneousProof(o):null,orphanProbe:R.orphanProbe??null,faultProbe:R.faultProbe??null,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,error:o.error,played:a.derived.played,toolCalls:R.counts.toolCalls,toolResults:R.counts.toolResults,toolErrors:R.counts.toolErrors,toolCancellations:R.counts.toolCancellations,providerInterruptions:R.counts.interruptedEvents,unauthorizedProviderAudioMs:Math.round(R.counts.unauthorizedAudioMs),playedUnauthorizedChunks:R.counts.playedUnauthorizedChunks,discardedAudio:a.metrics.discardedAudio,providerErrors:R.counts.providerErrors,closes:R.closes.map(x=>x.code+(x.reason?':'+x.reason:'')),labApi:R.lab.map(x=>x.kind+':'+x.status+(x.error?':'+x.error:'')),outcomes:a.turns.map(t=>t.outcome+(t.failure?'/'+t.failure:'')),medianStudentEndToFirstAudioMs:median(a.timings.map(t=>t.studentEndToFirstAudioMs)),medianResultToFirstAudioMs:median(a.timings.map(t=>t.resultSentToFirstAudioMs)),medianStudentEndToToolCallMs:median(a.timings.map(t=>t.studentEndToToolCallMs)),timings:a.timings,maxTutorCleanupWaitMs:a.metrics.maxTutorCleanupWaitMs??null,geminiReconnects:a.metrics.geminiReconnects??0}
- summary.scenarios.push(row);console.log(JSON.stringify({scenario:name,verdict:a.verdict,pass:a.pass,checks:a.checks,outcomes:row.outcomes,closes:row.closes,error:o.error}))
+ const row={scenario:name,fidelity:R.fidelity??null,physicalProbe:R.physicalProbe??null,pronunciationSteps:R.pronunciationSteps??null,spontaneousProof:a.verdict==='PASS'?spontaneousProof(o):null,orphanProbe:R.orphanProbe??null,faultProbe:R.faultProbe??null,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,error:o.error,played:a.derived.played,toolCalls:R.counts.toolCalls,toolResults:R.counts.toolResults,toolErrors:R.counts.toolErrors,toolCancellations:R.counts.toolCancellations,providerInterruptions:R.counts.interruptedEvents,unauthorizedProviderAudioMs:Math.round(R.counts.unauthorizedAudioMs),playedUnauthorizedChunks:R.counts.playedUnauthorizedChunks,discardedAudio:a.metrics.discardedAudio,providerErrors:R.counts.providerErrors,closes:R.closes.map(x=>x.code+(x.reason?':'+x.reason:'')),labApi:R.lab.map(x=>x.kind+':'+x.status+(x.error?':'+x.error:'')),outcomes:a.turns.map(t=>t.outcome+(t.failure?'/'+t.failure:'')),medianStudentEndToFirstAudioMs:median(a.timings.map(t=>t.studentEndToFirstAudioMs)),medianResultToFirstAudioMs:median(a.timings.map(t=>t.resultSentToFirstAudioMs)),medianStudentEndToToolCallMs:median(a.timings.map(t=>t.studentEndToToolCallMs)),timings:a.timings,maxTutorCleanupWaitMs:a.metrics.maxTutorCleanupWaitMs??null,geminiReconnects:a.metrics.geminiReconnects??0}
+ summary.scenarios.push(row);console.log(JSON.stringify({scenario:name,fidelity:R.fidelity??null,verdict:a.verdict,pass:a.pass,checks:a.checks,outcomes:row.outcomes,closes:row.closes,error:o.error}))
  fs.writeFileSync(path.join(OUT,'summary.json'),JSON.stringify(summary,null,1))
  if(R.counts.providerErrors>=2||R.closes.some(x=>x.code!==1000&&!(name==='recuperacion_1011'&&x.code===1011))){summary.stopReason='provider_error_or_unexpected_close';break}
 }
