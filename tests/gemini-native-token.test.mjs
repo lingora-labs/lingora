@@ -149,3 +149,16 @@ assert.equal(p.sameNativeTargetWord('año','ano','stress'),false)
 assert.equal(p.sameNativeTargetWord('favórita','favorita','vowel'),false)
 assert.equal(p.constrainNativeAcoustic({...displaced,stress:undefined},acuteTarget).status,'inconclusive')
 console.log('PASS P0-B stress identity: lexical match without substituting written stress for heard evidence')
+
+/* Recover redundant fields only from the provider's own consistent typed report. */
+const omittedFeature={...displaced,feature:undefined,observation:undefined}
+const normalized=p.constrainNativeAcoustic(omittedFeature,acuteTarget)
+assert.equal(normalized.status,'observed')
+assert.equal(normalized.feature,'stress')
+assert.equal(normalized.stress.heardStressIndex,2)
+assert.equal(normalized.stress.cue,'duration')
+assert.equal(p.constrainNativeAcoustic({...omittedFeature,focus:undefined},acuteTarget).status,'inconclusive')
+assert.equal(p.constrainNativeAcoustic({...omittedFeature,feature:'vowel'},acuteTarget).status,'inconclusive')
+assert.equal(p.constrainNativeAcoustic({...omittedFeature,stress:{...displaced.stress,cue:undefined}},acuteTarget).status,'inconclusive')
+assert.equal(p.constrainNativeAcoustic({...omittedFeature,stress:{...displaced.stress,heardStressIndex:3}},acuteTarget).stress.heardStressIndex,3)
+console.log('PASS P0-B normalize typed evidence without replacing actual heard stress')
