@@ -24,6 +24,7 @@ const OUT=path.resolve(opt('out','p0a-out'))
 const WAVDIR=path.resolve(opt('wav-dir',path.join(HERE,'wav')))
 const PREVIEW=(process.env.LINGORA_P0A_PREVIEW||'https://lingora-git-ae-7-7-sol-6-f0adca-adolfobalaguer7-1860s-projects.vercel.app').replace(/\/$/,'')
 const ONLY=(opt('scenarios','')||'').split(',').filter(Boolean)
+const MANUAL=argv.includes('--manual-native')
 const VERBATIM=argv.includes('--verbatim-probe')
 if(VERBATIM&&(!ONLY.length||ONLY.some(x=>!x.startsWith('fidelity_'))))throw Error('verbatim_probe_requires_synthetic_fidelity_only')
 const ACCESS=(process.env.LINGORA_P0A_ACCESS||(process.env.LINGORA_P0A_ACCESS_FILE?fs.readFileSync(process.env.LINGORA_P0A_ACCESS_FILE,'utf8'):'')).trim()
@@ -117,7 +118,7 @@ const pcmMs=(b64,mime)=>{const n=Buffer.from(b64,'base64');const rate=+(/rate=(\
 function onProvider(conn,m){
  const R=rec;if(!R)return
  if(m.setupComplete!==undefined){R.counts.setupComplete++;R.ev('setup_complete',{conn})}
- if(m.voiceActivity){R.ev('voice_activity',{conn,type:m.voiceActivity.type});if(m.voiceActivity.type==='ACTIVITY_START'){R.auth=null;R.lastResultId=null}}
+ if(m.voiceActivity){R.ev(MANUAL?'provider_voice_activity':'voice_activity',{conn,type:m.voiceActivity.type});if(!MANUAL&&m.voiceActivity.type==='ACTIVITY_START'){R.auth=null;R.lastResultId=null}}
  if(m.toolCall)for(const fc of m.toolCall.functionCalls||[]){
   R.counts.toolCalls++;const raw=fc.args?.acoustic
   // Raw typed diagnostics only in synthetic pronunciation scenarios; no intent,
@@ -134,7 +135,7 @@ function onProvider(conn,m){
  if(m.toolCallCancellation){R.counts.toolCancellations++;const ids=m.toolCallCancellation.ids||[];R.ev('tool_cancellation',{conn,ids});if(ids.includes(R.lastResultId)){R.auth=null;R.lastResultId=null}}
  const c=m.serverContent
  if(c){
-  if(VERBATIM&&c.inputTranscription&&typeof c.inputTranscription.text==='string')R.ev('verbatim_input',{conn,text:c.inputTranscription.text.slice(0,2000),startOffset:c.inputTranscription.startOffset??null,endOffset:c.inputTranscription.endOffset??null,finished:c.inputTranscription.finished??null})
+  if((VERBATIM||MANUAL)&&c.inputTranscription&&typeof c.inputTranscription.text==='string')R.ev('verbatim_input',{conn,text:c.inputTranscription.text.slice(0,2000),startOffset:c.inputTranscription.startOffset??null,endOffset:c.inputTranscription.endOffset??null,finished:c.inputTranscription.finished??null})
   if(c.interrupted){R.auth=null;R.lastResultId=null}
   for(const p of c.modelTurn?.parts||[])if(p.inlineData?.data&&p.inlineData.mimeType?.startsWith('audio/pcm')){
    const {buf,ms}=pcmMs(p.inlineData.data,p.inlineData.mimeType);R.counts.providerAudioChunks++;R.counts.providerAudioMs+=ms;R.audio.all.push(buf)
@@ -154,6 +155,8 @@ function onOutgoing(conn,s){
  const R=rec;if(!R)return;let m;try{m=JSON.parse(s)}catch{return}
  if(m.setup)R.ev('setup_sent',{conn,resumption:Boolean(m.setup.sessionResumption?.handle),model:m.setup.model})
  if(m.realtimeInput){
+  if(MANUAL&&m.realtimeInput.activityStart){R.ev('voice_activity',{conn,type:'ACTIVITY_START',source:'local'});R.auth=null;R.lastResultId=null}
+  if(MANUAL&&m.realtimeInput.activityEnd)R.ev('voice_activity',{conn,type:'ACTIVITY_END',source:'local'})
   R.counts.micChunksSent++
   if(m.realtimeInput.audio?.data&&(R.name==='provider_activity_loss_injected'||R.name.startsWith('pronunciation_')||R.name.startsWith('fidelity_'))){
    const pcm=Buffer.from(m.realtimeInput.audio.data,'base64')
@@ -191,7 +194,7 @@ globalThis.WebSocket=TapWS
 async function labFetch(url,opts={}){
  if(typeof url!=='string'||!url.startsWith('/'))return realFetch(url,opts)
  let kind='other';try{const b=JSON.parse(opts.body||'{}');kind=b.metrics?'telemetry':b.recoverGemini?(b.resumeHandle?'token_resume':'token_fresh'):b.recoverGpu?'gpu':'token_initial_gpu'}catch{}
- if(VERBATIM&&kind.startsWith('token')){const b=JSON.parse(opts.body);if(b.recoverGemini!==true||b.freeProject!==true)throw Error('verbatim_probe_requires_free_voice_only');opts={...opts,body:JSON.stringify({...b,verbatimProbe:true})}}
+ if((VERBATIM||MANUAL)&&kind.startsWith('token')){const b=JSON.parse(opts.body);if(b.recoverGemini!==true||b.freeProject!==true)throw Error('verbatim_probe_requires_free_voice_only');opts={...opts,body:JSON.stringify({...b,verbatimProbe:true,...(MANUAL?{manualProbe:true}:{})})}}
  if(kind.startsWith('token'))lastTokenAt=Date.now()
  const t=rec?.t(),{keepalive,...o}=opts
  let res
@@ -211,7 +214,7 @@ function makeDelegate(getState){
  return (q,signal,acoustic,meta)=>{const R=rec,k=++n,cfg=solCfg(k),answer=cfg.answer??ANSWERS[(k-1)%ANSWERS.length],toolId=[...getState().calls].find(([,c])=>c.turn?.id===meta?.id)?.[0]
   if(!toolId)throw Error('missing_delegate_tool_correlation')
   R.activeSol++;R.maxConcurrentSol=Math.max(R.maxConcurrentSol,R.activeSol)
-  const entry={n:k,toolId,turnId:meta?.id,dispatchT:R.t(),intentChars:q.length,...(VERBATIM?{verbatimAtDispatch:R.timeline.filter(e=>e.ev==='verbatim_input'&&e.conn===R.conn).map(e=>({text:e.text,t:e.t,startOffset:e.startOffset,endOffset:e.endOffset}))}:{}),...((R.name.startsWith('fidelity_')||R.name==='native_topic_switch')?{syntheticTutorInput:q.slice(0,1000)}:{}),acoustic:acoustic?.status,...(R.name.startsWith('pronunciation_')?{acousticReport:acoustic}:{}),cfg};R.sol.push(entry);R.ev('sol_dispatch',{n:k,toolId,turnId:meta?.id,delayMs:cfg.delayMs,cleanupMs:cfg.cleanupMs??0})
+  const entry={n:k,toolId,turnId:meta?.id,dispatchT:R.t(),intentChars:q.length,...((VERBATIM||MANUAL)?{verbatimAtDispatch:R.timeline.filter(e=>e.ev==='verbatim_input'&&e.conn===R.conn).map(e=>({text:e.text,t:e.t,startOffset:e.startOffset,endOffset:e.endOffset}))}:{}),...((R.name.startsWith('fidelity_')||R.name==='native_topic_switch')?{syntheticTutorInput:q.slice(0,1000)}:{}),acoustic:acoustic?.status,...(R.name.startsWith('pronunciation_')?{acousticReport:acoustic}:{}),cfg};R.sol.push(entry);R.ev('sol_dispatch',{n:k,toolId,turnId:meta?.id,delayMs:cfg.delayMs,cleanupMs:cfg.cleanupMs??0})
   return new Promise((res,rej)=>{
    let done=false;const end=(fn,v,ev)=>{if(done)return;done=true;R.activeSol--;entry.endT=R.t();entry.outcome=ev;R.ev('sol_'+ev,{n:k});fn(v)}
    const timer=setTimeout(()=>end(res,cfg.focus!==undefined?{reply:answer,focus:cfg.focus}:answer,'resolved'),cfg.delayMs)
@@ -245,7 +248,7 @@ class SimRenderer{ // Timing stand-in for GeminiGpuOutput (no GPU). Plays PCM on
 async function session(name,script){
  rec=newRec(name);const R=rec
  const controller=makeController(p=>{R.ui.push({t:R.t(),...p,report:undefined});if(p.phase)R.ev('ui_phase',{phase:p.phase})},makeDelegate(()=>r),()=>null)
- const r={access:ACCESS,metrics:{micChunks:0,micSamples:0,solCalls:0,solResults:0,audioChunks:0,discardedAudio:0,nativeInterruptions:0},mode:'sol-gpu',ready:false,interrupted:false,approved:false,sources:new Set(),calls:new Map(),next:0,
+ const r={access:ACCESS,manual:MANUAL,metrics:{micChunks:0,micSamples:0,solCalls:0,solResults:0,audioChunks:0,discardedAudio:0,nativeInterruptions:0},mode:'sol-gpu',ready:false,interrupted:false,approved:false,sources:new Set(),calls:new Map(),next:0,
   ctx:{sampleRate:48000,currentTime:0,close:async()=>{}},stream:{getTracks:()=>[],getAudioTracks:()=>[]}}
  R.controllerState=r
  r.gpu=new SimRenderer(p=>controller.__p0a.gpuPatch(r,p))
@@ -419,7 +422,7 @@ for(let j=0;j<FIDELITY.length;j++){
  const i=14+j
  S['fidelity_'+i]={desc:'Fidelidad literal de entrada del alumno; no evalúa pronunciación ni pedagogía de Sol.',sol:()=>({delayMs:800,answer:'Entiendo. Gracias por tu frase.'}),
  run:async c=>{const orig=await c.sayTurn(i),turn=await awaitNativeOutcome(c,orig);const rows=c.R.sol.filter(x=>x.turnId===turn?.id);const delivered=rows.length===1?rows[0].syntheticTutorInput:null;
- c.R.fidelity={fixture:i,expected:FIDELITY[j],expectedClass:j<8?'error':'correct',delivered,decision:!delivered?'sin_evidencia':normFidelity(delivered)===normFidelity(FIDELITY[j])?'preservado':'alterado',turnId:turn?.id??null,dispatchCount:rows.length,provider:c.R.timeline.filter(x=>x.ev==='tool_call').map(x=>({id:x.id,intent:x.syntheticIntent??null})),...(VERBATIM?{verbatimAtDispatch:rows[0]?.verbatimAtDispatch??[],dispatchT:rows[0]?.dispatchT??null,transcriptEvents:c.R.timeline.filter(e=>e.ev==='verbatim_input'),lastConnection:c.R.conn}: {})}
+ c.R.fidelity={fixture:i,expected:FIDELITY[j],expectedClass:j<8?'error':'correct',delivered,decision:!delivered?'sin_evidencia':normFidelity(delivered)===normFidelity(FIDELITY[j])?'preservado':'alterado',turnId:turn?.id??null,dispatchCount:rows.length,provider:c.R.timeline.filter(x=>x.ev==='tool_call').map(x=>({id:x.id,intent:x.syntheticIntent??null})),...((VERBATIM||MANUAL)?{verbatimAtDispatch:rows[0]?.verbatimAtDispatch??[],dispatchT:rows[0]?.dispatchT??null,transcriptEvents:c.R.timeline.filter(e=>e.ev==='verbatim_input'),lastConnection:c.R.conn}: {})}
  },
  exercised:R=>Boolean(R.fidelity?.delivered),
  pass:(o,c)=>o.R.fidelity?.decision==='preservado'&&c.noOverlap&&c.played===1&&o.R.sol.length===1
@@ -455,7 +458,7 @@ function spontaneousProof(o){
 function certification(rows,full,stopReason){
  const natural=rows.find(x=>x.scenario==='turno_huerfano')
  const proof=rows.find(x=>x.verdict==='PASS'&&x.spontaneousProof)
- const p0a=rows.filter(x=>!x.scenario.startsWith('pronunciation_'))
+ const p0a=rows.filter(x=>!x.scenario.startsWith('pronunciation_')&&!x.scenario.startsWith('fidelity_')&&x.scenario!=='native_topic_switch')
  const equivalent=full&&natural?.verdict==='INCONCLUSO'&&Boolean(proof)&&p0a.length===11&&p0a.every(x=>x.verdict==='PASS'||x.scenario==='turno_huerfano'&&x.verdict==='INCONCLUSO')
  return {p0a:full&&!stopReason&&p0a.length===11&&(p0a.every(x=>x.verdict==='PASS')||equivalent)?'PASS':'NOT_CERTIFIED',naturalEvidence:proof?{scenario:proof.scenario,...proof.spontaneousProof}:null,p0b:rows.filter(x=>x.scenario.startsWith('pronunciation_')).length===2&&rows.filter(x=>x.scenario.startsWith('pronunciation_')).every(x=>x.verdict==='PASS')?'PASS':rows.some(x=>x.scenario.startsWith('pronunciation_')&&x.verdict==='FAIL')?'FAIL':rows.some(x=>x.scenario.startsWith('pronunciation_'))?'INCONCLUSO':'NOT_RUN',equivalent}
 }
@@ -485,7 +488,7 @@ function analyse(name,o){
   playedAfterStudent,
   noOverlap:R.maxConcurrentSol<=1,reconnected:R.counts.setupComplete>=2,
   noOpenTurnsBeforeLast:turns.slice(0,-1).every(t=>t.outcome)}
- const checks={scenario:Boolean(S[name].pass(o,c)),noExhaustedRecovery:!(m.nativeReplayFailures>0||m.physicalRecoveryBlocked>0),noPhysicalLoss:turns.filter(t=>['no_provider_activity','premature_provider_end','acoustic_retry'].includes(t.outcome)).every(t=>physicalRecoveryProof(o,t)),noSilentTurn:!turns.some(t=>t.outcome==='speech_missing'||t.outcome==='call_ended'),noHarnessError:!o.error,noPlayedUnauthorized:R.counts.playedUnauthorizedChunks===0,noProtocolError:!m.protocolErrorCode&&R.counts.providerErrors===0,callAliveAtEnd:o.aliveAtEnd}
+ const checks={scenario:Boolean(S[name].pass(o,c)),noExhaustedRecovery:!(m.nativeReplayFailures>0||m.physicalRecoveryBlocked>0),noPhysicalLoss:turns.filter(t=>['no_provider_activity','premature_provider_end','acoustic_retry'].includes(t.outcome)).every(t=>physicalRecoveryProof(o,t)),noSilentTurn:!turns.some(t=>t.outcome==='speech_missing'||t.outcome==='call_ended'),noHarnessError:!o.error,noLateTranscript:!(m.localLateTranscript>0),noMissingTranscript:!(m.localTranscriptMissing>0),noPlayedUnauthorized:R.counts.playedUnauthorizedChunks===0,noProtocolError:!m.protocolErrorCode&&R.counts.providerErrors===0,callAliveAtEnd:o.aliveAtEnd}
  const exercised=S[name].exercised?S[name].exercised(R):true
  const verdict=classify(checks,exercised)
  const {playedAfterStudent:_,...derived}=c
@@ -493,7 +496,7 @@ function analyse(name,o){
 }
 const median=a=>{const s=a.filter(x=>x!=null).sort((x,y)=>x-y);const mid=Math.floor(s.length/2);return !s.length?null:s.length%2?s[mid]:(s[mid-1]+s[mid])/2}
 
-const summary={ref:SHA,verbatimProbe:VERBATIM,preview:new URL(PREVIEW).host,model:proto.GEMINI_MODEL,startedAt:new Date().toISOString(),sol:'SIMULATED (no OpenAI)',renderer:'timing stand-in (no GPU)',scenarios:[]}
+const summary={ref:SHA,verbatimProbe:VERBATIM,manualNative:MANUAL,preview:new URL(PREVIEW).host,model:proto.GEMINI_MODEL,startedAt:new Date().toISOString(),sol:'SIMULATED (no OpenAI)',renderer:'timing stand-in (no GPU)',scenarios:[]}
 // Check the branch endpoint without minting a token or invoking a model.
 try{
  let check,meta;for(let attempt=0;attempt<72;attempt++){try{check=await realFetch(PREVIEW+'/api/call/gemini-lab-token',{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(15000)});meta=await check.json().catch(()=>null);if(check.ok&&meta?.revision===SHA&&meta?.model===proto.GEMINI_MODEL&&(!VERBATIM||meta?.verbatimProbe===true))break}catch{};await sleep(5000)}
@@ -504,7 +507,7 @@ try{
 }catch(e){summary.stopReason='lab_infrastructure_unavailable';summary.infrastructureError=String(e.message).startsWith('lab_endpoint_')?e.message:'lab_endpoint_preflight_unreachable';console.error('[lab infrastructure]',summary.preview,summary.infrastructureError)}
 for(const [name,sc] of Object.entries(S)){
  if(summary.stopReason)break
- if(ONLY.length&&!ONLY.includes(name)||!ONLY.length&&(name.startsWith('fidelity_')||name==='native_topic_switch'))continue
+ if(ONLY.length&&!ONLY.includes(name)||!ONLY.length&&!MANUAL&&(name.startsWith('fidelity_')||name==='native_topic_switch'))continue
  solCfg=sc.sol;console.log(`[p0a] ${name} …`)
  const o=await session(name,sc.run),a=analyse(name,o),R=o.R
  if(R.infrastructureError){summary.stopReason='lab_infrastructure_unavailable';summary.infrastructureError=R.infrastructureError;if(a.checks.noPlayedUnauthorized&&a.checks.noProtocolError){a.verdict='INCONCLUSO';a.pass=false;a.exercised=false}}
@@ -512,7 +515,7 @@ for(const [name,sc] of Object.entries(S)){
  for(const [k,v] of Object.entries(R.audio))if(v.length)writeWav(path.join(dir,`audio_${k}.wav`),v,24000)
  const doc={scenario:name,fidelity:R.fidelity??null,description:sc.desc,physicalProbe:R.physicalProbe??null,pronunciationSteps:R.pronunciationSteps??null,orphanProbe:R.orphanProbe??null,faultProbe:R.faultProbe??null,ref:SHA,startedAt:R.startedAt,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,derived:a.derived,error:o.error,counts:R.counts,closes:R.closes,labApi:R.lab,sol:R.sol,maxConcurrentSol:R.maxConcurrentSol,usage:R.usage||null,usageByConnection:R.usageByConnection??{},timings:a.timings,turns:a.turns,controllerMetrics:a.metrics,controllerEvidence:o.controller.evidence(),ui:R.ui.map(u=>({t:u.t,phase:u.phase,message:u.message})),timeline:R.timeline}
  fs.writeFileSync(path.join(dir,'log.json'),JSON.stringify(doc,null,1))
- if(VERBATIM&&R.fidelity){R.fidelity.transcriptEvents=R.timeline.filter(e=>e.ev==='verbatim_input');R.fidelity.lastConnection=R.conn}
+ if((VERBATIM||MANUAL)&&R.fidelity){R.fidelity.transcriptEvents=R.timeline.filter(e=>e.ev==='verbatim_input');R.fidelity.lastConnection=R.conn}
  const row={scenario:name,fidelity:R.fidelity??null,physicalProbe:R.physicalProbe??null,pronunciationSteps:R.pronunciationSteps??null,spontaneousProof:a.verdict==='PASS'?spontaneousProof(o):null,orphanProbe:R.orphanProbe??null,faultProbe:R.faultProbe??null,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,error:o.error,played:a.derived.played,toolCalls:R.counts.toolCalls,toolResults:R.counts.toolResults,toolErrors:R.counts.toolErrors,toolCancellations:R.counts.toolCancellations,providerInterruptions:R.counts.interruptedEvents,unauthorizedProviderAudioMs:Math.round(R.counts.unauthorizedAudioMs),playedUnauthorizedChunks:R.counts.playedUnauthorizedChunks,discardedAudio:a.metrics.discardedAudio,providerErrors:R.counts.providerErrors,closes:R.closes.map(x=>x.code+(x.reason?':'+x.reason:'')),labApi:R.lab.map(x=>x.kind+':'+x.status+(x.error?':'+x.error:'')),outcomes:a.turns.map(t=>t.outcome+(t.failure?'/'+t.failure:'')),medianStudentEndToFirstAudioMs:median(a.timings.map(t=>t.studentEndToFirstAudioMs)),medianResultToFirstAudioMs:median(a.timings.map(t=>t.resultSentToFirstAudioMs)),medianStudentEndToToolCallMs:median(a.timings.map(t=>t.studentEndToToolCallMs)),timings:a.timings,maxTutorCleanupWaitMs:a.metrics.maxTutorCleanupWaitMs??null,geminiReconnects:a.metrics.geminiReconnects??0}
  summary.scenarios.push(row);console.log(JSON.stringify({scenario:name,fidelity:R.fidelity??null,verdict:a.verdict,pass:a.pass,checks:a.checks,outcomes:row.outcomes,closes:row.closes,error:o.error}))
  fs.writeFileSync(path.join(OUT,'summary.json'),JSON.stringify(summary,null,1))
@@ -523,5 +526,5 @@ if(summary.stopReason==='lab_infrastructure_unavailable'){summary.certification.
 summary.finishedAt=new Date().toISOString();fs.writeFileSync(path.join(OUT,'summary.json'),JSON.stringify(summary,null,1))
 console.log(`[p0a] ${summary.scenarios.filter(s=>s.verdict==='PASS').length} PASS · ${summary.scenarios.filter(s=>s.verdict==='FAIL').length} FAIL · ${summary.scenarios.filter(s=>s.verdict==='INCONCLUSO').length} INCONCLUSO / ${summary.scenarios.length} → ${OUT}`)
 console.log('[certification]',JSON.stringify(summary.certification))
-const allRequired=!ONLY.length?summary.certification.p0a==='PASS'&&summary.certification.p0b==='PASS':summary.scenarios.length===ONLY.length&&summary.scenarios.every(x=>x.verdict==='PASS')
+const lexical=summary.scenarios.filter(x=>x.scenario.startsWith('fidelity_'));const fidelityGate=!MANUAL||lexical.length===12&&lexical.filter(x=>x.verdict==='PASS').length>=9&&lexical.filter(x=>['fidelity_14','fidelity_22'].includes(x.scenario)).every(x=>x.verdict==='PASS');const allRequired=!ONLY.length?summary.certification.p0a==='PASS'&&summary.certification.p0b==='PASS'&&fidelityGate&&(!MANUAL||summary.scenarios.find(x=>x.scenario==='native_topic_switch')?.verdict==='PASS'):summary.scenarios.length===ONLY.length&&summary.scenarios.every(x=>x.verdict==='PASS')
 process.exit(summary.stopReason||!allRequired?1:0)

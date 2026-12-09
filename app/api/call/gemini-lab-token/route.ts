@@ -88,7 +88,7 @@ export async function POST(req:NextRequest){
       if(!result.ok)return reply({error:result.reason,providerStatus:result.status},502)
       return reply({token:result.token,model:MODEL})
     }
-    const [gpu,result]=await Promise.all([openSarahGpu().catch((e:unknown)=>{console.warn('[sarah-gpu]',JSON.stringify({reason:e instanceof Error&&/^gpu_[a-z0-9_]+$/.test(e.message)?e.message:'gpu_unreachable'}));return null}),mintGeminiToken(key)])
+    const [gpu,result]=await Promise.all([openSarahGpu().catch((e:unknown)=>{console.warn('[sarah-gpu]',JSON.stringify({reason:e instanceof Error&&/^gpu_[a-z0-9_]+$/.test(e.message)?e.message:'gpu_unreachable'}));return null}),mintGeminiToken(key,fetch,undefined,body.verbatimProbe===true,body.manualProbe===true&&body.verbatimProbe===true)])
     if(!gpu)return reply({error:'gpu_unavailable'},503)
     if(!result.ok){
       console.warn('[eco-native-token]',JSON.stringify({providerStatus:result.status,reason:result.reason}))

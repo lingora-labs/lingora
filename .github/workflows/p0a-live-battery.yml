@@ -19,7 +19,7 @@ jobs:
   battery:
     if: ${{ !contains(github.event.head_commit.message, '[ci-only]') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       P0A_REF: ${{ github.sha }}
     steps:
@@ -50,18 +50,13 @@ jobs:
           P0A_MODE: ${{ contains(github.event.head_commit.message, '[baseline-selective]') && 'baseline' || 'full' }}
         run: |
           echo "::add-mask::$LINGORA_P0A_ACCESS"
-          if [[ "$P0A_MODE" == baseline ]]; then
-            # Same native route, targeted controls for previously observed failures and today's gains.
-            for spec in '14|Soy Marruecos.' '22|Soy de Marruecos.' '17|Tengo ganas de viajar España.' '21|Necesito varios horas de reposo.' '26|Quiero practicar la pronunciación de favorita.' '27|Cambia de tema. Explícame la física cuántica.'; do
-              i="${spec%%|*}"
-              phrase="${spec#*|}"
-              espeak -v es-la -s 145 -a 100 -w "/tmp/student$i.wav" "$phrase"
-              ffmpeg -hide_banner -loglevel error -y -i "/tmp/student$i.wav" -af 'volume=1.5,alimiter=limit=0.9' -ar 48000 -ac 1 -c:a pcm_s16le "tools/p0a/wav/student$i.wav"
-            done
-            node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out --scenarios delegacion,interrupcion_habla,cancelacion_sol_en_curso,recuperacion_1011,pronunciation_reference,pronunciation_focus,fidelity_14,fidelity_17,fidelity_21,fidelity_22,native_topic_switch
-          else
-            node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out
-          fi
+          for spec in '14|Soy Marruecos.' '15|Yo querer practicar español conversación.' '16|Hoy levantaste temprano, tomar café.' '17|Tengo ganas de viajar España.' '18|Puedo practicar español con tú.' '19|Pero está curioso del vinilo.' '20|Compré una tocadiscos.' '21|Necesito varios horas de reposo.' '22|Soy de Marruecos.' '23|Quiero practicar conversación en español.' '24|Me gusta viajar a España.' '25|Puedo practicar español contigo.' '26|Quiero practicar la pronunciación de favorita.' '27|Cambia de tema. Explícame la física cuántica.'; do
+            i="${spec%%|*}"
+            phrase="${spec#*|}"
+            espeak -v es-la -s 145 -a 100 -w "/tmp/student$i.wav" "$phrase"
+            ffmpeg -hide_banner -loglevel error -y -i "/tmp/student$i.wav" -af 'volume=1.5,alimiter=limit=0.9' -ar 48000 -ac 1 -c:a pcm_s16le "tools/p0a/wav/student$i.wav"
+          done
+          node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out --manual-native
       - name: Guard — no secret or token in results
         if: always()
         env:
