@@ -332,6 +332,23 @@ if(!exactManualRecovery(Buffer.from([1,2]),Buffer.from([1,2]),Buffer.from([3,4])
  exactManualRecovery(Buffer.from([1,2]),Buffer.from([1,2]),Buffer.from([3,4]),Buffer.from([3]))||
  exactManualRecovery(Buffer.from([1,2]),Buffer.from([1,2,1,2]),Buffer.from([3,4]),Buffer.from([3,4]))||
  exactManualRecovery(Buffer.alloc(0),Buffer.alloc(0),Buffer.from([3]),Buffer.from([3])))throw Error('manual_recovery_negative_controls')
+// Provider completion and renderer drain are independent asynchronous events.
+// Require both, and ensure the actual final PCM push precedes the drain.
+function completedManualPlayback(turn,timeline){
+ if(turn?.outcome!=='played'||!Number.isFinite(turn.firstAudioMs)||!Number.isFinite(turn.playbackMs)||!Number.isFinite(turn.providerDoneMs)||!Number.isFinite(turn.finishedMs))return false
+ const pushed=timeline.filter(e=>e.ev==='renderer_push'&&e.t>=turn.firstAudioMs)
+ if(!pushed.length)return false
+ const lastPush=pushed.at(-1).t
+ return timeline.some(e=>e.ev==='renderer_drained'&&e.t>=Math.max(lastPush,turn.playbackMs))&&turn.finishedMs>=turn.providerDoneMs
+}
+const playbackControl={outcome:'played',firstAudioMs:10,playbackMs:10,providerDoneMs:50,finishedMs:50}
+const drained=[{ev:'renderer_push',t:20},{ev:'renderer_drained',t:48}]
+if(!completedManualPlayback(playbackControl,drained)||
+ !completedManualPlayback(playbackControl,[{ev:'renderer_push',t:20},{ev:'renderer_drained',t:51}])||
+ completedManualPlayback({...playbackControl,providerDoneMs:undefined},drained)||
+ completedManualPlayback({...playbackControl,outcome:'call_ended'},drained)||
+ completedManualPlayback(playbackControl,[...drained,{ev:'renderer_push',t:49}])||
+ completedManualPlayback(playbackControl,[{ev:'renderer_push',t:20}]))throw Error('manual_playback_completion_controls')
 const S={
  delegacion:{desc:'Dos intervenciones completas delegadas a Sol (800 ms), habladas solo tras toolResponse.',sol:()=>({delayMs:800}),
   run:async c=>{await c.say(1);await c.waitFor(()=>c.played()>=1,30000,'turn1_played');await c.sleep(1500);await c.say(2);await c.waitFor(()=>c.played()>=2,30000,'turn2_played');await c.sleep(1000)},
@@ -398,7 +415,7 @@ const S={
       const input=Buffer.concat(R.inputByConnection?.get(1)??[]),replayed=Buffer.concat(R.inputByConnection?.get(2)??[])
       const authorized=Buffer.concat(R.audio.auth),played=Buffer.concat(R.audio.played)
       const pcmProof=exactManualRecovery(input,replayed,authorized,played)
-      const fullPlayback=retry?.outcome==='played'&&retry.firstAudioMs!=null&&retry.playbackMs!=null&&retry.providerDoneMs!=null&&R.timeline.some(e=>e.ev==='renderer_drained'&&e.t>=retry.providerDoneMs)
+      const fullPlayback=completedManualPlayback(retry,R.timeline)
       R.physicalProbe={...R.physicalProbe,exactPCM:input.length>0&&input.equals(replayed),inputBytes:input.length,replayBytes:replayed.length,authorizedBytes:authorized.length,playedBytes:played.length,fullPlayback}
       return Boolean(original?.outcome==='no_delegation'&&original.replayAttempted&&retries.length===1&&R.counts.setupComplete===2&&R.sol.length===1&&R.sol[0].turnId===retry?.id&&R.sol[0].outcome==='resolved'&&hasResult(R,R.sol[0].toolId)&&R.counts.toolResults===1&&r.metrics.nativeReplayAttempts===1&&r.metrics.nativeReplayDispatches===1&&r.metrics.nativeReplayResults===1&&c.noOverlap&&pcmProof&&fullPlayback&&!R.faultProbe.ids.some(id=>hasResult(R,id)))
     }
@@ -455,7 +472,7 @@ for(let j=0;j<FIDELITY.length;j++){
 S.native_topic_switch={
  desc:'Pronunciation exercise followed by a new subject in the same Gemini Live session; no loss of native acoustic contract.',
  sol:k=>k===1?{delayMs:800,answer:'Repite favorita.',focus:{word:'favorita',feature:'stress'}}:{delayMs:800,answer:'La física cuántica estudia la materia y la energía a escalas muy pequeñas.',focus:null},
- run:async c=>{await c.sayTurn(26);await c.sleep(400);await c.sayTurn(27)},
+ run:async c=>{const first=await c.sayTurn(26);const firstFinal=await awaitNativeOutcome(c,first);if(firstFinal?.outcome!=='played')return;await c.sleep(400);const second=await c.sayTurn(27);await awaitNativeOutcome(c,second)},
  exercised:R=>R.sol.length>=2,
  pass:(o,c)=>o.R.sol.length===2&&c.played===2&&c.noOverlap&&o.R.counts.setupComplete===1&&normFidelity(o.R.sol[0].syntheticTutorInput??'')===normFidelity('Quiero practicar la pronunciación de favorita.')&&normFidelity(o.R.sol[1].syntheticTutorInput??'')===normFidelity('Cambia de tema. Explícame la física cuántica.')
 };
