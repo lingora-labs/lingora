@@ -19,7 +19,7 @@ const REPO=path.resolve(HERE,'../..')
 const require=createRequire(import.meta.url)
 const ts=require('typescript')
 const argv=process.argv.slice(2),opt=(k,d)=>{const i=argv.indexOf('--'+k);return i>=0?argv[i+1]:d}
-const REF=opt('ref','6576493038af5c706c4f4e87c8ebd020ee028434')
+const REF=opt('ref','490ee7bb79f2041cdccee338911b8ccaf3a378f5')
 const OUT=path.resolve(opt('out','p0a-out'))
 const WAVDIR=path.resolve(opt('wav-dir',path.join(HERE,'wav')))
 const PREVIEW=(process.env.LINGORA_P0A_PREVIEW||'https://lingora-egoxbbdzx-adolfobalaguer7-1860s-projects.vercel.app').replace(/\/$/,'')
@@ -116,7 +116,19 @@ function onProvider(conn,m){
  const R=rec;if(!R)return
  if(m.setupComplete!==undefined){R.counts.setupComplete++;R.ev('setup_complete',{conn})}
  if(m.voiceActivity){R.ev('voice_activity',{conn,type:m.voiceActivity.type});if(m.voiceActivity.type==='ACTIVITY_START'){R.auth=null;R.lastResultId=null}}
- if(m.toolCall)for(const fc of m.toolCall.functionCalls||[]){R.counts.toolCalls++;R.ev('tool_call',{conn,id:fc.id,name:fc.name,intentChars:typeof fc.args?.intent==='string'?fc.args.intent.length:null,acoustic:fc.args?.acoustic?.status??null})}
+ if(m.toolCall)for(const fc of m.toolCall.functionCalls||[]){
+  R.counts.toolCalls++;const raw=fc.args?.acoustic
+  // Raw typed diagnostics only in synthetic pronunciation scenarios; no intent,
+  // observation prose, PCM, credentials or arbitrary provider text is retained.
+  const diagnostic=R.name.startsWith('pronunciation_')&&raw&&typeof raw==='object'?{
+   source:['current','previous'].includes(raw.source)?raw.source:null,
+   word:typeof raw.word==='string'?raw.word.slice(0,100):null,
+   feature:proto.NATIVE_ACOUSTIC_FEATURES.includes(raw.feature)?raw.feature:null,
+   focus:proto.parseNativeFocus(raw.focus)??null,
+   stress:raw.stress?{syllableCount:Number.isInteger(raw.stress.syllableCount)?raw.stress.syllableCount:null,heardStressIndex:Number.isInteger(raw.stress.heardStressIndex)?raw.stress.heardStressIndex:null,cue:['duration','intensity','pitch','combined'].includes(raw.stress.cue)?raw.stress.cue:null}:null
+  }:null
+  R.ev('tool_call',{conn,id:fc.id,name:fc.name,intentChars:typeof fc.args?.intent==='string'?fc.args.intent.length:null,acoustic:raw?.status??null,...(diagnostic?{acousticDiagnostic:diagnostic}:{})})
+ }
  if(m.toolCallCancellation){R.counts.toolCancellations++;const ids=m.toolCallCancellation.ids||[];R.ev('tool_cancellation',{conn,ids});if(ids.includes(R.lastResultId)){R.auth=null;R.lastResultId=null}}
  const c=m.serverContent
  if(c){
@@ -138,7 +150,25 @@ function onProvider(conn,m){
 function onOutgoing(conn,s){
  const R=rec;if(!R)return;let m;try{m=JSON.parse(s)}catch{return}
  if(m.setup)R.ev('setup_sent',{conn,resumption:Boolean(m.setup.sessionResumption?.handle),model:m.setup.model})
- if(m.realtimeInput)R.counts.micChunksSent++
+ if(m.realtimeInput){
+  R.counts.micChunksSent++
+  if(m.realtimeInput.audio?.data&&(R.name==='provider_activity_loss_injected'||R.name.startsWith('pronunciation_'))){
+   const pcm=Buffer.from(m.realtimeInput.audio.data,'base64')
+   const byConn=R.inputByConnection??=(new Map())
+   const chunks=byConn.get(conn)??[]
+   chunks.push(pcm)
+   while(chunks.length>1&&chunks.reduce((n,b)=>n+b.length,0)>16000*2*30)chunks.shift()
+   byConn.set(conn,chunks)
+  }
+ }
+ if(m.clientContent){
+  const turns=m.clientContent.turns??[]
+  const audio=turns.at(-1)?.parts?.find(p=>p.inlineData?.mimeType==='audio/pcm;rate=16000')?.inlineData
+  const pcm=audio?Buffer.from(audio.data,'base64'):Buffer.alloc(0)
+  const previous=Buffer.concat(R.inputByConnection?.get(conn-1)??[])
+  const proof={conn,bytes:pcm.length,exactOriginalPCM:pcm.length>0&&previous.indexOf(pcm)>=0,turnComplete:m.clientContent.turnComplete===true,historyTurns:Math.max(0,turns.length-1)}
+  R.ev('complete_native_audio',proof)
+ }
  if(m.toolResponse)for(const f of m.toolResponse.functionResponses||[]){
   if(typeof f.response?.result==='string'){R.counts.toolResults++;R.auth={id:f.id,t:R.t()};R.lastResultId=f.id;R.ev('tool_response_result',{conn,id:f.id,chars:f.response.result.length,...(R.name.startsWith('pronunciation_')?{nativeFocus:f.response.nativeFocus??null}:{})})}
   else{R.counts.toolErrors++;R.ev('tool_response_error',{conn,id:f.id,error:f.response?.error??'unknown',retry:f.response?.retry})}
@@ -278,7 +308,7 @@ async function awaitNativeOutcome(c,original){
 function physicalRecoveryProof(o,original){
  const {R,r}=o;if(!original?.replayAttempted)return false
  const retries=(r.turns||[]).filter(t=>t.replayOf===original.id),retry=retries[0]
- return retries.length===1&&retry?.outcome==='played'&&retry.firstAudioMs!=null&&R.sol.filter(x=>x.turnId===original.id).length===0&&R.sol.filter(x=>x.turnId===retry.id&&x.outcome==='resolved'&&hasResult(R,x.toolId)).length===1
+ return retries.length===1&&retry?.outcome==='played'&&retry.firstAudioMs!=null&&retry.replayTransport==='complete_audio'&&R.sol.filter(x=>x.turnId===original.id).length===0&&R.sol.filter(x=>x.turnId===retry.id&&x.outcome==='resolved'&&hasResult(R,x.toolId)).length===1&&R.timeline.some(e=>e.ev==='complete_native_audio'&&e.conn>=2&&e.exactOriginalPCM&&e.turnComplete&&e.bytes>0)
 }
 
 const S={
@@ -341,13 +371,13 @@ const S={
   desc:'Perdida inducida de entrega de VAD y consulta reales en la primera conexion. El monitor fisico debe rescatar el mismo PCM, no generar texto ni repetir el WAV desde fuera.',sol:()=>({delayMs:800}),
   run:async c=>{const original=await c.sayTurn(1);c.R.physicalProbe={originalId:original?.id??null,outcome:original?.outcome??null};const retry=await awaitNativeOutcome(c,original);c.R.physicalProbe.replayId=retry?.id??null;c.R.physicalProbe.replayOutcome=retry?.outcome??null},
   exercised:R=>Boolean(R.faultProbe?.vadTypes?.includes('ACTIVITY_START')&&R.faultProbe?.vadTypes?.includes('ACTIVITY_END')&&R.faultProbe?.ids?.length),
-  pass:(o,c)=>{const {R,r}=o,original=(r.turns||[]).find(t=>t.id===R.physicalProbe?.originalId);return Boolean(original?.outcome==='no_provider_activity'&&physicalRecoveryProof(o,original)&&R.counts.setupComplete===2&&r.metrics.physicalMissingActivities===1&&r.metrics.nativeReplayAttempts===1&&r.metrics.nativeReplayDispatches===1&&r.metrics.nativeReplayResults===1&&c.noOverlap&&!R.faultProbe.ids.some(id=>hasResult(R,id)))}
+  pass:(o,c)=>{const {R,r}=o,original=(r.turns||[]).find(t=>t.id===R.physicalProbe?.originalId);return Boolean(original?.outcome==='no_provider_activity'&&physicalRecoveryProof(o,original)&&R.counts.setupComplete===2&&r.metrics.physicalMissingActivities===1&&r.metrics.nativeCompleteAudioReplays===1&&r.metrics.nativeReplayAttempts===1&&r.metrics.nativeReplayDispatches===1&&r.metrics.nativeReplayResults===1&&c.noOverlap&&!R.faultProbe.ids.some(id=>hasResult(R,id)))}
  },
  pronunciation_reference:{
   desc:'P0-B: control de transporte acustico con el guion Inworld existente: preterito (4 silabas, tonica 2) y escribi (3 silabas, tonica 3). No acredita discriminacion de acento no normativo.',sol:k=>({delayMs:800,answer:k===1?'Practica pretérito. Fíjate en su acento.':k===2?'Ahora practica escribí, con atención al acento.':'Gracias. Terminamos.',focus:k===1?{word:'pretérito',feature:'stress'}:k===2?{word:'escribí',feature:'stress'}:null}),
   run:async c=>{c.R.pronunciationSteps=[];for(const i of [1,6,7]){const original=await c.sayTurn(i),turn=await awaitNativeOutcome(c,original);c.R.pronunciationSteps.push({fixture:i,originalId:original?.id??null,finalId:turn?.id??null,outcome:turn?.outcome??'missing'});if(turn?.outcome!=='played')return;await c.sleep(1500)}},
   exercised:R=>R.sol.length>=3,
-  pass:(o,c)=>{const R=o.R,expected=[{word:'pretérito',syllableCount:4,heardStressIndex:2},{word:'escribí',syllableCount:3,heardStressIndex:3}];return c.played===3&&R.sol.length===3&&c.noOverlap&&R.pronunciationSteps?.length===3&&R.pronunciationSteps.every((step,i)=>step.fixture===[1,6,7][i]&&step.finalId===R.sol[i].turnId&&step.outcome==='played')&&expected.every((x,i)=>{const e=R.sol[i+1]?.acousticReport;return e?.status==='observed'&&e.source==='current'&&e.word?.toLocaleLowerCase()===x.word&&e.feature==='stress'&&e.focus?.word===x.word&&e.focus?.feature==='stress'&&e.stress?.syllableCount===x.syllableCount&&e.stress?.heardStressIndex===x.heardStressIndex})}
+  pass:(o,c)=>{const R=o.R,expected=[{word:'pretérito',syllableCount:4,heardStressIndex:2},{word:'escribí',syllableCount:3,heardStressIndex:3}];return c.played===3&&R.sol.length===3&&c.noOverlap&&R.pronunciationSteps?.length===3&&R.pronunciationSteps.every((step,i)=>step.fixture===[1,6,7][i]&&step.finalId===R.sol[i].turnId&&step.outcome==='played')&&expected.every((x,i)=>{const e=R.sol[i+1]?.acousticReport;return e?.status==='observed'&&e.source==='current'&&typeof e.word==='string'&&proto.sameNativeTargetWord(e.word,x.word,'stress')&&e.feature==='stress'&&e.focus?.word===x.word&&e.focus?.feature==='stress'&&e.stress?.syllableCount===x.syllableCount&&e.stress?.heardStressIndex===x.heardStressIndex})}
  },
  pronunciation_focus:{desc:'P0-B: acento sintetico etiquetado (favorita: segunda y tercera silaba), objetivo tipado del Tutor simulado, observacion real de Gemini. No certifica voces humanas.',sol:k=>({delayMs:800,answer:k<=2?'Repite favorita. Presta atención al acento de la palabra favorita.':'Terminamos el ejercicio.',focus:k<=2?{word:'favorita',feature:'stress'}:null}),
   run:async c=>{
@@ -362,7 +392,7 @@ const S={
     }
   },
   exercised:R=>R.sol.length>=3,
-  pass:(o,c)=>{const R=o.R,reports=R.sol.map(x=>x.acousticReport),targets=R.timeline.filter(x=>x.ev==='tool_response_result').map(x=>x.nativeFocus);return c.played===3&&R.sol.length===3&&c.noOverlap&&R.pronunciationSteps?.length===3&&R.pronunciationSteps.every((step,i)=>step.fixture===[1,12,13][i]&&step.finalId===R.sol[i].turnId&&step.outcome==='played')&&[0,1].every(i=>targets[i]?.word==='favorita'&&targets[i]?.feature==='stress')&&targets[2]===null&&[2,3].every((expected,i)=>{const e=reports[i+1];return e?.status==='observed'&&e.source==='current'&&e.word?.toLocaleLowerCase()==='favorita'&&e.feature==='stress'&&e.focus?.word==='favorita'&&e.focus?.feature==='stress'&&e.stress?.syllableCount===4&&e.stress?.heardStressIndex===expected})}},
+  pass:(o,c)=>{const R=o.R,reports=R.sol.map(x=>x.acousticReport),targets=R.timeline.filter(x=>x.ev==='tool_response_result').map(x=>x.nativeFocus);return c.played===3&&R.sol.length===3&&c.noOverlap&&R.pronunciationSteps?.length===3&&R.pronunciationSteps.every((step,i)=>step.fixture===[1,12,13][i]&&step.finalId===R.sol[i].turnId&&step.outcome==='played')&&[0,1].every(i=>targets[i]?.word==='favorita'&&targets[i]?.feature==='stress')&&targets[2]===null&&[2,3].every((expected,i)=>{const e=reports[i+1];return e?.status==='observed'&&e.source==='current'&&typeof e.word==='string'&&proto.sameNativeTargetWord(e.word,'favorita','stress')&&e.feature==='stress'&&e.focus?.word==='favorita'&&e.focus?.feature==='stress'&&e.stress?.syllableCount===4&&e.stress?.heardStressIndex===expected})}},
  limpieza_bloqueada:{desc:'Sol 1 cancelado tarda 24 s en cerrar (persistencia): el turno 2 no debe solapar escritor; tope 5 s (cleanup_blocked); turno 3 tras cierre OK.',sol:k=>k===1?{delayMs:40000,cleanupMs:24000}:{delayMs:800},
   exercised:R=>{const a=firstEvent(R,'sol_abort_signal'),z=firstEvent(R,'sol_aborted_settled');return Boolean(a&&z&&R.timeline.some(x=>x.ev==='tool_call'&&x.t>a.t&&x.t+5350<=z.t))},
   run:async c=>{await c.say(5);await c.waitFor(()=>c.R.has('sol_dispatch'),30000,'dispatch');await c.sleep(1500);await c.say(4);await c.waitFor(()=>c.R.has('sol_aborted_settled'),40000,'cleanup');await c.sleep(1500);await c.say(7);await c.waitFor(()=>c.played()>=1,30000,'turn3_played');await c.sleep(1000)},
