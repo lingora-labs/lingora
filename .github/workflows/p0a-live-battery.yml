@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      P0A_REF: 635f7ef833d73841814810575b812efc37499faa
+      P0A_REF: d30203b3227166eb14c1360548bed0a6f5aa4f17
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -80,7 +80,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      P0A_REF: 635f7ef833d73841814810575b812efc37499faa
+      P0A_REF: d30203b3227166eb14c1360548bed0a6f5aa4f17
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -107,7 +107,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      P0A_REF: 635f7ef833d73841814810575b812efc37499faa
+      P0A_REF: d30203b3227166eb14c1360548bed0a6f5aa4f17
       BUILD_RESULT: ${{ needs.candidate-regression.result }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
