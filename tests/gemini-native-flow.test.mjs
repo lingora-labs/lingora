@@ -659,3 +659,35 @@ async function testPartialReplayRefused(make){
 }
 await testPartialReplayRefused(makeReplayController)
 console.log('PASS P0-A replay integrity: premature completion after only a fragment never dispatches Sol')
+
+async function testFocusedCompleteReplay(make,withIncompleteReport){
+ const clock=fakeLifecycleClock(),wire=[],reports=[]
+ const WS=class{static OPEN=1;constructor(){this.readyState=1}send(s){wire.push(JSON.parse(s))}close(){this.readyState=3}}
+ const focus={word:'favorita',feature:'stress'}
+ const ctl=make(clock,()=>{},async(q,signal,acoustic)=>{reports.push(acoustic);return 'Respuesta.'},WS,async()=>({ok:true,json:async()=>({token:'auth_tokens/test'})}))
+ const r={access:'test',ready:true,tokenRequestMs:-20000,metrics:{solCalls:0,solResults:0,discardedAudio:0,nativeInterruptions:0},calls:new Map(),approved:false,interrupted:false,ctx:{sampleRate:48000},gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0},push(){},endTurn(){}},ws:new WS(),acousticFocus:focus,focusHistory:{intent:'Quiero practicar el acento.',answer:'Repite favorita.'}}
+ const flush=async()=>{for(let i=0;i<48;i++)await Promise.resolve()}
+ const ev=type=>ctl.inject(r,{voiceActivity:{type}})
+ const frame=()=>({data:'AAA=',ms:20,at:clock.performance.now(),voiced:true})
+ const tool=(id,acoustic)=>ctl.inject(r,{toolCall:{functionCalls:[{id,name:'consultar_sol',args:{intent:'Ahora repito favorita.',acoustic}}]}})
+ ctl.capture(r,frame());ev('ACTIVITY_START');ctl.capture(r,frame());ev('ACTIVITY_END')
+ const original=r.activityTurn
+ if(withIncompleteReport){tool('incomplete',{status:'not_requested',source:'current'});await flush();clock.advance(350);await flush();assert.equal(original.outcome,'acoustic_retry')}
+ else{clock.advance(5000);await flush();assert.equal(original.outcome,'no_delegation')}
+ assert.equal(reports.length,0)
+ assert.equal(r.nativeReplay.transport,'complete_audio')
+ ctl.inject(r,{setupComplete:{}});await flush()
+ const complete=wire.filter(m=>m.clientContent).at(-1).clientContent
+ assert.equal(complete.turnComplete,true)
+ assert.equal(atob(complete.turns.at(-1).parts[0].inlineData.data).length,4)
+ assert.ok(complete.turns[1].parts[1].text.includes('nativeFocus='))
+ tool('recovered',{status:'observed',source:'current',word:'favorita',focus,stress:{syllableCount:4,heardStressIndex:2,cue:'pitch'}})
+ await flush();clock.advance(350);await flush()
+ assert.equal(reports.length,1);assert.equal(reports[0].stress.heardStressIndex,2)
+ assert.equal(r.activityTurn.replayOf,original.id)
+ assert.equal(r.metrics.nativeReplayDispatches,1)
+ assert.equal(wire.filter(m=>m.realtimeInput?.audio).length,0)
+}
+await testFocusedCompleteReplay(makeReplayController,false)
+await testFocusedCompleteReplay(makeReplayController,true)
+console.log('PASS P0-B focused complete PCM retry, no duplicated Tutor dispatch')
