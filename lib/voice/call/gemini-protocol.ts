@@ -54,16 +54,23 @@ export function parseNativeAcousticEvidence(value:unknown):NativeAcousticEvidenc
   const inconclusive:NativeAcousticEvidence={status:'inconclusive',source,...scoped}
   if(x.focus!==undefined&&!focus)return inconclusive
   if(x.status==='not_requested'||x.status==='inconclusive'||x.status==='unavailable')return {...(focus?inconclusive:{status:x.status,source})}
-  if(x.status!=='observed'||!NATIVE_ACOUSTIC_FEATURES.some(f=>f===x.feature))return fallback
-  const word=cleanField(x.word,100),observation=cleanField(x.observation,400),limitation=cleanField(x.limitation,200)??'Observación del modelo, sin validación acústica independiente.'
-  if(!word||!observation||focus&&(!sameNativeTargetWord(word,focus.word,focus.feature)||x.feature!==focus.feature))return inconclusive
+  if(x.status!=='observed')return fallback
+  // Accept an omitted outer feature only when the explicitly reported focus and
+  // structured stress fields agree. Never infer a stress index or cue from spelling.
+  const feature=x.feature===undefined&&focus?.feature==='stress'&&x.stress?'stress':x.feature
+  if(!NATIVE_ACOUSTIC_FEATURES.some(f=>f===feature))return fallback
+  const word=cleanField(x.word,100),reportedObservation=cleanField(x.observation,400),limitation=cleanField(x.limitation,200)??'Observación del modelo, sin validación acústica independiente.'
+  if(!word||focus&&(!sameNativeTargetWord(word,focus.word,focus.feature)||feature!==focus.feature))return inconclusive
   let stress:NativeStressReport|undefined
-  if(x.feature==='stress'){
+  if(feature==='stress'){
     const z=x.stress as Record<string,unknown>|undefined
     if(!z||!Number.isSafeInteger(z.syllableCount)||!Number.isSafeInteger(z.heardStressIndex)||Number(z.syllableCount)<2||Number(z.syllableCount)>20||Number(z.heardStressIndex)<1||Number(z.heardStressIndex)>Number(z.syllableCount)||!['duration','intensity','pitch','combined'].includes(String(z.cue)))return inconclusive
     stress={syllableCount:Number(z.syllableCount),heardStressIndex:Number(z.heardStressIndex),cue:z.cue as NativeStressReport['cue']}
   }
-  return {status:'observed',source,word,feature:x.feature as NativeAcousticFocus['feature'],observation,limitation,...scoped,...(stress?{stress}:{})}
+  // Prose is redundant for a fully typed report; describe only its supplied fields.
+  const observation=reportedObservation??(x.observation===undefined&&stress?`Sensor informa sílaba ${stress.heardStressIndex} de ${stress.syllableCount}; indicio: ${stress.cue}.`:null)
+  if(!observation)return inconclusive
+  return {status:'observed',source,word,feature:feature as NativeAcousticFocus['feature'],observation,limitation,...scoped,...(stress?{stress}:{})}
 }
 export function formatNativeAcousticEvidence(value:NativeAcousticEvidence|undefined):string{
   const e=parseNativeAcousticEvidence(value)
