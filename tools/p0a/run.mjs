@@ -320,6 +320,18 @@ function physicalRecoveryProof(o,original){
  return retries.length===1&&retry?.outcome==='played'&&retry.firstAudioMs!=null&&retry.replayTransport==='complete_audio'&&R.sol.filter(x=>x.turnId===original.id).length===0&&R.sol.filter(x=>x.turnId===retry.id&&x.outcome==='resolved'&&hasResult(R,x.toolId)).length===1&&R.timeline.some(e=>e.ev==='complete_native_audio'&&e.conn>=2&&e.exactOriginalPCM&&e.turnComplete&&e.bytes>0)
 }
 
+// Approved pre-run equivalence for the obsolete provider-boundary loss scenario.
+// The manual path no longer depends on provider VAD events. Compare actual
+// wire PCM byte-for-byte, require one delegation, completed and drained audio,
+// and keep the old gate for automatic mode. No synthetic verdict substitution.
+function exactManualRecovery(input,replayed,authorized,played){
+ return input.length>0&&input.equals(replayed)&&authorized.length>0&&authorized.equals(played)
+}
+if(!exactManualRecovery(Buffer.from([1,2]),Buffer.from([1,2]),Buffer.from([3,4]),Buffer.from([3,4]))||
+ exactManualRecovery(Buffer.from([1,2]),Buffer.from([1]),Buffer.from([3,4]),Buffer.from([3,4]))||
+ exactManualRecovery(Buffer.from([1,2]),Buffer.from([1,2]),Buffer.from([3,4]),Buffer.from([3]))||
+ exactManualRecovery(Buffer.from([1,2]),Buffer.from([1,2,1,2]),Buffer.from([3,4]),Buffer.from([3,4]))||
+ exactManualRecovery(Buffer.alloc(0),Buffer.alloc(0),Buffer.from([3]),Buffer.from([3])))throw Error('manual_recovery_negative_controls')
 const S={
  delegacion:{desc:'Dos intervenciones completas delegadas a Sol (800 ms), habladas solo tras toolResponse.',sol:()=>({delayMs:800}),
   run:async c=>{await c.say(1);await c.waitFor(()=>c.played()>=1,30000,'turn1_played');await c.sleep(1500);await c.say(2);await c.waitFor(()=>c.played()>=2,30000,'turn2_played');await c.sleep(1000)},
@@ -379,8 +391,18 @@ const S={
  provider_activity_loss_injected:{
   desc:'Perdida inducida de entrega de VAD y consulta reales en la primera conexion. El monitor fisico debe rescatar el mismo PCM, no generar texto ni repetir el WAV desde fuera.',sol:()=>({delayMs:800}),
   run:async c=>{const original=await c.sayTurn(1);c.R.physicalProbe={originalId:original?.id??null,outcome:original?.outcome??null};const retry=await awaitNativeOutcome(c,original);c.R.physicalProbe.replayId=retry?.id??null;c.R.physicalProbe.replayOutcome=retry?.outcome??null},
-  exercised:R=>Boolean(R.faultProbe?.vadTypes?.includes('ACTIVITY_START')&&R.faultProbe?.vadTypes?.includes('ACTIVITY_END')&&R.faultProbe?.ids?.length),
-  pass:(o,c)=>{const {R,r}=o,original=(r.turns||[]).find(t=>t.id===R.physicalProbe?.originalId);return Boolean(original?.outcome==='no_provider_activity'&&physicalRecoveryProof(o,original)&&R.counts.setupComplete===2&&r.metrics.physicalMissingActivities===1&&r.metrics.nativeCompleteAudioReplays===1&&r.metrics.nativeReplayAttempts===1&&r.metrics.nativeReplayDispatches===1&&r.metrics.nativeReplayResults===1&&c.noOverlap&&!R.faultProbe.ids.some(id=>hasResult(R,id)))}
+  exercised:R=>MANUAL?Boolean(R.faultProbe?.ids?.length&&R.timeline.some(e=>e.ev==='voice_activity'&&e.conn===1&&e.type==='ACTIVITY_START'&&e.source==='local')&&R.timeline.some(e=>e.ev==='voice_activity'&&e.conn===1&&e.type==='ACTIVITY_END'&&e.source==='local')):Boolean(R.faultProbe?.vadTypes?.includes('ACTIVITY_START')&&R.faultProbe?.vadTypes?.includes('ACTIVITY_END')&&R.faultProbe?.ids?.length),
+  pass:(o,c)=>{const {R,r}=o,original=(r.turns||[]).find(t=>t.id===R.physicalProbe?.originalId);
+    if(MANUAL){
+      const retries=(r.turns||[]).filter(t=>t.replayOf===original?.id),retry=retries[0]
+      const input=Buffer.concat(R.inputByConnection?.get(1)??[]),replayed=Buffer.concat(R.inputByConnection?.get(2)??[])
+      const authorized=Buffer.concat(R.audio.auth),played=Buffer.concat(R.audio.played)
+      const pcmProof=exactManualRecovery(input,replayed,authorized,played)
+      const fullPlayback=retry?.outcome==='played'&&retry.firstAudioMs!=null&&retry.playbackMs!=null&&retry.providerDoneMs!=null&&R.timeline.some(e=>e.ev==='renderer_drained'&&e.t>=retry.providerDoneMs)
+      R.physicalProbe={...R.physicalProbe,exactPCM:input.length>0&&input.equals(replayed),inputBytes:input.length,replayBytes:replayed.length,authorizedBytes:authorized.length,playedBytes:played.length,fullPlayback}
+      return Boolean(original?.outcome==='no_delegation'&&original.replayAttempted&&retries.length===1&&R.counts.setupComplete===2&&R.sol.length===1&&R.sol[0].turnId===retry?.id&&R.sol[0].outcome==='resolved'&&hasResult(R,R.sol[0].toolId)&&R.counts.toolResults===1&&r.metrics.nativeReplayAttempts===1&&r.metrics.nativeReplayDispatches===1&&r.metrics.nativeReplayResults===1&&c.noOverlap&&pcmProof&&fullPlayback&&!R.faultProbe.ids.some(id=>hasResult(R,id)))
+    }
+    return Boolean(original?.outcome==='no_provider_activity'&&physicalRecoveryProof(o,original)&&R.counts.setupComplete===2&&r.metrics.physicalMissingActivities===1&&r.metrics.nativeCompleteAudioReplays===1&&r.metrics.nativeReplayAttempts===1&&r.metrics.nativeReplayDispatches===1&&r.metrics.nativeReplayResults===1&&c.noOverlap&&!R.faultProbe.ids.some(id=>hasResult(R,id)))}
  },
  pronunciation_reference:{
   desc:'P0-B: control de transporte acustico con el guion Inworld existente: preterito (4 silabas, tonica 2) y escribi (3 silabas, tonica 3). No acredita discriminacion de acento no normativo.',sol:k=>({delayMs:800,answer:k===1?'Practica pretérito. Fíjate en su acento.':k===2?'Ahora practica escribí, con atención al acento.':'Gracias. Terminamos.',focus:k===1?{word:'pretérito',feature:'stress'}:k===2?{word:'escribí',feature:'stress'}:null}),

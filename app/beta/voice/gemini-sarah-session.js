@@ -70,7 +70,7 @@ function rememberNativeCapture(r,frame){
   while(ring.length&&frame.at-ring[0].at>ORPHAN_PREFIX_MS)ring.shift()
   if(frame.voiced)r.lastPhysicalVoiceAt=frame.at
   const cap=r.nativeCapture
-  if(!cap||cap.overflow)return
+  if(!cap||cap.overflow||r.manual&&!r.activityOpen)return
   if(!r.activityOpen){
     if(!Number.isFinite(r.activityEndedAt)||frame.at<=r.activityEndedAt)return
     if(!cap.earlyEvidence&&frame.at-r.activityEndedAt>350)return
@@ -177,11 +177,13 @@ function replayFailure(r,job){
   r.metrics.nativeReplayFailures=(r.metrics.nativeReplayFailures||0)+1
   notify({phase:'listening',message:'No pude recuperar la intervención. Repite tu última frase; la llamada sigue activa.'})
 }
-function beginNativeReplay(r,turn){
+function beginNativeReplay(r,turn,verifiedInput){
   const cap=r.nativeCapture;r.nativeCapture=undefined
   if(!r.ready||!cap||cap.turnId!==turn.id||!cap.complete||cap.overflow||!cap.voiced||!cap.frames.length||turn.replayOf||turn.replayAttempted||r.nativeReplay||r.delegationTail||r.calls.size||r.approved)return false
   turn.replayAttempted=true
   const job={originalId:turn.id,frames:cap.frames,phase:'connecting',activityId:null,cancelled:false,transport:['no_provider_activity','premature_provider_end','acoustic_retry'].includes(turn.outcome)||(turn.outcome==='no_delegation'&&r.acousticFocus)?'complete_audio':'realtime_pcm'}
+  // Only the already verified words of this exact closed PCM activity may survive its acoustic retry.
+  if(r.manual&&turn.outcome==='acoustic_retry'&&typeof verifiedInput==='string'&&verifiedInput.trim())job.verifiedInput=verifiedInput
   job.feedDone=new Promise(resolve=>{job.resolveFeed=resolve})
   r.nativeReplay=job;r.captureRing=[]
   r.metrics.nativeReplayAttempts=(r.metrics.nativeReplayAttempts||0)+1
@@ -414,10 +416,10 @@ async function askSol(r,call){
         closeTurn(turn,'no_delegation');turn.failure='replay_unverified';settleTool(r,id,null,'cancelled');replayFailure(r,replay);return
       }
     }
-    if(!await waitForTurn(ctrl.signal,nativeDispatchDelay(r.activityEndedAt,performance.now())))return
+    if(!await waitForTurn(ctrl.signal,Math.max(nativeDispatchDelay(r.activityEndedAt,performance.now()),r.manual?350:0)))return
     if(current!==r||r.calls.get(id)!==ctrl||r.activityOpen){if(r.calls.get(id)===ctrl)cancel(r,[id],'activity_start',r.activityOpen);return}
     if(r.manual){
-      const words=await verifiedWords(r,turn,ctrl.signal)
+      const words=replay?.transport==='complete_audio'&&replay.completeSent&&replay.activityId===turn.id&&turn.replayOf===replay.originalId&&replay.verifiedInput?replay.verifiedInput:await verifiedWords(r,turn,ctrl.signal)
       if(current!==r||r.calls.get(id)!==ctrl||ctrl.signal.aborted||r.activityOpen)return
       if(!words){
         closeTurn(turn,'no_delegation');turn.failure='transcript_missing'
@@ -454,7 +456,7 @@ async function askSol(r,call){
       closeTurn(turn,'acoustic_retry');r.metrics.nativeAcousticRetries=(r.metrics.nativeAcousticRetries||0)+1
       settleTool(r,id,null,'cancelled');ctrl.abort();r.calls.delete(id);r.failedActivity=true;r.interrupted=true
       log('native_acoustic_retry',{turnId:turn.id})
-      if(!beginNativeReplay(r,turn)){r.metrics.physicalRecoveryBlocked=(r.metrics.physicalRecoveryBlocked||0)+1;notify({phase:'listening',message:'No pude verificar el audio. Repite tu intervención.'})}
+      if(!beginNativeReplay(r,turn,r.manual?q:undefined)){r.metrics.physicalRecoveryBlocked=(r.metrics.physicalRecoveryBlocked||0)+1;notify({phase:'listening',message:'No pude verificar el audio. Repite tu intervención.'})}
       return
     }
     // Preserve serialization of canonical persistence. Never race a stuck
