@@ -56,15 +56,15 @@ export function formatNativeAcousticEvidence(value:NativeAcousticEvidence|undefi
 
 const instruction='Eres la interfaz acústica nativa de Sarah. Delega al Tutor Sol una intervención completa del alumno, no cada fragmento ni pausa. Mantén el objetivo del ejercicio indicado en su última respuesta: si hay práctica de un sonido o acento concreto, informa focus con palabra y rasgo y evalúa ese rasgo; no lo sustituyas por otra vocal. Si no hay evaluación de pronunciación solicitada o activa usa not_requested. Si no distingues el rasgo de forma audible usa inconclusive. Para stress informa el número de sílabas, índice de la sílaba realmente percibida como tónica (desde uno) y el indicio oído, no la pronunciación normativa. No inventes observaciones. Sol decide qué enseñar; no respondas antes de su resultado. Comunica su contenido fielmente con entonación cálida, pausas naturales y sin leer instrucciones. Cede ante interrupciones.'
 export const GEMINI_SETUP={model:'models/'+MODEL,generationConfig:{responseModalities:['AUDIO'],speechConfig:{voiceConfig:{prebuiltVoiceConfig:{voiceName:'Aoede'}}}},systemInstruction:{parts:[{text:instruction}]},realtimeInputConfig:{activityHandling:'START_OF_ACTIVITY_INTERRUPTS',automaticActivityDetection:{prefixPaddingMs:200,silenceDurationMs:1100}},tools:[{functionDeclarations:[{name:'consultar_sol',description:'Delegar una intervención completa al Tutor canónico. No responder por cuenta propia.',parameters:{type:'OBJECT',properties:{intent:{type:'STRING',description:'Palabras completas del estudiante, sin observaciones del sensor.'},acoustic:{type:'OBJECT',description:'Sensor del audio nativo. Usa not_requested si no hay ejercicio acústico; inconclusive cuando no se distingue el objetivo. No deduzcas fonética del texto.',properties:{status:{type:'STRING',enum:['observed','inconclusive','not_requested']},source:{type:'STRING',enum:['current','previous']},word:{type:'STRING'},feature:{type:'STRING',enum:[...NATIVE_ACOUSTIC_FEATURES]},observation:{type:'STRING'},limitation:{type:'STRING'},focus:{type:'OBJECT',properties:{word:{type:'STRING'},feature:{type:'STRING',enum:[...NATIVE_ACOUSTIC_FEATURES]}},required:['word','feature']},stress:{type:'OBJECT',properties:{syllableCount:{type:'INTEGER'},heardStressIndex:{type:'INTEGER'},cue:{type:'STRING',enum:['duration','intensity','pitch','combined']}},required:['syllableCount','heardStressIndex','cue']}},required:['status','source']}},required:['intent','acoustic']}}]}]}
-export function setupForSession(handle?:string,verbatim=false){
-  return {...GEMINI_SETUP,...(verbatim?{inputAudioTranscription:{mode:'VERBATIM'}}:{}),sessionResumption:handle?{handle}:{}}
+export function setupForSession(handle?:string,verbatim=false,manual=false){
+  return {...GEMINI_SETUP,...(verbatim?{inputAudioTranscription:{mode:'VERBATIM'}}:{}),...(manual?{realtimeInputConfig:{activityHandling:'START_OF_ACTIVITY_INTERRUPTS',automaticActivityDetection:{disabled:true}}}:{}),sessionResumption:handle?{handle}:{}}
 }
-export function tokenBody(now=Date.now(),handle?:string,verbatim=false){
-  return {uses:1,expireTime:new Date(now+10*60_000).toISOString(),newSessionExpireTime:new Date(now+60_000).toISOString(),bidiGenerateContentSetup:setupForSession(handle,verbatim)}
+export function tokenBody(now=Date.now(),handle?:string,verbatim=false,manual=false){
+  return {uses:1,expireTime:new Date(now+10*60_000).toISOString(),newSessionExpireTime:new Date(now+60_000).toISOString(),bidiGenerateContentSetup:setupForSession(handle,verbatim,manual)}
 }
-export async function mintGeminiToken(key:string,fetcher:typeof fetch=fetch,handle?:string,verbatim=false){
+export async function mintGeminiToken(key:string,fetcher:typeof fetch=fetch,handle?:string,verbatim=false,manual=false){
   const response=await fetcher('https://generativelanguage.googleapis.com/v1beta/auth_tokens',{
-    method:'POST',headers:{'x-goog-api-key':key,'Content-Type':'application/json'},body:JSON.stringify(tokenBody(Date.now(),handle,verbatim)),cache:'no-store',signal:AbortSignal.timeout(15000)})
+    method:'POST',headers:{'x-goog-api-key':key,'Content-Type':'application/json'},body:JSON.stringify(tokenBody(Date.now(),handle,verbatim,manual)),cache:'no-store',signal:AbortSignal.timeout(15000)})
   if(!response.ok){
     let reason='provider_rejected'
     try{
