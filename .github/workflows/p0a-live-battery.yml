@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      P0A_REF: d30203b3227166eb14c1360548bed0a6f5aa4f17
+      P0A_REF: ${{ github.sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -47,17 +47,21 @@ jobs:
       - name: Run battery
         env:
           LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
+          P0A_MODE: ${{ contains(github.event.head_commit.message, '[baseline-selective]') && 'baseline' || 'full' }}
         run: |
           echo "::add-mask::$LINGORA_P0A_ACCESS"
-          # Wait for the restored laboratory preview, not the superseded direct/TTS endpoint.
-          node --input-type=module -e '
-          const url="https://lingora-git-ae-7-7-sol-6-f0adca-adolfobalaguer7-1860s-projects.vercel.app/api/call/gemini-lab-token";
-          let ok=false;
-          for(let i=0;i<72;i++){try{const r=await fetch(url,{redirect:"error",cache:"no-store",signal:AbortSignal.timeout(10000)}),j=await r.json();if(r.ok&&j.mode==="private_access_link"&&j.model==="gemini-3.8-live"&&!j.directTurn&&!j.ttsProof&&!j.manualProbe){ok=true;break}}catch{};await new Promise(r=>setTimeout(r,5000))}
-          if(!ok)throw Error("restored_preview_unavailable");
-          console.log("Restored native Gemini endpoint available.");
-          '
-          node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out
+          if [[ "$P0A_MODE" == baseline ]]; then
+            # Same native route, targeted controls for previously observed failures and today's gains.
+            for spec in '14|Soy Marruecos.' '22|Soy de Marruecos.' '17|Tengo ganas de viajar España.' '21|Necesito varios horas de reposo.' '26|Quiero practicar la pronunciación de favorita.' '27|Cambia de tema. Explícame la física cuántica.'; do
+              i="${spec%%|*}"
+              phrase="${spec#*|}"
+              espeak -v es-la -s 145 -a 100 -w "/tmp/student$i.wav" "$phrase"
+              ffmpeg -hide_banner -loglevel error -y -i "/tmp/student$i.wav" -af 'volume=1.5,alimiter=limit=0.9' -ar 48000 -ac 1 -c:a pcm_s16le "tools/p0a/wav/student$i.wav"
+            done
+            node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out --scenarios delegacion,interrupcion_habla,cancelacion_sol_en_curso,recuperacion_1011,pronunciation_reference,pronunciation_focus,fidelity_14,fidelity_17,fidelity_21,fidelity_22,native_topic_switch
+          else
+            node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out
+          fi
       - name: Guard — no secret or token in results
         if: always()
         env:
@@ -88,7 +92,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      P0A_REF: d30203b3227166eb14c1360548bed0a6f5aa4f17
+      P0A_REF: ${{ github.sha }}
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -111,11 +115,11 @@ jobs:
 
   consolidated-certification:
     needs: [battery, candidate-regression]
-    if: ${{ always() && !contains(github.event.head_commit.message, '[ci-only]') }}
+    if: ${{ always() && !contains(github.event.head_commit.message, '[ci-only]') && !contains(github.event.head_commit.message, '[baseline-selective]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      P0A_REF: d30203b3227166eb14c1360548bed0a6f5aa4f17
+      P0A_REF: ${{ github.sha }}
       BUILD_RESULT: ${{ needs.candidate-regression.result }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

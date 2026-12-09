@@ -1,1 +1,1 @@
-CEO recovery: restore exact d30203b native candidate; full original P0-A/P0-B and build. No GPU or paid inference. Prior experiments retained in history.
+Selective baseline 2026-12-09: preserve native runtime, restore validated QA and optional diagnostic modes; test on same exact revision.
