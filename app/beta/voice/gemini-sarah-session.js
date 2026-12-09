@@ -139,7 +139,7 @@ function beginNativeReplay(r,turn){
   const cap=r.nativeCapture;r.nativeCapture=undefined
   if(!r.ready||!cap||cap.turnId!==turn.id||!cap.complete||cap.overflow||!cap.voiced||!cap.frames.length||turn.replayOf||turn.replayAttempted||r.nativeReplay||r.delegationTail||r.calls.size||r.approved)return false
   turn.replayAttempted=true
-  const job={originalId:turn.id,frames:cap.frames,phase:'connecting',activityId:null,cancelled:false,transport:['no_provider_activity','premature_provider_end'].includes(turn.outcome)||(turn.outcome==='no_delegation'&&r.acousticFocus)?'complete_audio':'realtime_pcm'}
+  const job={originalId:turn.id,frames:cap.frames,phase:'connecting',activityId:null,cancelled:false,transport:['no_provider_activity','premature_provider_end','acoustic_retry'].includes(turn.outcome)||(turn.outcome==='no_delegation'&&r.acousticFocus)?'complete_audio':'realtime_pcm'}
   job.feedDone=new Promise(resolve=>{job.resolveFeed=resolve})
   r.nativeReplay=job;r.captureRing=[]
   r.metrics.nativeReplayAttempts=(r.metrics.nativeReplayAttempts||0)+1
@@ -160,7 +160,7 @@ function sendCompleteNativeReplay(r,job){
   job.activityId=turn.id
   // Only genuine prior canonical dialogue may seed a fresh connection. No
   // transcript or fabricated text substitutes for the current native audio.
-  const history=r.acousticFocus&&r.focusHistory?[{role:'user',parts:[{text:r.focusHistory.intent}]},{role:'model',parts:[{text:r.focusHistory.answer}]}]:[]
+  const history=r.acousticFocus&&r.focusHistory?[{role:'user',parts:[{text:r.focusHistory.intent}]},{role:'model',parts:[{text:r.focusHistory.answer},{text:'[Contexto interno de LINGORA, no verbalizar: nativeFocus='+JSON.stringify(r.acousticFocus)+'. Evalúa el rasgo realmente oído en el audio actual; no uses la ortografía como evidencia. Si no es distinguible, informa inconclusive.]'}]}]:[]
   const turns=[...history,{role:'user',parts:[{inlineData:{mimeType:'audio/pcm;rate=16000',data}}]}]
   if(!send(r,{clientContent:{turns,turnComplete:true}}))throw Error('complete_audio_send_failed')
   job.completeSent=true
@@ -380,6 +380,16 @@ async function askSol(r,call){
         r.metrics.physicalRecoveryBlocked=(r.metrics.physicalRecoveryBlocked||0)+1
         notify({phase:'listening',message:'La frase terminó antes de poder verificarla. Repite tu intervención; la llamada sigue activa.'})
       }
+      return
+    }
+    // If the canonical exercise is explicitly present in the interpreted words,
+    // a missing sensor report may be retried once before paying for a Tutor turn.
+    // Lexical matching only routes the retry; it NEVER supplies acoustic evidence.
+    if(!replay&&focus&&acoustic.status!=='observed'&&groundNativeFocus(focus,q)&&cap?.turnId===turn.id&&cap.complete&&!cap.overflow&&cap.voiced&&cap.frames.length&&r.ready&&!turn.replayAttempted&&!turn.replayOf&&!r.delegationTail&&r.calls.size===1){
+      closeTurn(turn,'acoustic_retry');r.metrics.nativeAcousticRetries=(r.metrics.nativeAcousticRetries||0)+1
+      settleTool(r,id,null,'cancelled');ctrl.abort();r.calls.delete(id);r.failedActivity=true;r.interrupted=true
+      log('native_acoustic_retry',{turnId:turn.id})
+      if(!beginNativeReplay(r,turn)){r.metrics.physicalRecoveryBlocked=(r.metrics.physicalRecoveryBlocked||0)+1;notify({phase:'listening',message:'No pude verificar el audio. Repite tu intervención.'})}
       return
     }
     // Preserve serialization of canonical persistence. Never race a stuck
