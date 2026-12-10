@@ -18,6 +18,16 @@ const load=p=>{const o={};new Function('exports','module',ts.transpileModule(fs.
 const protocol=load('lib/voice/call/gemini-protocol.ts'),vad=load('app/beta/voice/vad.ts')
 const setup=protocol.setupForSession(undefined,true,true,true)
 if(Object.hasOwn(setup,'tools')||setup.realtimeInputConfig.automaticActivityDetection.disabled!==true)throw Error('autonomous_setup_not_isolated')
+// Match the validated Level A browser wire format. No Blob-to-Buffer coercion.
+function decodeProviderMessage(data){
+ const m=JSON.parse(typeof data==='string'?data:new TextDecoder().decode(data))
+ if(!m||typeof m!=='object'||Array.isArray(m))throw Error('invalid_provider_envelope')
+ return m
+}
+const setupProbe='{"setupComplete":{}}'
+for(const input of [setupProbe,new TextEncoder().encode(setupProbe).buffer]){
+ if(decodeProviderMessage(input).setupComplete===undefined)throw Error('offline_wire_decoder')
+}
 const WAVDIR=path.resolve(opt('wav-dir',path.join(HERE,'wav')))
 const fixtures=[1,2].map(id=>{const file=path.join(WAVDIR,'student'+id+'.wav'),samples=readWav(file),last=lastVoicedFrame(samples);if(last===null)throw Error('fixture_without_voice');return {id,samples,last,sha256:sha256(fs.readFileSync(file))}})
 if(!argv.includes('--live')){console.log(JSON.stringify({offline:true,model:protocol.GEMINI_MODEL,fixtures:fixtures.map(({id,last,sha256})=>({id,lastVoicedFrame:last,sha256})),noNetwork:true}));process.exit(0)}
@@ -44,6 +54,7 @@ if(!provision.ok||token.model!==protocol.GEMINI_MODEL||typeof token.token!=='str
 const start=performance.now(),now=()=>Math.round(performance.now()-start)
 const endpoint='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained'
 const ws=new WebSocket(endpoint+'?access_token='+encodeURIComponent(token.token))
+ws.binaryType='arraybuffer'
 let ready=false,failed=null,current=null,closed=false,usage=null
 const rows=[],events=[]
 const ev=(event,extra={})=>events.push({t:now(),event,...extra})
@@ -53,7 +64,7 @@ ws.addEventListener('open',()=>{try{send({setup})}catch{fail('setup_send_failed'
 ws.addEventListener('error',()=>fail('socket_error'))
 ws.addEventListener('close',e=>{closed=true;ev('socket_close',{code:e.code});if(!failed&&rows.length!==fixtures.length)fail('premature_close')})
 ws.addEventListener('message',e=>{try{
-  const m=JSON.parse(typeof e.data==='string'?e.data:Buffer.from(e.data).toString('utf8'))
+  const m=decodeProviderMessage(e.data)
   if(m.error||m.goAway||m.toolCall||m.toolCallCancellation){fail(m.error?'provider_error':m.goAway?'provider_goaway':'unexpected_tool');return}
   if(m.setupComplete!==undefined){ready=true;ev('setup_complete')}
   if(m.usageMetadata)usage=m.usageMetadata
@@ -71,7 +82,7 @@ ws.addEventListener('message',e=>{try{
     current.samples+=pcm.length/2;current.tailMs=scheduled+pcm.length/2/rate*1000
   }
   if(c.turnComplete&&current){if(!current.chunks.length){fail('empty_turn');return}current.done=true;current.providerDoneMs=now()}
-}catch{fail('invalid_provider_message')}})
+}catch(err){ev('provider_message_failure',{phase:ready?'turn':'setup',format:typeof e.data==='string'?'text':e.data instanceof ArrayBuffer?'arraybuffer':'other',error:err instanceof SyntaxError?'syntax':err instanceof TypeError?'type':'envelope_or_handler'});fail('invalid_provider_message')}})
 async function until(pred,ms,label){const end=performance.now()+ms;while(!pred()){if(failed||closed)throw Error(failed??'socket_closed');if(performance.now()>=end)throw Error(label);await sleep(5)}}
 function encode(samples,rate){
   // Integrate over each source interval: basic anti-aliasing for the 16kHz wire.
