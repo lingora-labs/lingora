@@ -19,9 +19,9 @@ jobs:
   battery:
     if: ${{ !contains(github.event.head_commit.message, '[ci-only]') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 180
     env:
-      P0A_REF: ${{ github.sha }}
+      P0A_REF: ${{ contains(github.event.head_commit.message, '[qa-triple-no-deploy]') && '280195320eac8c83c7f430ebd78b64f44c95920c' || github.sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -47,6 +47,7 @@ jobs:
       - name: Run battery
         env:
           LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
+          P0A_TRIPLE: ${{ contains(github.event.head_commit.message, '[qa-triple-no-deploy]') && '1' || '0' }}
           P0A_MODE: ${{ contains(github.event.head_commit.message, '[baseline-selective]') && 'baseline' || 'full' }}
         run: |
           echo "::add-mask::$LINGORA_P0A_ACCESS"
@@ -56,7 +57,29 @@ jobs:
             espeak -v es-la -s 145 -a 100 -w "/tmp/student$i.wav" "$phrase"
             ffmpeg -hide_banner -loglevel error -y -i "/tmp/student$i.wav" -af 'volume=1.5,alimiter=limit=0.9' -ar 48000 -ac 1 -c:a pcm_s16le "tools/p0a/wav/student$i.wav"
           done
-          node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out --manual-native
+          if [ "$P0A_TRIPLE" != 1 ]; then
+            node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out --manual-native
+            exit $?
+          fi
+          export LINGORA_P0A_PREVIEW="https://lingora-80qfnebok-adolfobalaguer7-1860s-projects.vercel.app"
+          test "$(git rev-parse "$P0A_REF")" = "280195320eac8c83c7f430ebd78b64f44c95920c"
+          git show "$P0A_REF:tools/p0a/run.mjs" | cmp - tools/p0a/run.mjs
+          mkdir -p p0a-out
+          sha256sum tools/p0a/wav/*.wav > p0a-out/fixture-sha256.txt
+          result=0
+          for n in 1 2 3; do
+            echo "::group::Approved revision $P0A_REF — sequential execution $n/3"
+            git show "$P0A_REF:tools/p0a/run.mjs" | cmp - tools/p0a/run.mjs
+            sha256sum -c p0a-out/fixture-sha256.txt
+            if node tools/p0a/run.mjs --ref "$P0A_REF" --out "p0a-out/pass-$n" --manual-native; then :; else result=1; fi
+            echo "::endgroup::"
+            if [ ! -f "p0a-out/pass-$n/summary.json" ]; then result=1; break; fi
+            if node -e 'process.exit(require("./p0a-out/pass-"+process.argv[1]+"/summary.json").stopReason?0:1)' "$n"; then
+              echo "Stop: quota, provider or infrastructure blocker; do not consume further."
+              result=1; break
+            fi
+          done
+          exit "$result"
       - name: Guard — no secret or token in results
         if: always()
         env:
@@ -68,6 +91,29 @@ jobs:
       - name: Summary
         if: always()
         run: |
+          if [ -d p0a-out/pass-1 ]; then
+            node --input-type=commonjs <<'JS'
+          const fs=require('fs'),path=require('path')
+          const out='p0a-out',read=p=>fs.existsSync(p)?JSON.parse(fs.readFileSync(p,'utf8')):null
+          const attempts=[1,2,3].map(n=>{
+            const dir=path.join(out,'pass-'+n),s=read(path.join(dir,'summary.json'))
+            if(!s)return {n,missing:true}
+            const phys=read(path.join(dir,'provider_activity_loss_injected','log.json'))
+            const retry=phys?.turns?.find(t=>t.id===phys?.physicalProbe?.replayId)
+            const pushes=phys?.timeline?.filter(e=>e.ev==='renderer_push'&&e.t>=retry?.firstAudioMs)??[]
+            const drain=phys?.timeline?.find(e=>e.ev==='renderer_drained'&&pushes.length&&e.t>=pushes.at(-1).t)
+            const f=read(path.join(dir,'fidelity_17','log.json'))
+            return {n,sha:s.ref,stopReason:s.stopReason??null,certification:s.certification,scenarios:s.scenarios.map(x=>({name:x.scenario,verdict:x.verdict,outcomes:x.outcomes,medianStudentEndToToolCallMs:x.medianStudentEndToToolCallMs??null})),drain:{drainedAtMs:drain?.t??null,providerDoneMs:retry?.providerDoneMs??null,deltaMs:drain&&Number.isFinite(retry?.providerDoneMs)?drain.t-retry.providerDoneMs:null,physicalProbe:phys?.physicalProbe??null},fixture17:{turns:f?.turns??[],events:f?.timeline?.filter(e=>['tool_call','voice_activity','verbatim_input','wait_timeout','setup_complete'].includes(e.ev))??[]}}
+          })
+          const names=[...new Set(attempts.flatMap(a=>(a.scenarios??[]).map(s=>s.name)))]
+          const rates=names.map(name=>({scenario:name,passed:attempts.filter(a=>a.scenarios?.find(s=>s.name===name)?.verdict==='PASS').length,required:3,attempts:attempts.map(a=>a.scenarios?.find(s=>s.name===name)?.verdict??'NOT_RUN')}))
+          const report={run:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT,job:process.env.GITHUB_JOB,ref:'280195320eac8c83c7f430ebd78b64f44c95920c',attempts,rates}
+          fs.writeFileSync(path.join(out,'triple-report.json'),JSON.stringify(report,null,2))
+          console.log(JSON.stringify({ref:report.ref,rates,drain:attempts.map(a=>({n:a.n,deltaMs:a.drain?.deltaMs??null})),stop:attempts.map(a=>a.stopReason??null)},null,2))
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,'### Three sequential executions — '+report.ref+'\n\n| Scenario | PASS / 3 | Results |\n|---|---|---|\n'+rates.map(r=>'| '+r.scenario+' | '+r.passed+'/3 | '+r.attempts.join(', ')+' |').join('\n')+'\n')
+          JS
+            exit 0
+          fi
           node -e '
           const fs=require("fs");if(!fs.existsSync("p0a-out/summary.json"))process.exit(0);
           const s=JSON.parse(fs.readFileSync("p0a-out/summary.json"));
@@ -87,7 +133,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      P0A_REF: ${{ github.sha }}
+      P0A_REF: ${{ contains(github.event.head_commit.message, '[qa-triple-no-deploy]') && '280195320eac8c83c7f430ebd78b64f44c95920c' || github.sha }}
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -114,7 +160,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      P0A_REF: ${{ github.sha }}
+      P0A_REF: ${{ contains(github.event.head_commit.message, '[qa-triple-no-deploy]') && '280195320eac8c83c7f430ebd78b64f44c95920c' || github.sha }}
       BUILD_RESULT: ${{ needs.candidate-regression.result }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -128,7 +174,21 @@ jobs:
           name: p0a-results
           path: evidence/current
       - name: Consolidated release-test readiness
-        run: node tools/p0a/consolidated-audit.mjs evidence/current evidence/final/report.json "$P0A_REF" "$BUILD_RESULT"
+        run: |
+          if [ -f evidence/current/triple-report.json ]; then
+            mkdir -p evidence/final
+            cp evidence/current/triple-report.json evidence/final/triple-report.json
+            result=0
+            for n in 1 2 3; do
+              if [ -f "evidence/current/pass-$n/summary.json" ]; then
+                node tools/p0a/consolidated-audit.mjs "evidence/current/pass-$n" "evidence/final/report-$n.json" "$P0A_REF" "$BUILD_RESULT" || result=1
+              else
+                result=1
+              fi
+            done
+            exit "$result"
+          fi
+          node tools/p0a/consolidated-audit.mjs evidence/current evidence/final/report.json "$P0A_REF" "$BUILD_RESULT"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
