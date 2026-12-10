@@ -1,4 +1,4 @@
-name: P0-C autonomous control — CEO-authorized free tier
+name: P0-C autonomous control — corrected instrument 72b32f8
 on:
   push:
     branches:
@@ -73,7 +73,7 @@ jobs:
             echo "Secret guard failed"
             exit 1
           fi
-          node --input-type=module -e 'import fs from "node:fs";for(let p=1;p<=3;p++){const f="p0c-out/pass-"+p+"/control.json";if(!fs.existsSync(f)){console.log(JSON.stringify({pass:p,status:"NOT_EXECUTED_OR_NO_ARTIFACT"}));continue}let j=JSON.parse(fs.readFileSync(f));console.log(JSON.stringify({pass:p,candidate:j.candidate,harness:j.harness,broker:j.brokerRevision,run:j.run,attempt:j.attempt,job:j.job,failure:j.failure,rows:j.rows.map(({pcmTimeline,...r})=>r),usageSnapshot:j.usageSnapshot}))}'
+          node --input-type=module -e 'import fs from "node:fs";for(let p=1;p<=3;p++){const f="p0c-out/pass-"+p+"/control.json";if(!fs.existsSync(f)){console.log(JSON.stringify({pass:p,status:"NOT_EXECUTED_OR_NO_ARTIFACT"}));continue}let j=JSON.parse(fs.readFileSync(f));console.log(JSON.stringify({pass:p,candidate:j.candidate,harness:j.harness,broker:j.brokerRevision,run:j.run,attempt:j.attempt,job:j.job,failure:j.failure,rows:j.rows.map(({pcmTimeline,...r})=>r),events:j.events,usageSnapshot:j.usageSnapshot}))}'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
