@@ -37,6 +37,8 @@ jobs:
         run: |
           git fetch --no-tags origin f9d454ad3dba53990a5ef77715acb4ee6ce77e42
           node tools/p0a/level-a-probe.mjs
+      - name: P0-C deterministic endpoint screening
+        run: node tools/p0a/p0c-endpoint-probe.mjs
       - name: Generate labeled offline acoustic fixtures (no provider or TTS API)
         run: |
           if ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y espeak ffmpeg; fi
@@ -129,6 +131,13 @@ jobs:
           node -e '
           const fs=require("fs");if(!fs.existsSync("p0a-out/summary.json"))process.exit(0);
           const s=JSON.parse(fs.readFileSync("p0a-out/summary.json"));
+          for(const r of s.scenarios)if(r.verdict!=="PASS"){
+            const file="p0a-out/"+r.scenario+"/log.json";
+            if(!fs.existsSync(file))continue;
+            const d=JSON.parse(fs.readFileSync(file));
+            const types=new Set(["student_end","sol_dispatch","tool_call","tool_response_result","tool_response_error","first_authorized_audio","renderer_drained","setup_complete","ws_close","wait_timeout","verbatim_input"]);
+            console.log("DAE_FORENSIC "+JSON.stringify({scenario:r.scenario,verdict:r.verdict,counts:d.counts,turns:(d.turns??[]).map(t=>({id:t.id,outcome:t.outcome,failure:t.failure,physicalEndMs:t.physicalEndMs,activityEndMs:t.activityEndMs,solStartMs:t.solStartMs,solResultMs:t.solResultMs,delegatedMs:t.delegatedMs,firstAudioMs:t.firstAudioMs,playbackMs:t.playbackMs,providerDoneMs:t.providerDoneMs,finishedMs:t.finishedMs})),events:(d.timeline??[]).filter(e=>types.has(e.ev)).map(e=>({t:e.t,ev:e.ev,conn:e.conn,id:e.id,error:e.error,code:e.code}))}));
+          }
           let o=`### P0-A · ref ${s.ref.slice(0,7)} · ${s.model} · Sol SIMULATED\n\n| Escenario | Veredicto | Turnos | Audio Gemini no autorizado (ms) / reproducido | Cierres |\n|---|---|---|---|---|\n`;
           for(const r of s.scenarios)o+=`| ${r.scenario} | ${r.verdict} | ${r.outcomes.join(", ")} | ${r.unauthorizedProviderAudioMs} / ${r.playedUnauthorizedChunks} | ${r.closes.join(", ")} |\n`;
           o+=`\n${s.scenarios.filter(r=>r.verdict==="PASS").length} PASS · ${s.scenarios.filter(r=>r.verdict==="FAIL").length} FAIL · ${s.scenarios.filter(r=>r.verdict==="INCONCLUSO").length} INCONCLUSO\n`;

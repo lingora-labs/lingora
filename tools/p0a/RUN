@@ -1,1 +1,1 @@
-Nivel A: corrección de reutilización por identidad de turno/conexión. Sonda determinista contra f9d454a: positivo y diez controles, máximo 10s desde autorización, ninguna inferencia adicional. Triple batería original sin cambiar criterios. Logs DAE compactos. Fecha 2026-12-10.
+P0-C single screening: local VAD default 850ms, same Level A and original full acceptance battery. Compare against 0725a01. No GPU or paid Sol.

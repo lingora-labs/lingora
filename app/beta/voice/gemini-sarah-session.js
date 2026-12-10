@@ -93,7 +93,7 @@ function appendCapture(cap,frame){
 function manualMic(r,frame,db){
   if(r.muted)return
   rememberNativeCapture(r,frame)
-  const vad=r.localVad??=new Vad({...VAD_DEFAULTS,endSilenceMs:PHYSICAL_QUIET_MS,maxUtteranceMs:ORPHAN_CAPTURE_MAX_MS})
+  const vad=r.localVad??=new Vad({...VAD_DEFAULTS,maxUtteranceMs:ORPHAN_CAPTURE_MAX_MS})
   const event=vad.push(db,frame.at,Boolean(r.gpu?.hasAudio))
   if(event?.type==='speech'){
     voiceActivity(r,{type:'ACTIVITY_START'})
