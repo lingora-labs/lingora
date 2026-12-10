@@ -172,6 +172,7 @@ assert.equal(p.constrainNativeAcoustic({...omittedFeature,stress:{...displaced.s
 assert.equal(p.constrainNativeAcoustic({...omittedFeature,stress:{...displaced.stress,heardStressIndex:3}},acuteTarget).stress.heardStressIndex,3)
 console.log('PASS P0-B normalize typed evidence without replacing actual heard stress')
 
+{
 // Offline autonomous control: preserve default and manual native setup, omit only delegation in control.
 const normalManual=p.setupForSession(undefined,true,true);
 const autonomous=p.setupForSession(undefined,true,true,true);
@@ -192,3 +193,5 @@ console.log('PASS isolated autonomous setup and fixture clock; L2 cannot be infe
 // Parse provider-only runner without executing it or minting a token.
 const {execFileSync:checkSyntax}=await import('node:child_process');
 for(const file of ['tools/p0a/autonomous-control.mjs','tools/p0a/fixture-wav.mjs','tools/p0a/latency-clock.mjs','tools/p0a/run.mjs'])checkSyntax(process.execPath,['--check',path.join(ROOT,file)],{stdio:'pipe'});
+
+}
