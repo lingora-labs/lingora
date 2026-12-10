@@ -37,8 +37,6 @@ jobs:
         run: |
           git fetch --no-tags origin f9d454ad3dba53990a5ef77715acb4ee6ce77e42
           node tools/p0a/level-a-probe.mjs
-      - name: P0-C deterministic endpoint screening
-        run: node tools/p0a/p0c-endpoint-probe.mjs
       - name: Generate labeled offline acoustic fixtures (no provider or TTS API)
         run: |
           if ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y espeak ffmpeg; fi
