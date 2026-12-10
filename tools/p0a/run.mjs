@@ -13,6 +13,7 @@ import path from 'node:path'
 import {execFileSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 import {createRequire} from 'node:module'
+import {lastVoicedFrame} from './latency-clock.mjs'
 
 const HERE=path.dirname(fileURLToPath(import.meta.url))
 const REPO=path.resolve(HERE,'../..')
@@ -254,9 +255,9 @@ async function session(name,script){
  r.gpu=new SimRenderer(p=>controller.__p0a.gpuPatch(r,p))
  // mic pump: continuous capture like the AudioWorklet (1024 samples @48 kHz), zeros between utterances.
  let queue=null,qi=0,pumpOn=true,ticks=0;const tStart=performance.now(),CH=1024,PERIOD=CH/48
- const pump=async()=>{while(pumpOn){const a=new Float32Array(CH);if(queue){a.set(queue.subarray(qi,qi+CH));qi+=CH;if(qi>=queue.length){queue.done();queue=null}}
+ const pump=async()=>{while(pumpOn){const a=new Float32Array(CH);if(queue){a.set(queue.subarray(qi,qi+CH));if(qi===queue.lastVoice)R.ev('student_voiced_end',{utterance:queue.utterance,frameSamples:CH,rate:48000});qi+=CH;if(qi>=queue.length){queue.done();queue=null}}
    if(controller.__p0a.current()===r)controller.__p0a.mic(r,a);ticks++;const next=tStart+ticks*PERIOD-performance.now();if(next>0)await sleep(next)}}
- const say=(i,{maxMs}={})=>new Promise(res=>{const s=maxMs?STUDENT[i].subarray(0,Math.round(maxMs*48)):STUDENT[i];if(!s)throw Error('missing_fixture_'+i);let voicedMs=0,peak=0;for(let j=0;j<s.length;j+=1024){const f=s.subarray(j,j+1024);let energy=0;for(const x of f){energy+=x*x;peak=Math.max(peak,Math.abs(x))}if(energy/f.length>0.0001)voicedMs+=f.length/48}R.ev('student_start',{utterance:i,ms:Math.round(s.length/48),voicedMs:Math.round(voicedMs),peak:Math.round(peak*10000)/10000});queue=Object.assign(s,{done:()=>{R.ev('student_end',{utterance:i});res()}});qi=0})
+ const say=(i,{maxMs}={})=>new Promise(res=>{const s=maxMs?STUDENT[i].subarray(0,Math.round(maxMs*48)):STUDENT[i];if(!s)throw Error('missing_fixture_'+i);let voicedMs=0,peak=0;for(let j=0;j<s.length;j+=1024){const f=s.subarray(j,j+1024);let energy=0;for(const x of f){energy+=x*x;peak=Math.max(peak,Math.abs(x))}if(energy/f.length>0.0001)voicedMs+=f.length/48}R.ev('student_start',{utterance:i,ms:Math.round(s.length/48),voicedMs:Math.round(voicedMs),peak:Math.round(peak*10000)/10000});queue=Object.assign(s,{utterance:i,lastVoice:lastVoicedFrame(s),done:()=>{R.ev('student_end',{utterance:i});res()}});qi=0})
  const noise=(ms,amp=0.15)=>new Promise(res=>{const s=new Float32Array(Math.round(ms*48));for(let k=0;k<s.length;k++)s[k]=(Math.random()*2-1)*amp;R.ev('student_start',{utterance:'noise',ms});queue=Object.assign(s,{done:()=>{R.ev('student_end',{utterance:'noise'});res()}});qi=0})
  const waitFor=async(pred,ms,label)=>{const end=performance.now()+ms;while(performance.now()<end){if(pred())return true;await sleep(5)}R.ev('wait_timeout',{label});return false}
  const played=()=>(r.turns||[]).filter(t=>t.outcome==='played').length

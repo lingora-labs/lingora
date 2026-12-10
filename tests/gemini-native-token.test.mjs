@@ -171,3 +171,20 @@ assert.equal(p.constrainNativeAcoustic({...omittedFeature,feature:'vowel'},acute
 assert.equal(p.constrainNativeAcoustic({...omittedFeature,stress:{...displaced.stress,cue:undefined}},acuteTarget).status,'inconclusive')
 assert.equal(p.constrainNativeAcoustic({...omittedFeature,stress:{...displaced.stress,heardStressIndex:3}},acuteTarget).stress.heardStressIndex,3)
 console.log('PASS P0-B normalize typed evidence without replacing actual heard stress')
+
+// Offline autonomous control: preserve default and manual native setup, omit only delegation in control.
+const normalManual=p.setupForSession(undefined,true,true);
+const autonomous=p.setupForSession(undefined,true,true,true);
+assert.ok(normalManual.tools[0].functionDeclarations.some(x=>x.name==='consultar_sol'));
+assert.equal(Object.hasOwn(autonomous,'tools'),false);
+assert.doesNotMatch(JSON.stringify(autonomous.systemInstruction),/Sol|delegar|consultar_sol/);
+for(const k of ['model','generationConfig','realtimeInputConfig','inputAudioTranscription','sessionResumption'])assert.deepEqual(autonomous[k],normalManual[k]);
+assert.deepEqual(p.tokenBody(0,undefined,true,true,true).bidiGenerateContentSetup,autonomous);
+assert.deepEqual(p.setupForSession(undefined,true,true),normalManual);
+const {lastVoicedFrame,latencyRow}=await import('../tools/p0a/latency-clock.mjs');
+const fixture=new Float32Array(4096);fixture.fill(.2,1024,2048);
+assert.equal(lastVoicedFrame(fixture),1024);assert.equal(lastVoicedFrame(new Float32Array(4096)),null);
+assert.deepEqual(latencyRow({speechEndMs:100,firstAudioMs:800,contentMs:1500,completeMs:2000}),{L1:700,L2:1400,L3:1900,L4:null});
+assert.equal(latencyRow({speechEndMs:100,firstAudioMs:800}).L2,null);
+assert.equal(latencyRow({speechEndMs:100,firstAudioMs:800,contentMs:700}).L2,null);
+console.log('PASS isolated autonomous setup and fixture clock; L2 cannot be inferred from first PCM');

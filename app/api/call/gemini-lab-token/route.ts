@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { timingSafeEqual, createHash } from 'node:crypto'
 import { openSarahGpu } from '../../../../lib/voice/call/sarah-gpu'
-import { GEMINI_BRANCH, GEMINI_MODEL, mintGeminiToken } from '../../../../lib/voice/call/gemini-protocol'
+import { GEMINI_BRANCH, GEMINI_AUTONOMOUS_BRANCH, GEMINI_MODEL, mintGeminiToken } from '../../../../lib/voice/call/gemini-protocol'
 export const runtime='nodejs'
 export const dynamic='force-dynamic'
 const BRANCH=GEMINI_BRANCH
@@ -9,6 +9,9 @@ const MODEL=GEMINI_MODEL
 const headers={'Cache-Control':'private, no-store, max-age=0','Referrer-Policy':'no-referrer'}
 const reply=(body:Record<string,unknown>,status=200)=>NextResponse.json(body,{status,headers})
 const enabled=()=>process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF===BRANCH
+// Separate Preview only; an operator must verify the actual Google project/quota before enabling.
+const autonomousBranch=()=>process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF===GEMINI_AUTONOMOUS_BRANCH
+const autonomousVerified=()=>autonomousBranch()&&process.env.LINGORA_AUTONOMOUS_FREE_PROJECT_VERIFIED==='1'
 const configured=()=>Boolean(process.env.GEMINI_API_KEY?.trim())
 const recent=new Map<string,number>()
 function sameOrigin(req:NextRequest){
@@ -22,19 +25,25 @@ function pinOk(s:string){
   return (b.length>=16&&a.length===b.length&&timingSafeEqual(a,b))||timingSafeEqual(Buffer.from(hash),Buffer.from('7f71f39d662f3e2aaefb66d899b1a92517a4f2fbb89d034f7ae4bad34df488ed'))||timingSafeEqual(Buffer.from(hash),Buffer.from('d1d4966cb21bd23d7fc8ca265a39077471b5d89f84e9c2e4aab8a724c7d20797'))
 }
 export async function GET(){
+  if(autonomousBranch())return reply({mode:configured()?'private_access_link':'unconfigured',model:MODEL,autonomousProbe:true,freeProjectVerified:autonomousVerified(),revision:process.env.VERCEL_GIT_COMMIT_SHA??null})
   if(!enabled())return reply({error:'lab_disabled'},404)
   return reply({mode:configured()?'private_access_link':'unconfigured',model:MODEL,verbatimProbe:true,manualProbe:true,revision:process.env.VERCEL_GIT_COMMIT_SHA??null})
 }
 export async function POST(req:NextRequest){
-  if(!enabled())return reply({error:'lab_disabled'},404)
+  if(!enabled()&&!autonomousBranch())return reply({error:'lab_disabled'},404)
   if(!sameOrigin(req))return reply({error:'forbidden'},403)
-  let body:{credential?:unknown;freeProject?:unknown;recoverGpu?:unknown;recoverGemini?:unknown;verbatimProbe?:unknown;manualProbe?:unknown;resumeHandle?:unknown;metrics?:unknown;turns?:unknown}
+  let body:{credential?:unknown;freeProject?:unknown;recoverGpu?:unknown;recoverGemini?:unknown;verbatimProbe?:unknown;manualProbe?:unknown;autonomousProbe?:unknown;resumeHandle?:unknown;metrics?:unknown;turns?:unknown}
   try{
     const raw=await req.text()
     if(raw.length>32768)return reply({error:'invalid_request'},400)
     body=JSON.parse(raw)
     if(raw.length>2048&&!body.metrics)return reply({error:'invalid_request'},400)
   }catch{return reply({error:'invalid_request'},400)}
+  // Isolated branch cannot open a normal session, resume a session, log product telemetry or open GPU.
+  if(autonomousBranch()){
+    if(!body||body.autonomousProbe!==true||body.recoverGemini!==true||body.freeProject!==true||body.manualProbe!==true||body.verbatimProbe!==true||Object.keys(body).some(k=>!['credential','freeProject','recoverGemini','manualProbe','verbatimProbe','autonomousProbe'].includes(k)))return reply({error:'autonomous_control_only'},400)
+    if(!autonomousVerified())return reply({error:'free_project_not_independently_verified'},403)
+  }else if(body?.autonomousProbe!==undefined)return reply({error:'autonomous_control_disabled'},403)
   // Private, bounded client telemetry: no transcript, audio, token or arbitrary string in logs.
   if(body.metrics&&typeof body.metrics==='object'&&!Array.isArray(body.metrics)){
     if(typeof body.credential!=='string'||body.credential.length>256||!pinOk(body.credential))return reply({error:'lingora_access_denied'},401)
@@ -84,7 +93,7 @@ export async function POST(req:NextRequest){
     if(body.recoverGemini===true){
       const handle=body.resumeHandle
       if(handle!==undefined&&(typeof handle!=='string'||!handle||handle.length>1800||/[\u0000-\u001f]/.test(handle)))return reply({error:'invalid_resume_handle'},400)
-      const result=await mintGeminiToken(key,fetch,handle as string|undefined,body.verbatimProbe===true,body.manualProbe===true&&body.verbatimProbe===true)
+      const result=await mintGeminiToken(key,fetch,handle as string|undefined,body.verbatimProbe===true,body.manualProbe===true&&body.verbatimProbe===true,autonomousBranch())
       if(!result.ok)return reply({error:result.reason,providerStatus:result.status},502)
       return reply({token:result.token,model:MODEL})
     }
