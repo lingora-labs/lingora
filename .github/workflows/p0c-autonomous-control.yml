@@ -1,0 +1,83 @@
+name: P0-C autonomous control — CEO-authorized free tier
+on:
+  push:
+    branches:
+      - ae/7-7-gemini-autonomous-control
+    paths:
+      - .github/workflows/p0c-autonomous-control.yml
+permissions:
+  contents: read
+concurrency:
+  group: p0c-autonomous-control-2026-12-10
+  cancel-in-progress: false
+jobs:
+  control:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      LINGORA_AUTONOMOUS_FREE_PROJECT_VERIFIED: '1'
+      LINGORA_P0A_PREVIEW: 'https://lingora-8z9zrk5f1-adolfobalaguer7-1860s-projects.vercel.app'
+      LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install existing offline runner dependency
+        run: npm install --ignore-scripts --no-save --no-audit --no-fund typescript@5
+      - name: Verify same WAVs and isolated harness offline
+        run: |
+          set -euo pipefail
+          test -n "$LINGORA_P0A_ACCESS"
+          echo "::add-mask::$LINGORA_P0A_ACCESS"
+          test "$(git hash-object tools/p0a/wav/student1.wav)" = dfd325f9ca8e03efff0d047afaa71954bc8a8bb4
+          test "$(git hash-object tools/p0a/wav/student2.wav)" = 054f65b7ae75a084c19471290f0086d6410d1567
+          node tools/p0a/autonomous-control.mjs
+      - name: Wait for exact broker Preview (metadata only, no token or inference)
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            if curl -fsS --max-time 10 "$LINGORA_P0A_PREVIEW/api/call/gemini-lab-token" | node -e 'let s="";process.stdin.on("data",x=>s+=x);process.stdin.on("end",()=>{try{let j=JSON.parse(s);process.exit(j.revision==="46c9666c2c287c8ae62b4beabc39ddae662a0620"&&j.model==="gemini-3.8-live"&&j.autonomousProbe===true&&j.freeProjectVerified===true&&j.verificationBasis==="CEO_free_tier_confirmation_2026_12_10"?0:1)}catch{process.exit(1)}})'; then
+              echo 'Broker metadata verified; no key copied'
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
+      - name: Three independent sessions, two identical fixtures each, no retries
+        run: |
+          set -euo pipefail
+          mkdir -p p0c-out
+          for pass in 1 2 3; do
+            echo "PASS_INDEX=$pass"
+            set +e
+            node tools/p0a/autonomous-control.mjs --live --out "p0c-out/pass-$pass"
+            result=$?
+            set -e
+            if [ "$result" -ne 0 ]; then
+              echo "STOP: pass $pass failed; no retries"
+              exit "$result"
+            fi
+            if [ "$pass" -lt 3 ]; then sleep 12; fi
+          done
+      - name: Evidence and secret guard
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p p0c-out
+          if [ -n "$LINGORA_P0A_ACCESS" ] && grep -rlF -- "$LINGORA_P0A_ACCESS" p0c-out >/dev/null 2>&1; then
+            rm -rf p0c-out
+            echo "Secret guard failed"
+            exit 1
+          fi
+          node --input-type=module -e 'import fs from "node:fs";for(let p=1;p<=3;p++){const f="p0c-out/pass-"+p+"/control.json";if(!fs.existsSync(f)){console.log(JSON.stringify({pass:p,status:"NOT_EXECUTED_OR_NO_ARTIFACT"}));continue}let j=JSON.parse(fs.readFileSync(f));console.log(JSON.stringify({pass:p,candidate:j.candidate,harness:j.harness,broker:j.brokerRevision,run:j.run,attempt:j.attempt,job:j.job,failure:j.failure,rows:j.rows.map(({pcmTimeline,...r})=>r),usageSnapshot:j.usageSnapshot}))}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p0c-autonomous-evidence
+          path: p0c-out
+          retention-days: 30
+          if-no-files-found: warn

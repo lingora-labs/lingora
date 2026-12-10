@@ -1,0 +1,6 @@
+# P0-C execution record — 2026-12-10
+CEO confirms Google project is free tier; DAE authorizes three independent sessions with no retries. This is CEO attestation, not independent inspection of Google billing.
+Candidate: 351d087236147d40586713d7676453ed83033197. Broker: 46c9666c2c287c8ae62b4beabc39ddae662a0620, immutable Preview https://lingora-8z9zrk5f1-adolfobalaguer7-1860s-projects.vercel.app.
+The original Google credential is scoped to the original lab Preview only. Do not read, copy, or expand the secret. The broker change exposes only the restricted autonomous token option with the existing private access, temporary flag and expiry 2026-12-10T16:00:00Z. No changes to the Level A controller, guard 350ms, VAD 1100ms, Sol, GPU or production.
+The new commit adapts the experiment harness to the explicit separate broker SHA and records provenance. The two fixtures and original candidate configuration remain unchanged. One push-triggered run, three consecutive sessions, two turns each, stop immediately on first failure. No retry.
+L1 and L2 remain null as physical/audited metrics; PCM arrival and first energetic waveform frame on virtual playout are separately recorded proxies. L2 needs review of actual content onset; the response WAVs and PCM time mapping are retained.

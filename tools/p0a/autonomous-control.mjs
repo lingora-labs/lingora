@@ -28,10 +28,12 @@ const SHA=execFileSync('git',['-C',ROOT,'rev-parse','HEAD'],{encoding:'utf8'}).t
 const branch=execFileSync('git',['-C',ROOT,'rev-parse','--abbrev-ref','HEAD'],{encoding:'utf8'}).trim()
 if(branch!==protocol.GEMINI_AUTONOMOUS_BRANCH&&branch!=='HEAD')throw Error('wrong_branch')
 for(const p of ['tools/p0a/autonomous-control.mjs','tools/p0a/latency-clock.mjs','tools/p0a/fixture-wav.mjs','lib/voice/call/gemini-protocol.ts','app/beta/voice/vad.ts'])if(!fs.readFileSync(path.join(ROOT,p)).equals(execFileSync('git',['-C',ROOT,'show',SHA+':'+p])))throw Error('dirty_candidate')
+const EXPECTED_BROKER_REVISION='46c9666c2c287c8ae62b4beabc39ddae662a0620'
+const BASE_CANDIDATE='351d087236147d40586713d7676453ed83033197'
 const api=PREVIEW.origin+'/api/call/gemini-lab-token'
 const metaRes=await fetch(api,{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(15000)})
 const meta=await metaRes.json()
-if(!metaRes.ok||meta.revision!==SHA||meta.model!==protocol.GEMINI_MODEL||meta.autonomousProbe!==true||meta.freeProjectVerified!==true||meta.mode!=='private_access_link')throw Error('autonomous_preview_not_verified')
+if(!metaRes.ok||meta.revision!==EXPECTED_BROKER_REVISION||meta.verificationBasis!=='CEO_free_tier_confirmation_2026_12_10'||meta.model!==protocol.GEMINI_MODEL||meta.autonomousProbe!==true||meta.freeProjectVerified!==true||meta.mode!=='private_access_link')throw Error('autonomous_preview_not_verified')
 const access=(process.env.LINGORA_P0A_ACCESS||(process.env.LINGORA_P0A_ACCESS_FILE?fs.readFileSync(process.env.LINGORA_P0A_ACCESS_FILE,'utf8'):'')).trim()
 if(!access)throw Error('existing_lab_access_required')
 const OUT=path.resolve(opt('out','p0c-autonomous-out'))
@@ -106,9 +108,14 @@ async function feed(f){
  writeWav(path.join(OUT,'fixture-'+f.id+'-response.wav'),row.chunks,24000)
  // These are only received/scheduled PCM, not actual audible output. L2 stays null pending annotation.
  const proxy=latencyRow({speechEndMs:row.speechEndMs,firstAudioMs:row.firstPcmMs,completeMs:row.tailMs})
- rows.push({fixture:f.id,fixtureSha256:f.sha256,speechEndMs:row.speechEndMs,activityEndMs:row.activityEndMs,firstPcmMs:row.firstPcmMs,providerDoneMs:row.providerDoneMs,virtualDrainMs:Math.round(row.tailMs),pcmTimeline:row.pcmTimeline,L1:null,L2:null,L3:null,L4:null,proxyFirstPcmMs:proxy.L1,proxyVirtualDrainMs:proxy.L3})
+ // Estimate the first audible waveform frame on the virtual playout clock, not physical playback.
+ const pcm=Buffer.concat(row.chunks);let onset=null
+ for(let i=0;i+240<=pcm.length/2;i+=240){let e=0;for(let j=i;j<i+240;j++){const v=pcm.readInt16LE(j*2)/32768;e+=v*v}if(e/240>0.0001){onset=i;break}}
+ const seg=onset===null?null:row.pcmTimeline.find(x=>onset>=x.sampleOffset&&onset<x.sampleOffset+x.samples)
+ const virtualVoiceOnsetMs=seg===null||seg===undefined?null:Math.round(seg.scheduledMs+(onset-seg.sampleOffset)/24)
+ rows.push({fixture:f.id,fixtureSha256:f.sha256,speechEndMs:row.speechEndMs,activityEndMs:row.activityEndMs,firstPcmMs:row.firstPcmMs,providerDoneMs:row.providerDoneMs,virtualDrainMs:Math.round(row.tailMs),pcmTimeline:row.pcmTimeline,L1:null,L2:null,L3:null,L4:null,proxyFirstPcmMs:proxy.L1,proxyVirtualVoiceOnsetMs:virtualVoiceOnsetMs===null?null:virtualVoiceOnsetMs-row.speechEndMs,voiceOnsetSample: onset,proxyVirtualDrainMs:proxy.L3})
  current=null
 }
-try{await until(()=>ready,20000,'setup_timeout');for(const f of fixtures){await feed(f);await sleep(1500)}}catch(e){fail(/^[a-z0-9_]+$/.test(e?.message??'')?e.message:'control_failed')}finally{if(ws.readyState===WebSocket.OPEN||ws.readyState===WebSocket.CONNECTING)ws.close();fs.writeFileSync(path.join(OUT,'control.json'),JSON.stringify({candidate:SHA,model:protocol.GEMINI_MODEL,mode:'autonomous_provider_only',source:'same ordinary fixtures; virtual scheduling, not human audio',certification:'NOT_CERTIFIED',failure:failed,rows,events,usageSnapshot:usage},null,2)+'\n')}
+try{await until(()=>ready,20000,'setup_timeout');for(const f of fixtures){await feed(f);await sleep(1500)}}catch(e){fail(/^[a-z0-9_]+$/.test(e?.message??'')?e.message:'control_failed')}finally{if(ws.readyState===WebSocket.OPEN||ws.readyState===WebSocket.CONNECTING)ws.close();fs.writeFileSync(path.join(OUT,'control.json'),JSON.stringify({candidate:BASE_CANDIDATE,harness:SHA,brokerRevision:EXPECTED_BROKER_REVISION,run:process.env.GITHUB_RUN_ID??null,attempt:process.env.GITHUB_RUN_ATTEMPT??null,job:process.env.GITHUB_JOB??null,model:protocol.GEMINI_MODEL,mode:'autonomous_provider_only',source:'same ordinary fixtures; virtual scheduling, not human audio',certification:'NOT_CERTIFIED',failure:failed,rows,events,usageSnapshot:usage},null,2)+'\n')}
 if(failed||rows.length!==fixtures.length)process.exitCode=1
-console.log(JSON.stringify({candidate:SHA,completed:rows.length,required:fixtures.length,failure:failed,L2:'NOT_MEASURED',certification:'NOT_CERTIFIED'}))
+console.log(JSON.stringify({candidate:BASE_CANDIDATE,harness:SHA,completed:rows.length,required:fixtures.length,failure:failed,L2:'NOT_MEASURED',certification:'NOT_CERTIFIED'}))
