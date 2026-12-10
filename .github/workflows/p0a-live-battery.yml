@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
-      P0A_REF: ${{ contains(github.event.head_commit.message, '[qa-triple-no-deploy]') && '280195320eac8c83c7f430ebd78b64f44c95920c' || github.sha }}
+      P0A_REF: ${{ github.sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -33,6 +33,10 @@ jobs:
         run: git fetch --no-tags origin "$P0A_REF" && git cat-file -t "$P0A_REF"
       - name: Install typescript only
         run: npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5
+      - name: Level A deterministic reachability and negative controls
+        run: |
+          git fetch --no-tags origin f9d454ad3dba53990a5ef77715acb4ee6ce77e42
+          node tools/p0a/level-a-probe.mjs
       - name: Generate labeled offline acoustic fixtures (no provider or TTS API)
         run: |
           if ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y espeak ffmpeg; fi
@@ -47,7 +51,7 @@ jobs:
       - name: Run battery
         env:
           LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
-          P0A_TRIPLE: ${{ contains(github.event.head_commit.message, '[qa-triple-no-deploy]') && '1' || '0' }}
+          P0A_TRIPLE: ${{ contains(github.event.head_commit.message, '[qa-triple]') && '1' || '0' }}
           P0A_MODE: ${{ contains(github.event.head_commit.message, '[baseline-selective]') && 'baseline' || 'full' }}
         run: |
           echo "::add-mask::$LINGORA_P0A_ACCESS"
@@ -61,8 +65,7 @@ jobs:
             node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out --manual-native
             exit $?
           fi
-          export LINGORA_P0A_PREVIEW="https://lingora-80qfnebok-adolfobalaguer7-1860s-projects.vercel.app"
-          test "$(git rev-parse "$P0A_REF")" = "280195320eac8c83c7f430ebd78b64f44c95920c"
+          test "$(git rev-parse HEAD)" = "$P0A_REF"
           git show "$P0A_REF:tools/p0a/run.mjs" | cmp - tools/p0a/run.mjs
           mkdir -p p0a-out
           sha256sum tools/p0a/wav/*.wav > p0a-out/fixture-sha256.txt
@@ -107,8 +110,17 @@ jobs:
           })
           const names=[...new Set(attempts.flatMap(a=>(a.scenarios??[]).map(s=>s.name)))]
           const rates=names.map(name=>({scenario:name,passed:attempts.filter(a=>a.scenarios?.find(s=>s.name===name)?.verdict==='PASS').length,required:3,attempts:attempts.map(a=>a.scenarios?.find(s=>s.name===name)?.verdict??'NOT_RUN')}))
-          const report={run:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT,job:process.env.GITHUB_JOB,ref:'280195320eac8c83c7f430ebd78b64f44c95920c',attempts,rates}
+          const report={run:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT,job:process.env.GITHUB_JOB,ref:process.env.P0A_REF,attempts,rates}
           fs.writeFileSync(path.join(out,'triple-report.json'),JSON.stringify(report,null,2))
+          // AE/DAE evidence remains readable in GitHub logs; raw ZIP is backup.
+          for(const a of attempts)for(const s of a.scenarios??[])if(s.verdict!=='PASS'){
+            const d=read(path.join(out,'pass-'+a.n,s.name,'log.json'))
+            if(!d)continue
+            const types=new Set(['student_end','sol_dispatch','tool_call','tool_response','tool_response_error','first_authorized_audio','renderer_push','renderer_drained','setup_complete','ws_close','wait_timeout','verbatim_input'])
+            const events=(d.timeline??[]).filter(e=>types.has(e.ev)).map(e=>({t:e.t,ev:e.ev,conn:e.conn,id:e.id,error:e.error,code:e.code}))
+            const turns=(d.turns??[]).map(t=>({id:t.id,outcome:t.outcome,failure:t.failure,activityEndMs:t.activityEndMs,solStartMs:t.solStartMs,solResultMs:t.solResultMs,delegatedMs:t.delegatedMs,firstAudioMs:t.firstAudioMs,playbackMs:t.playbackMs,providerDoneMs:t.providerDoneMs,finishedMs:t.finishedMs}))
+            console.log('DAE_FORENSIC '+JSON.stringify({pass:a.n,scenario:s.name,verdict:s.verdict,counts:d.counts,turns,events}))
+          }
           console.log(JSON.stringify({ref:report.ref,rates,drain:attempts.map(a=>({n:a.n,deltaMs:a.drain?.deltaMs??null})),stop:attempts.map(a=>a.stopReason??null)},null,2))
           fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,'### Three sequential executions — '+report.ref+'\n\n| Scenario | PASS / 3 | Results |\n|---|---|---|\n'+rates.map(r=>'| '+r.scenario+' | '+r.passed+'/3 | '+r.attempts.join(', ')+' |').join('\n')+'\n')
           JS
@@ -133,7 +145,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      P0A_REF: ${{ contains(github.event.head_commit.message, '[qa-triple-no-deploy]') && '280195320eac8c83c7f430ebd78b64f44c95920c' || github.sha }}
+      P0A_REF: ${{ github.sha }}
       NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -160,7 +172,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      P0A_REF: ${{ contains(github.event.head_commit.message, '[qa-triple-no-deploy]') && '280195320eac8c83c7f430ebd78b64f44c95920c' || github.sha }}
+      P0A_REF: ${{ github.sha }}
       BUILD_RESULT: ${{ needs.candidate-regression.result }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683

@@ -270,7 +270,7 @@ function watchFirstSpeech(r,turn,id){
     r.metrics.firstSpeechTimeouts=(r.metrics.firstSpeechTimeouts||0)+1
     log('first_speech_timeout',{turnId:turn.id,id})
     notify({phase:'listening',message:'La respuesta está escrita, pero no se recibió su audio. La llamada sigue activa.'})
-  },FIRST_SPEECH_DEADLINE_MS)
+  },r.manual?Math.max(0,turn.delegatedMs+FIRST_SPEECH_DEADLINE_MS-stamp()):FIRST_SPEECH_DEADLINE_MS)
 }
 function clearDelegationWatch(r){clearTimeout(r.delegationWatch);r.delegationWatch=undefined}
 function expireDelegation(r,turn){
@@ -359,27 +359,21 @@ async function askSol(r,call){
     r.metrics.invalidToolCalls=(r.metrics.invalidToolCalls||0)+1
     settleTool(r,id,{error:'invalid_tool_call'});return
   }
-  if(r.manual&&(r.activityOpen||!r.activityTurn||r.activityTurn.activityEndMs===undefined||r.activityTurn.outcome||r.activityTurn.solStartMs!==undefined||r.calls.size)){
-    r.metrics.solRetriesSuppressed=(r.metrics.solRetriesSuppressed||0)+1
-    settleTool(r,id,{error:'turn_not_verified',retry:'next_student_utterance'})
-    return
-  }
-  if(r.failedActivity){
-    r.metrics.solRetriesSuppressed=(r.metrics.solRetriesSuppressed||0)+1
-    settleTool(r,id,{error:'turn_not_verified',retry:'next_student_utterance'});return
-  }
-  clearDelegationWatch(r);resetPhysicalWatch(r)
-  // Repeated provider requests for exactly the same words in one activity may reuse
-  // the already completed Tutor result; they must not buy a second Tutor turn.
-  const cached=r.activityTurn?.cachedReply
-  if(cached&&cached.intent===q.trim()&&r.activityTurn.playbackMs===undefined&&r.activityTurn.firstAudioMs===undefined&&!r.activityTurn.outcome&&!r.activityOpen){
+  // Reuse only the pending canonical response of this exact activity/connection.
+  const turnForReuse=r.activityTurn,cached=turnForReuse?.cachedReply
+  if(cached&&!r.failedActivity&&!r.activityOpen&&!r.calls.size&&!turnForReuse.outcome&&turnForReuse.playbackMs===undefined&&turnForReuse.firstAudioMs===undefined&&(!r.manual?cached.intent===q.trim():r.ready&&r.approved&&!r.interrupted&&r.responseTurn===turnForReuse&&turnForReuse.activityEndMs!==undefined&&turnForReuse.delegatedMs!==undefined&&cached.ws===r.ws&&stamp()<turnForReuse.delegatedMs+FIRST_SPEECH_DEADLINE_MS)){
     if(settleTool(r,id,{result:cached.answer,nativeFocus:cached.focus??null})){
-      r.approved=true;r.approvedCall=id;r.interrupted=false;r.responseTurn=r.activityTurn
-      watchFirstSpeech(r,r.responseTurn,id)
+      r.approved=true;r.approvedCall=id;r.interrupted=false;r.responseTurn=turnForReuse
+      watchFirstSpeech(r,turnForReuse,id)
       r.metrics.solReused=(r.metrics.solReused||0)+1
     }
     return
   }
+  if(r.failedActivity||r.manual&&(r.activityOpen||!r.activityTurn||r.activityTurn.activityEndMs===undefined||r.activityTurn.outcome||r.activityTurn.solStartMs!==undefined||r.calls.size)){
+    r.metrics.solRetriesSuppressed=(r.metrics.solRetriesSuppressed||0)+1
+    settleTool(r,id,{error:'turn_not_verified',retry:'next_student_utterance'});return
+  }
+  clearDelegationWatch(r);resetPhysicalWatch(r)
   if(r.activityTurn?.replayOf&&r.activityTurn.solStartMs!==undefined){
     r.metrics.solRetriesSuppressed=(r.metrics.solRetriesSuppressed||0)+1
     settleTool(r,id,{error:'turn_not_verified',retry:'next_student_utterance'});return
@@ -503,7 +497,7 @@ async function askSol(r,call){
     const delivered=settleTool(r,id,{result:answer,nativeFocus:nextFocus});
     if(!delivered){closeTurn(turn,'delivery_failed');return;}
     // Cache only in memory; do not include the canonical reply in exported telemetry.
-    Object.defineProperty(turn,'cachedReply',{value:{intent:q.trim(),answer,focus:nextFocus},configurable:true,enumerable:false})
+    Object.defineProperty(turn,'cachedReply',{value:{intent:q.trim(),answer,focus:nextFocus,ws:r.ws},configurable:true,enumerable:false})
     r.acousticFocus=nextFocus??undefined
     r.focusHistory=nextFocus?{intent:q.trim(),answer}:undefined
     r.metrics[nextFocus?'nativeFocusAccepted':'nativeFocusCleared']=(r.metrics[nextFocus?'nativeFocusAccepted':'nativeFocusCleared']||0)+1
