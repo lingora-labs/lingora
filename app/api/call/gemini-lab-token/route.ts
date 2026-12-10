@@ -9,7 +9,6 @@ const MODEL=GEMINI_MODEL
 const headers={'Cache-Control':'private, no-store, max-age=0','Referrer-Policy':'no-referrer'}
 const reply=(body:Record<string,unknown>,status=200)=>NextResponse.json(body,{status,headers})
 const enabled=()=>process.env.VERCEL_ENV==='preview'&&process.env.VERCEL_GIT_COMMIT_REF===BRANCH
-const autonomousVerified=()=>enabled()&&process.env.LINGORA_AUTONOMOUS_FREE_PROJECT_VERIFIED==='1'&&Date.now()<Date.parse('2026-12-10T16:00:00Z')
 const configured=()=>Boolean(process.env.GEMINI_API_KEY?.trim())
 const recent=new Map<string,number>()
 function sameOrigin(req:NextRequest){
@@ -24,24 +23,18 @@ function pinOk(s:string){
 }
 export async function GET(){
   if(!enabled())return reply({error:'lab_disabled'},404)
-  return reply({mode:configured()?'private_access_link':'unconfigured',model:MODEL,verbatimProbe:true,manualProbe:true,...(autonomousVerified()?{autonomousProbe:true,freeProjectVerified:true,verificationBasis:'CEO_free_tier_confirmation_2026_12_10'}:{}),revision:process.env.VERCEL_GIT_COMMIT_SHA??null})
+  return reply({mode:configured()?'private_access_link':'unconfigured',model:MODEL,verbatimProbe:true,manualProbe:true,revision:process.env.VERCEL_GIT_COMMIT_SHA??null})
 }
 export async function POST(req:NextRequest){
   if(!enabled())return reply({error:'lab_disabled'},404)
   if(!sameOrigin(req))return reply({error:'forbidden'},403)
-  let body:{credential?:unknown;freeProject?:unknown;recoverGpu?:unknown;recoverGemini?:unknown;verbatimProbe?:unknown;manualProbe?:unknown;autonomousProbe?:unknown;resumeHandle?:unknown;metrics?:unknown;turns?:unknown}
+  let body:{credential?:unknown;freeProject?:unknown;recoverGpu?:unknown;recoverGemini?:unknown;verbatimProbe?:unknown;manualProbe?:unknown;resumeHandle?:unknown;metrics?:unknown;turns?:unknown}
   try{
     const raw=await req.text()
     if(raw.length>32768)return reply({error:'invalid_request'},400)
     body=JSON.parse(raw)
     if(raw.length>2048&&!body.metrics)return reply({error:'invalid_request'},400)
   }catch{return reply({error:'invalid_request'},400)}
-  // CEO-authorized one-day experimental token broker; unchanged product controller.
-  const autonomous=body?.autonomousProbe===true
-  if(body?.autonomousProbe!==undefined){
-    if(!autonomous||!autonomousVerified())return reply({error:'autonomous_control_disabled'},403)
-    if(body.recoverGemini!==true||body.freeProject!==true||body.manualProbe!==true||body.verbatimProbe!==true||Object.keys(body).some(k=>!['credential','freeProject','recoverGemini','manualProbe','verbatimProbe','autonomousProbe'].includes(k)))return reply({error:'autonomous_control_only'},400)
-  }
   // Private, bounded client telemetry: no transcript, audio, token or arbitrary string in logs.
   if(body.metrics&&typeof body.metrics==='object'&&!Array.isArray(body.metrics)){
     if(typeof body.credential!=='string'||body.credential.length>256||!pinOk(body.credential))return reply({error:'lingora_access_denied'},401)
@@ -91,7 +84,7 @@ export async function POST(req:NextRequest){
     if(body.recoverGemini===true){
       const handle=body.resumeHandle
       if(handle!==undefined&&(typeof handle!=='string'||!handle||handle.length>1800||/[\u0000-\u001f]/.test(handle)))return reply({error:'invalid_resume_handle'},400)
-      const result=await mintGeminiToken(key,fetch,handle as string|undefined,body.verbatimProbe===true,body.manualProbe===true&&body.verbatimProbe===true,autonomous)
+      const result=await mintGeminiToken(key,fetch,handle as string|undefined,body.verbatimProbe===true,body.manualProbe===true&&body.verbatimProbe===true)
       if(!result.ok)return reply({error:result.reason,providerStatus:result.status},502)
       return reply({token:result.token,model:MODEL})
     }
