@@ -188,3 +188,7 @@ assert.deepEqual(latencyRow({speechEndMs:100,firstAudioMs:800,contentMs:1500,com
 assert.equal(latencyRow({speechEndMs:100,firstAudioMs:800}).L2,null);
 assert.equal(latencyRow({speechEndMs:100,firstAudioMs:800,contentMs:700}).L2,null);
 console.log('PASS isolated autonomous setup and fixture clock; L2 cannot be inferred from first PCM');
+
+// Parse provider-only runner without executing it or minting a token.
+const {execFileSync:checkSyntax}=await import('node:child_process');
+for(const file of ['tools/p0a/autonomous-control.mjs','tools/p0a/fixture-wav.mjs','tools/p0a/latency-clock.mjs','tools/p0a/run.mjs'])checkSyntax(process.execPath,['--check',path.join(ROOT,file)],{stdio:'pipe'});

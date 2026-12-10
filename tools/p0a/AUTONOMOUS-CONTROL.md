@@ -12,3 +12,5 @@ Dashboard provenance, no cross-family aggregate percentages:
 - 7da97e0 / 48536917981: 850ms discarded; 8 PASS / 3 FAIL / 15 NOT RUN; not added to certification.
 
 External: Cekura CK-Task = replayed audio from real task calls, not live human callers. Separate simulated caller bank. Each external metric requires exact bank, date, source and definition. Gemini 4 Live provider claim not comparable, no migration. IMTalker code/weights declared licenses do not establish training-data rights or transitive commercial clearance. GPU requires CEO approval.
+
+Runner: `node tools/p0a/autonomous-control.mjs` performs offline fixture preflight; `--live` additionally requires independently verified free-project switch on client and isolated Preview, exact candidate SHA and existing private PIN. Runs ordinary fixtures 1 and 2 once with the existing PCM encoder/VAD and shared WAV parser; no automatic retries. Run three consecutive identical comparisons only after quota clearance. Writes per-turn WAV, PCM timing and null L1–L4 where no audible measurement exists. L2 annotation/real playback remains outstanding. Do not interpret provider-only timing as a product result.

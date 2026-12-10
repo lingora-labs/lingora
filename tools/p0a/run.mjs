@@ -14,6 +14,7 @@ import {execFileSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 import {createRequire} from 'node:module'
 import {lastVoicedFrame} from './latency-clock.mjs'
+import {readWav,writeWav} from './fixture-wav.mjs'
 
 const HERE=path.dirname(fileURLToPath(import.meta.url))
 const REPO=path.resolve(HERE,'../..')
@@ -59,20 +60,6 @@ const makeController=new Function('filterP0A','MODEL','setupForSession','parseNa
  filterP0A,proto.GEMINI_MODEL,proto.setupForSession,proto.parseNativeAcousticEvidence,proto.constrainNativeAcoustic,proto.nativeDispatchDelay,proto.groundNativeFocus,vad.Vad,vad.VAD_DEFAULTS,class{constructor(){throw Error('GPU renderer not used in P0-A')}})
 
 // ---------- wav io ----------
-function readWav(file){
- const b=fs.readFileSync(file);let o=12,fmt,data
- while(o<b.length-8){const id=b.toString('ascii',o,o+4),n=b.readUInt32LE(o+4);if(id==='fmt ')fmt={ch:b.readUInt16LE(o+10),rate:b.readUInt32LE(o+12),bits:b.readUInt16LE(o+22)};if(id==='data')data=b.subarray(o+8,o+8+n);o+=8+n+(n&1)}
- if(!fmt||!data||fmt.bits!==16)throw Error('16-bit PCM wav required: '+file)
- const frames=data.length/2/fmt.ch,out=new Float32Array(frames)
- for(let i=0;i<frames;i++){let s=0;for(let c=0;c<fmt.ch;c++)s+=data.readInt16LE((i*fmt.ch+c)*2);out[i]=s/fmt.ch/32768}
- if(fmt.rate!==48000)throw Error('48 kHz wav expected (capture context rate): '+file)
- return out
-}
-function writeWav(file,chunks,rate){
- const pcm=Buffer.concat(chunks),h=Buffer.alloc(44)
- h.write('RIFF',0);h.writeUInt32LE(36+pcm.length,4);h.write('WAVEfmt ',8);h.writeUInt32LE(16,16);h.writeUInt16LE(1,20);h.writeUInt16LE(1,22);h.writeUInt32LE(rate,24);h.writeUInt32LE(rate*2,28);h.writeUInt16LE(2,32);h.writeUInt16LE(16,34);h.write('data',36);h.writeUInt32LE(pcm.length,40)
- fs.writeFileSync(file,Buffer.concat([h,pcm]))
-}
 const STUDENT={};for(let i=1;i<=27;i++){const f=path.join(WAVDIR,`student${i}.wav`);if(fs.existsSync(f))STUDENT[i]=readWav(f)}
 if(!STUDENT[1])throw Error('student WAVs not found in '+WAVDIR)
 
