@@ -1,0 +1,98 @@
+name: P0-C matched delegation — same two fixtures
+on:
+  push:
+    branches:
+      - ae/7-7-gemini-autonomous-control
+    paths:
+      - .github/workflows/p0c-matched-delegation.yml
+permissions:
+  contents: read
+concurrency:
+  group: p0c-matched-delegation-2026-12-11
+  cancel-in-progress: false
+jobs:
+  control:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      LINGORA_P0A_PREVIEW: 'https://lingora-j6rbc0v10-adolfobalaguer7-1860s-projects.vercel.app'
+      LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
+      P0A_REF: 'fe47ca15635f710c7b8e9a1087bd6e8cbdfaec5f'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install existing runner dependency
+        run: npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5
+      - name: Verify protected tree, same fixture bytes and runner syntax
+        run: |
+          set -euo pipefail
+          test -n "$LINGORA_P0A_ACCESS"
+          echo "::add-mask::$LINGORA_P0A_ACCESS"
+          test "$(git rev-parse "$P0A_REF^{tree}")" = a167a8b51e00a1b54781c210e5624aff2d648635
+          test "$(git rev-parse "$P0A_REF:app/beta/voice/gemini-sarah-session.js")" = f5ac6afc3cf76bafd88cf7fd0ad333c691bd666c
+          test "$(git hash-object tools/p0a/wav/student1.wav)" = dfd325f9ca8e03efff0d047afaa71954bc8a8bb4
+          test "$(git hash-object tools/p0a/wav/student2.wav)" = 054f65b7ae75a084c19471290f0086d6410d1567
+          node --check tools/p0a/run.mjs
+          node --check tools/p0a/latency-clock.mjs
+          sha256sum tools/p0a/wav/student{1,2}.wav
+      - name: Three ordinary delegated sessions only — Sol 800ms simulated, no reruns
+        run: |
+          set -euo pipefail
+          mkdir -p p0c-matched
+          for pass in 1 2 3; do
+            echo "PASS_INDEX=$pass"
+            node tools/p0a/run.mjs --ref "$P0A_REF" --scenarios delegacion --manual-native --out "p0c-matched/pass-$pass"
+            node -e 'const fs=require("fs"),p=process.argv[1],j=JSON.parse(fs.readFileSync("p0c-matched/pass-"+p+"/delegacion/log.json"));if(j.verdict!=="PASS"||j.counts.setupComplete!==1||j.counts.toolResults!==2||j.counts.playedUnauthorizedChunks!==0||j.counts.toolErrors!==0||j.counts.providerErrors!==0||j.turns.filter(t=>t.outcome==="played").length!==2||j.controllerMetrics.nativeReplayAttempts>0){console.error("STOP: nonordinary or recovered path; preserve evidence");process.exit(1)}' "$pass"
+            if [ "$pass" -lt 3 ]; then sleep 12; fi
+          done
+      - name: Matched clock evidence and secret guard
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p p0c-matched
+          if [ -n "$LINGORA_P0A_ACCESS" ] && grep -rlF -- "$LINGORA_P0A_ACCESS" p0c-matched >/dev/null 2>&1; then
+            rm -rf p0c-matched
+            exit 1
+          fi
+          if grep -rlE 'auth_tokens/[A-Za-z0-9]' p0c-matched >/dev/null 2>&1; then rm -rf p0c-matched; exit 1; fi
+          node --input-type=module <<'JS'
+          import fs from 'node:fs'
+          const result={run:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT,job:process.env.GITHUB_JOB,harness:process.env.GITHUB_SHA,controller:process.env.P0A_REF,scope:'same fixtures; real Gemini, simulated Sol 800ms, virtual renderer; not L2',passes:[]}
+          for(let pass=1;pass<=3;pass++){
+            const file='p0c-matched/pass-'+pass+'/delegacion/log.json'
+            if(!fs.existsSync(file)){result.passes.push({pass,status:'NOT_RUN_OR_NO_LOG'});continue}
+            const j=JSON.parse(fs.readFileSync(file)),tl=j.timeline??[],rows=[]
+            for(const fixture of [1,2]){
+              const start=tl.find(e=>e.ev==='student_start'&&e.utterance===fixture)
+              const next=tl.find(e=>e.ev==='student_start'&&e.t>start?.t)
+              const ev=tl.filter(e=>start&&e.t>=start.t&&(!next||e.t<next.t))
+              const end=ev.filter(e=>e.ev==='student_voiced_end'&&e.utterance===fixture)
+              const close=ev.filter(e=>e.ev==='voice_activity'&&e.type==='ACTIVITY_END'&&e.source==='local')
+              const response=ev.filter(e=>e.ev==='tool_response_result')
+              const call=response.length===1?ev.find(e=>e.ev==='tool_call'&&e.id===response[0].id):null
+              const dispatch=response.length===1?ev.find(e=>e.ev==='sol_dispatch'&&e.toolId===response[0].id):null
+              const audio=response.length===1?ev.find(e=>e.ev==='first_authorized_audio'&&e.id===response[0].id):null
+              const played=ev.find(e=>e.ev==='renderer_push'&&audio&&e.t>=audio.t)
+              const valid=j.verdict==='PASS'&&j.counts.setupComplete===1&&j.counts.toolErrors===0&&j.counts.providerErrors===0&&j.counts.playedUnauthorizedChunks===0&&j.turns.filter(t=>t.outcome==='played').length===2&&end.length===1&&close.length===1&&response.length===1&&call&&dispatch&&audio&&played&&end[0].t<=close[0].t&&close[0].t<=call.t&&call.t<=dispatch.t&&dispatch.t<=response[0].t&&response[0].t<=audio.t
+              const d=(a,b)=>valid?b-a:null
+              rows.push({fixture,valid:Boolean(valid),voicedEndMs:end[0]?.t??null,closeMs:close[0]?.t??null,firstPcmMs:audio?.t??null,waitMs:d(end[0]?.t,close[0]?.t),closeToPcmMs:d(close[0]?.t,audio?.t),voicedToPcmMs:d(end[0]?.t,audio?.t),closeToToolMs:d(close[0]?.t,call?.t),toolToDispatchMs:d(call?.t,dispatch?.t),simulatedSolToResponseMs:d(dispatch?.t,response[0]?.t),responseToPcmMs:d(response[0]?.t,audio?.t),L1:null,L2:null})
+            }
+            result.passes.push({pass,verdict:j.verdict,rows,counts:j.counts,usage:j.usageByConnection,diagnostics:tl.filter(e=>['student_voiced_end','voice_activity','tool_call','sol_dispatch','tool_response_result','first_authorized_audio','ws_close','wait_timeout'].includes(e.ev)).map(e=>({t:e.t,ev:e.ev,type:e.type,utterance:e.utterance,id:e.id,code:e.code}))})
+          }
+          fs.writeFileSync('p0c-matched/matched-report.json',JSON.stringify(result,null,2)+'\n')
+          for(const p of result.passes)console.log('P0C_MATCHED '+JSON.stringify({run:result.run,attempt:result.attempt,job:result.job,controller:result.controller,harness:result.harness,...p}))
+          if(result.passes.flatMap(p=>p.rows??[]).filter(r=>r.valid).length!==6)process.exitCode=1
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p0c-matched-delegation-evidence
+          path: p0c-matched
+          retention-days: 30
+          if-no-files-found: warn
