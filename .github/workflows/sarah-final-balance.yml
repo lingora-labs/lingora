@@ -1,0 +1,27 @@
+name: Sarah final balance verification
+on:
+  push:
+    branches: [ae/7-7-sol-6-1-evaluation-gemini-native-lab]
+    paths: [.github/workflows/sarah-final-balance.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify deletion and credit without mutation
+        env:
+          VAST_API_KEY: ${{ secrets.VAST_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error
+          for path in ("/instances/64609434/","/instances/64758901/","/users/current/"):
+              req=urllib.request.Request("https://console.vast.ai/api/v0"+path,headers={"Authorization":"Bearer "+os.environ["VAST_API_KEY"]})
+              try:
+                  with urllib.request.urlopen(req,timeout=20) as r:
+                      d=json.load(r)
+                      print("VERIFY",path, r.status, d.get("credit") if "users" in path else bool(d.get("instances")))
+              except urllib.error.HTTPError as e:
+                  print("VERIFY",path,e.code)
+          PY
