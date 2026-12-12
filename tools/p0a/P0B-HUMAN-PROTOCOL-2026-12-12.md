@@ -1,0 +1,8 @@
+# P0-B human test — preregistered protocol
+48 isolated word clips: three independent consenting Spanish speakers, four pairs, two repetitions of each variant per speaker (16 clips/person). Normal voice, no acting beyond moving the stress; quiet room, no music, one word per clip, retain complete onset and tail. Use anonymous speaker IDs A/B/C. No names or private metadata; collect explicit permission for internal test storage; independent annotator verifies actual heard stress, without seeing intended label or detector predictions. Keep original audio; convert copies to mono PCM WAV. Random clip IDs before evaluation. 
+favorita: fa-vo-RI-ta / fa-VO-ri-ta (4, norm 3 vs 2)
+pretérito: pre-TÉ-ri-to / pre-te-RI-to (4, norm 2 vs 3)
+escribí: es-cri-BÍ / es-CRÍ-bi (3, norm 3 vs 2)
+teléfono: te-LÉ-fo-no / te-le-FÓ-no (4, norm 2 vs 3)
+The detector receives waveform and syllable count only. Normative index and independently verified actual index are joined after prediction. No training on this bank. Inconclusive error counts against sensitivity; inconclusive correct against conservative false-alarm gate. Human PASS only >=40 clips, >=3 speakers, both classes for each, sensitivity >=80%, conservative false alarms <=10%. Report coverage, conventional FP and conservative measure, individual speaker results. Synthetic labels and voice variants cannot count as human speakers. 
+Version 1 weights .50 duration proxy/.15 RMS/.35 pitch, margin .25, automatic energy peaks, no semantic text. Six development isolated espeak clips at speed145 were inspected (not blind). Held-out variants 130/160/155/125, voice m2/f2/m3/f3; no tuning after evaluation. This is a limited isolated-word detector, not sentence-level alignment or real product feature.

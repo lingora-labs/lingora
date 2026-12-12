@@ -47,7 +47,7 @@ function settleTool(r,id,response,terminal){
 }
 function cancel(r,ids=null,reason='cancelled',providerActivity=false){
   const od=r.od;
-  if(od&&(ids===null||ids.includes(od.key)||ids.includes(od.toolId))&&!od.cancelled&&!od.turn.outcome){od.cancelled=true;if(od.ctrl.dispatched)r.metrics.odCancelledAfterDispatch=(r.metrics.odCancelledAfterDispatch||0)+1;if(od.ctrl.dispatched&&!od.result)r.metrics.odCancelledInFlight=(r.metrics.odCancelledInFlight||0)+1;}
+  if(od&&(ids===null||ids.includes(od.key)||ids.includes(od.toolId))&&!od.cancelled&&od.turn.outcome!=='played'){od.cancelled=true;if(od.ctrl.dispatched)r.metrics.odCancelledAfterDispatch=(r.metrics.odCancelledAfterDispatch||0)+1;if(od.ctrl.dispatched&&!od.result)r.metrics.odCancelledInFlight=(r.metrics.odCancelledInFlight||0)+1;}
   if(od&&(ids===null||ids.includes(od.key)||ids.includes(od.toolId))&&!od.ctrl.signal.aborted&&od.cancelled)od.ctrl.abort();
   for(const [id,c] of r.calls)if(ids===null||ids.includes(id)){
     if(c.dispatched===false){r.metrics.solPrevented=(r.metrics.solPrevented||0)+1;closeTurn(c.turn,'resumed_before_dispatch')}else closeTurn(c.turn,reason)

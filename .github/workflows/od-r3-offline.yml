@@ -1,0 +1,91 @@
+name: OD R3 integration and local acoustic detector — offline
+on:
+  push:
+    branches:
+      - ae/7-7-gemini-autonomous-control
+    paths:
+      - .github/workflows/od-r3-offline.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  integrated:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install existing TS dependency
+        run: npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5
+      - name: Verify default controller hash and isolated integration
+        run: |
+          set -euo pipefail
+          test "$(git hash-object app/beta/voice/gemini-sarah-session.js)" = f5ac6afc3cf76bafd88cf7fd0ad333c691bd666c
+          node --check tools/p0a/run.mjs
+          node --check tools/p0a/od-controller-candidate.mjs
+          node tools/p0a/od-dispatch-contract.test.mjs
+          node tools/p0a/od-controller-integration.test.mjs
+          node tools/p0a/od-fidelity.mjs
+      - name: Existing Level A on exact restored source
+        run: |
+          set -euo pipefail
+          git worktree add --detach /tmp/od-protected fe47ca15635f710c7b8e9a1087bd6e8cbdfaec5f
+          cd /tmp/od-protected
+          test "$(git rev-parse HEAD^{tree})" = a167a8b51e00a1b54781c210e5624aff2d648635
+          npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5
+          node tools/p0a/level-a-probe.mjs
+      - name: Export actual controller integration diff
+        if: always()
+        run: |
+          git diff --no-index -- app/beta/voice/gemini-sarah-session.js tools/p0a/od-controller-candidate.mjs > od-controller.diff || test "$?" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: od-controller-review-diff
+          path: od-controller.diff
+          retention-days: 30
+  acoustic:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: p0a-results
+          run-id: 48528634806
+          github-token: ${{ github.token }}
+          path: p0b-archive
+      - name: Inventory archived student input (do not substitute tutor output)
+        run: |
+          mkdir -p p0b-synthetic
+          find p0b-archive -type f -name '*.wav' | sort > p0b-synthetic/archive-wav-inventory.txt
+          grep -Ei 'student|input|capture|fixture' p0b-synthetic/archive-wav-inventory.txt || true
+          echo "Archive WAV count: $(wc -l < p0b-synthetic/archive-wav-inventory.txt)"
+          echo "The detector evaluates isolated student words only; unlabelled tutor output is not evidence."
+      - name: CPU dependencies
+        run: |
+          python -m pip install --disable-pip-version-check numpy==2.3.5 scipy==1.17.0
+          if ! command -v espeak >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y espeak; fi
+          espeak --version
+      - name: Frozen synthetic holdout, no model API
+        run: |
+          python tools/p0a/p0b-synthetic-holdout.py
+          python tools/p0a/p0b-stress-detector.py p0b-synthetic/manifest.json p0b-synthetic/report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p0b-local-synthetic-evidence
+          path: p0b-synthetic
+          retention-days: 30
