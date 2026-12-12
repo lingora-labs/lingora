@@ -1,0 +1,35 @@
+name: P0B public model bundle for private offline processing
+on:
+  push:
+    branches: [ae/7-7-gemini-autonomous-control]
+    paths: [.github/workflows/p0b-offline-model-bundle.yml]
+permissions:
+  contents: read
+jobs:
+  bundle:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Stage pinned public model, source and wheels, no private audio
+        run: |
+          set -euo pipefail
+          mkdir -p bundle/source bundle/wheels bundle/model
+          git init --bare /tmp/pronunciada.git
+          git --git-dir=/tmp/pronunciada.git fetch --depth=1 --no-tags https://github.com/moglearn/pronunciada.git 8005a6295f2365088f6d562f9f613992b0091b73
+          test "$(git --git-dir=/tmp/pronunciada.git rev-parse FETCH_HEAD)" = 8005a6295f2365088f6d562f9f613992b0091b73
+          git --git-dir=/tmp/pronunciada.git archive FETCH_HEAD pronunciada LICENSE NOTICE docs/LICENSING.md pyproject.toml | tar -x -C bundle/source
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 'https://huggingface.co/kimitonatsu/pronunciada/resolve/5859863ba5b627e5690c5ac707be723af2ea2f7f/zipa-small-crctc-500k/model.q4.onnx' -o bundle/model/model.q4.onnx
+          echo '17156f4e9342140d795fc24f65637a51109a0c5f4958771801f5fbfa4dc042d5  bundle/model/model.q4.onnx' | sha256sum -c -
+          python -m pip download --disable-pip-version-check --only-binary=:all: -d bundle/wheels 'numpy==2.3.5' 'onnxruntime==1.23.2' 'kaldi-native-fbank==1.23.3' 'soundfile==0.14.0'
+          printf '%s\n' 'ZIPA Q4 CC BY 4.0, quantization by Pronunciada; https://huggingface.co/kimitonatsu/pronunciada ; original https://huggingface.co/anyspeech/zipa-small-crctc-500k ; source notices included. Public dependencies only, no recording.' > bundle/ATTRIBUTION.txt
+          (cd bundle && find source wheels model -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p0b-offline-public-model-bundle
+          path: bundle
+          retention-days: 1
+          compression-level: 0
