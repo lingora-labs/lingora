@@ -7,14 +7,14 @@ export function routeOD({enabled,activeFocus,ordinaryIntent}){
 export function createOD({delegate,emit,guardMs=350}){
  if(guardMs!==350)throw Error('guard_must_remain_350')
  let active=null,tail=null
- const seen=new WeakSet()
+ const seenIds=new Set()
  const valid=s=>active===s&&!s.cancelled&&s.turn.outcome==null
  const cancel=(s,why)=>{if(!s||s.cancelled)return;s.cancelled=true;s.approved=false;s.abort.abort();emit('cancel',{id:s.turn.id,why})}
  function begin(turn,connection,route){
-  if(!turn||typeof turn.id!=='string'||!turn.id||!connection||seen.has(turn))return false
+  if(!turn||typeof turn.id!=='string'||!turn.id||!connection||seenIds.has(turn.id))return false
   if(route!=='direct'){cancel(active,'legacy');active=null;return false}
-  cancel(active,'new_activity');seen.add(turn)
-  active={turn,connection,parts:[],last:null,finished:false,closed:null,ready:null,dispatched:false,approved:false,cancelled:false,abort:new AbortController(),receipt:null};return true
+  cancel(active,'new_activity');seenIds.add(turn.id)
+  active={turn,connection,parts:[],last:null,finished:false,closed:null,ready:null,cleanupWaitAt:null,dispatched:false,approved:false,cancelled:false,abort:new AbortController(),receipt:null};return true
  }
  function match(turn,connection){return active&&active.turn===turn&&active.connection===connection&&valid(active)?active:null}
  function transcript(turn,connection,text,finished,now){
@@ -28,11 +28,13 @@ export function createOD({delegate,emit,guardMs=350}){
   const s=active;if(!s||!valid(s)||s.closed===null||s.dispatched)return false
   if(s.ready===null){
    const text=s.parts.join('')
-   if(now>s.closed+4000){cancel(s,'transcript_missing');return false}
+   if(now>=s.closed+4000){cancel(s,'transcript_missing');return false}
    if(!text.trim()||!(s.finished||now-s.last>=250))return false
    s.ready=now;s.raw=text;emit('transcript_ready',{id:s.turn.id,now})
   }
-  if(now-s.ready<guardMs||tail)return false
+  if(now-s.ready<guardMs)return false
+  if(s.cleanupWaitAt!==null&&now-s.cleanupWaitAt>=5000){cancel(s,'cleanup_timeout');return false}
+  if(tail){s.cleanupWaitAt??=now;return false}
   s.dispatched=true
   emit('dispatch',{id:s.turn.id,now})
   // Preserve serialization; do not race a cancelled tutor whose persistence is still closing.

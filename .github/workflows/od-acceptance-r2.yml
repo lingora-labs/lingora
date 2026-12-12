@@ -49,6 +49,13 @@ jobs:
           run-id: 48739737086
           github-token: ${{ github.token }}
           path: p0c-matched
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install standard WAV conversion dependency if missing
+        run: |
+          if ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y ffmpeg; fi
+          ffmpeg -version | head -n 1
       - name: Pinned independent CPU recognizer
         run: |
           set -euo pipefail
@@ -78,5 +85,31 @@ jobs:
         with:
           name: od-archived-asr-calibration
           path: od-asr
+          retention-days: 30
+          if-no-files-found: warn
+  pronunciation-archive:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: p0a-results
+          run-id: 48528634806
+          github-token: ${{ github.token }}
+          path: p0b-archive
+      - name: Audit the archived acoustic diagnostics
+        run: node tools/p0a/p0b-archive-audit.mjs p0b-archive
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p0b-archive-audit
+          path: p0b-archive-audit.json
           retention-days: 30
           if-no-files-found: warn
