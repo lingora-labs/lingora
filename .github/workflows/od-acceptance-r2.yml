@@ -1,0 +1,82 @@
+name: OD acceptance revision 2 — deterministic and archived ASR
+on:
+  push:
+    branches:
+      - ae/7-7-gemini-autonomous-control
+    paths:
+      - .github/workflows/od-acceptance-r2.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  deterministic:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify controller and run isolated contracts
+        run: |
+          set -euo pipefail
+          test "$(git hash-object app/beta/voice/gemini-sarah-session.js)" = f5ac6afc3cf76bafd88cf7fd0ad333c691bd666c
+          node tools/p0a/od-dispatch-contract.test.mjs
+          node tools/p0a/od-fidelity.mjs
+      - name: Existing Level A on exact protected tree
+        run: |
+          set -euo pipefail
+          git worktree add --detach /tmp/od-protected fe47ca15635f710c7b8e9a1087bd6e8cbdfaec5f
+          cd /tmp/od-protected
+          test "$(git rev-parse HEAD^{tree})" = a167a8b51e00a1b54781c210e5624aff2d648635
+          npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5
+          node tools/p0a/level-a-probe.mjs
+  archived-asr:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: p0c-matched-delegation-evidence
+          run-id: 48739737086
+          github-token: ${{ github.token }}
+          path: p0c-matched
+      - name: Pinned independent CPU recognizer
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v1.7.6 https://github.com/ggml-org/whisper.cpp.git /tmp/whisper
+          test "$(git -C /tmp/whisper rev-parse HEAD)" = a8d002cfd879315632a579e73f0148d06959de36
+          curl --fail --location --silent --show-error --max-time 180 https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin -o /tmp/ggml-small.bin
+          echo '55356645c2b361a969dfd0ef2c5a50d530afd8d5  /tmp/ggml-small.bin' | sha1sum -c -
+          cmake -S /tmp/whisper -B /tmp/whisper/build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF -DWHISPER_BUILD_TESTS=OFF
+          cmake --build /tmp/whisper/build --config Release -j 2 --target whisper-cli
+      - name: Archived session calibration (not OD live certification)
+        run: |
+          set -euo pipefail
+          mkdir -p od-asr
+          printf '%s\n' 'Encantada, Marc. Me alegra practicar contigo. ¿Qué haces en tu empresa de software? Muy bien. Una reunión larga cansa. ¿Qué decidisteis sobre el nuevo proyecto?' > od-asr/expected.txt
+          status=0
+          for pass in 1 2 3; do
+            wav="p0c-matched/pass-$pass/delegacion/audio_played.wav"
+            test -s "$wav"
+            ffmpeg -nostdin -hide_banner -loglevel error -i "$wav" -ar 16000 -ac 1 -c:a pcm_s16le "od-asr/pass-$pass.wav"
+            /tmp/whisper/build/bin/whisper-cli -m /tmp/ggml-small.bin -f "od-asr/pass-$pass.wav" -l es -t 2 -nt -otxt -of "od-asr/pass-$pass"
+            echo "ASR_PASS_INDEX=$pass"
+            node tools/p0a/od-fidelity.mjs od-asr/expected.txt "od-asr/pass-$pass.txt" || status=1
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: od-archived-asr-calibration
+          path: od-asr
+          retention-days: 30
+          if-no-files-found: warn

@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict'
+import {createOD,routeOD} from './od-dispatch-contract.mjs'
+const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve()}
+let passes=0
+const check=async(name,fn)=>{await fn();passes++;console.log('OD_PASS '+name)}
+function setup(){const calls=[],events=[],pending=[],conn={},turn={id:'existing-turn-1'},receipt={}
+ const ctl=createOD({delegate:(raw,signal,meta)=>{calls.push({raw,signal,meta});return new Promise(resolve=>pending.push(resolve))},emit:(ev,data)=>events.push({ev,...data})})
+ const begin=(t=turn,c=conn)=>ctl.begin(t,c,'direct')
+ const input=(text='  Tengo ganas de viajar España.  ',finished=false,t=turn,c=conn)=>ctl.transcript(t,c,text,finished,100)
+ const ready=()=>{begin();input();ctl.close(turn,conn,200);ctl.tick(350);return ctl.tick(700)}
+ const complete=(t=turn,c=conn,r=receipt)=>pending[0]({text:'Respuesta canónica',turn:t,connection:c,receipt:r})
+ return {ctl,calls,events,pending,conn,turn,receipt,begin,input,ready,complete}}
+await check('default legacy; explicit ordinary only; focus or unknown fail closed',()=>{assert.equal(routeOD({enabled:false,activeFocus:null,ordinaryIntent:true}),'legacy');assert.equal(routeOD({enabled:true,activeFocus:null,ordinaryIntent:true}),'direct');for(const activeFocus of [undefined,{},'favorita'])assert.equal(routeOD({enabled:true,activeFocus,ordinaryIntent:true}),'legacy');assert.equal(routeOD({enabled:true,activeFocus:null,ordinaryIntent:false}),'legacy')})
+await check('raw verbatim exact and one dispatch, guard retained',async()=>{const s=setup();s.begin();s.input();s.ctl.close(s.turn,s.conn,200);assert.equal(s.ctl.tick(349),false);assert.equal(s.ctl.tick(350),false);assert.equal(s.ctl.tick(699),false);assert.equal(s.ctl.tick(700),true);assert.equal(s.ctl.tick(701),false);await flush();assert.equal(s.calls.length,1);assert.equal(s.calls[0].raw,'  Tengo ganas de viajar España.  ');assert.equal(s.calls[0].meta.id,s.turn.id);assert.equal(s.ctl.begin(s.turn,s.conn,'direct'),false)})
+await check('no audio before canonical receipt; wrong turn/connection/receipt denied',async()=>{const s=setup();s.ready();await flush();assert.equal(s.ctl.audio(s.turn,s.conn,s.receipt),false);s.complete();await flush();assert.equal(s.ctl.audio(s.turn,s.conn,s.receipt),true);assert.equal(s.ctl.audio({id:s.turn.id},s.conn,s.receipt),false);assert.equal(s.ctl.audio(s.turn,{},s.receipt),false);assert.equal(s.ctl.audio(s.turn,s.conn,{}),false)})
+await check('interruption before dispatch',async()=>{const s=setup();s.begin();s.input();s.ctl.close(s.turn,s.conn,200);s.ctl.tick(350);s.ctl.cancel('barge');assert.equal(s.ctl.tick(700),false);await flush();assert.equal(s.calls.length,0)})
+await check('interruption during delegate rejects stale result',async()=>{const s=setup();s.ready();await flush();s.ctl.cancel('barge');assert.equal(s.calls[0].signal.aborted,true);s.complete();await flush();assert.equal(s.ctl.audio(s.turn,s.conn,s.receipt),false);assert.equal(s.events.filter(e=>e.ev==='canonical_ready').length,0)})
+await check('interruption after authorization revokes audio',async()=>{const s=setup();s.ready();await flush();s.complete();await flush();s.ctl.cancel('barge');assert.equal(s.ctl.audio(s.turn,s.conn,s.receipt),false)})
+await check('new activity waits for prior cleanup; no duplicate dispatch',async()=>{const s=setup();s.ready();await flush();const t={id:'existing-turn-2'};s.begin(t);s.input('hola',true,t);s.ctl.close(t,s.conn,200);s.ctl.tick(200);assert.equal(s.ctl.tick(1000),false);s.complete();await flush();assert.equal(s.ctl.tick(1001),true);await flush();assert.equal(s.calls.length,2);assert.equal(s.calls[1].meta.id,t.id);assert.equal(s.ctl.tick(1002),false)})
+await check('late fragment cancels rather than silently truncate',async()=>{const s=setup();s.begin();s.input();s.ctl.close(s.turn,s.conn,200);s.ctl.tick(350);assert.equal(s.ctl.transcript(s.turn,s.conn,' otra palabra',true,400),false);assert.equal(s.ctl.tick(700),false);assert.equal(s.calls.length,0)})
+await check('missing transcription timeout; no turn loop',async()=>{const s=setup();s.begin();s.ctl.close(s.turn,s.conn,200);assert.equal(s.ctl.tick(4201),false);assert.equal(s.ctl.state().cancelled,true);assert.equal(s.ctl.tick(4300),false);assert.equal(s.calls.length,0)})
+await check('unverified completion rejected',async()=>{const s=setup();s.ready();await flush();s.complete({},s.conn,s.receipt);await flush();assert.equal(s.ctl.state().cancelled,true);assert.equal(s.ctl.audio(s.turn,s.conn,s.receipt),false)})
+await check('legacy route revokes direct grant',async()=>{const s=setup();s.ready();await flush();s.complete();await flush();s.ctl.begin({id:'existing-turn-2'},s.conn,'legacy');assert.equal(s.ctl.audio(s.turn,s.conn,s.receipt),false)})
+console.log('OD_CONTRACT '+JSON.stringify({passed:passes,scope:'isolated deterministic contract; real controller integration and provider wire not certified'}))
