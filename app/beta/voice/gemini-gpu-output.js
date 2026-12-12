@@ -2,8 +2,8 @@
 // A speech block is committed only with its matching decoded frames. A bounded,
 // explicitly reported audio-only fallback preserves native audio if the renderer fails.
 export class GeminiGpuOutput {
-  constructor(ctx,canvas,info,onStatus,onFailure,renew){
-    this.ctx=ctx;this.canvas=canvas;this.info=info;this.status=onStatus;this.fail=onFailure;this.renew=renew;this.connection=0;this.recovering=false;this.recoveryAttempts=0;this.maxRecoveries=4
+  constructor(ctx,canvas,info,onStatus,onFailure,renew,recordTap){
+    this.recordTap=recordTap;this.ctx=ctx;this.canvas=canvas;this.info=info;this.status=onStatus;this.fail=onFailure;this.renew=renew;this.connection=0;this.recovering=false;this.recoveryAttempts=0;this.maxRecoveries=4
     this.epoch=0;this.seq=0;this.samples=info.samples;this.fps=25;this.gpuReady=false
     this.blocks=new Map();this.playQueue=[];this.segments=[];this.segment=null;this.sources=new Set();this.frames=[]
     this.audioQueue=[];this.audioPendingSeconds=0;this.next=ctx.currentTime;this.idleAt=ctx.currentTime;this.speechAt=Infinity
@@ -125,7 +125,7 @@ export class GeminiGpuOutput {
     if(!first&&at>this.next+.06)this.metrics.underruns++
     const audio=this.ctx.createBuffer(1,pcm.length,rate),data=audio.getChannelData(0)
     for(let i=0;i<pcm.length;i++)data[i]=pcm[i]/32768
-    const source=this.ctx.createBufferSource();source.buffer=audio;source.connect(this.ctx.destination);this.sources.add(source)
+    const source=this.ctx.createBufferSource();source.buffer=audio;source.connect(this.ctx.destination);if(this.recordTap)source.connect(this.recordTap);this.sources.add(source)
     source.onended=()=>{this.sources.delete(source);try{source.disconnect()}catch{};if(!this.closed&&!this.hasAudio){this.speechAt=Infinity;this.idleAt=this.ctx.currentTime;this.status({phase:'listening',message:'Te escucho…'})}}
     if(first){this.speechAt=at;this.frames=this.frames.filter(f=>{if(!f.speech&&f.at>=at){f.image.close();return false}return true})}
     if(images){

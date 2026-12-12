@@ -26,9 +26,9 @@ function CallAvatar({mentorName,speakerLevel,speaking}:{mentorName:string;speake
   </div>
 }
 
-export function CallScreen({ phase, listen, partial, level, speakerLevel=0, realSpeaking=false, muted, loading, state, mentorName, avatar, videoWanted=false, remoteReady=false, voiceRegion='es-ES', engineActive='classic', error, onHangUp, onMute, report, onDismissReport, gpuCanvasRef, gpuVideo=false, gpuLabel='', t }: {
+export function CallScreen({ phase, listen, partial, level, speakerLevel=0, realSpeaking=false, muted, loading, state, mentorName, avatar, videoWanted=false, remoteReady=false, voiceRegion='es-ES', engineActive='classic', error, onHangUp, onMute, report, onDismissReport, gpuCanvasRef, gpuVideo=false, gpuLabel='', recState, recMessage, t }: {
   phase: CallPhase; listen: ListenStatus; partial: string; level: number; speakerLevel?: number; realSpeaking?: boolean; muted: boolean; loading: boolean
-  state: PlayerState | null; mentorName: string; avatar?: AvatarControls; videoWanted?: boolean; remoteReady?: boolean; voiceRegion?: 'es-ES'|'es-MX'; engineActive?: 'classic'|'natural'|'gemini'; gpuCanvasRef?: import('react').Ref<HTMLCanvasElement>; gpuVideo?: boolean; gpuLabel?: string; error: string | null; onHangUp: () => void; onMute: () => void; report?: string | null; onDismissReport?: () => void; t: (s: string) => string
+  state: PlayerState | null; mentorName: string; avatar?: AvatarControls; videoWanted?: boolean; remoteReady?: boolean; voiceRegion?: 'es-ES'|'es-MX'; engineActive?: 'classic'|'natural'|'gemini'; gpuCanvasRef?: import('react').Ref<HTMLCanvasElement>; gpuVideo?: boolean; gpuLabel?: string; recState?:string; recMessage?:string; error: string | null; onHangUp: () => void; onMute: () => void; report?: string | null; onDismissReport?: () => void; t: (s: string) => string
 }) {
   const videoRef=useRef<HTMLVideoElement>(null)
   const avatarAudioRef=useRef<HTMLAudioElement>(null)
@@ -129,6 +129,7 @@ export function CallScreen({ phase, listen, partial, level, speakerLevel=0, real
         </div>}
         {!showCaptions&&<div style={{fontSize:12,color:'#829fae'}}>{t('El historial se conserva en el chat al terminar la llamada.')}</div>}
       </section>
+      {recState&&<div role="status" data-testid="sarah-rec-status" style={{textAlign:'center',color:'#ff8d94',padding:6,fontSize:12}}>{recMessage}</div>}
       <footer style={{flexShrink:0,padding:'10px 12px max(12px, env(safe-area-inset-bottom))',
         borderTop:'1px solid rgba(255,255,255,.1)',background:'#101d30',display:'flex',
         flexWrap:'wrap',gap:8,justifyContent:'center',alignItems:'center'}}>

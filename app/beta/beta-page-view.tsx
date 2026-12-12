@@ -1,6 +1,7 @@
 'use client'
 import { VoiceBar } from './voice/voice-bar'
 import { CallScreen } from './voice/call-screen'
+import { SarahRecordings } from './voice/sarah-recordings'
 import { createGeminiSarahSession } from './voice/gemini-sarah-session'
 import React from 'react'
 import { SeedLocaleProvider, useSeedLocaleDictionary } from './seed-locale'
@@ -19,6 +20,8 @@ export default function BetaPageView() {
   const [accessPrompt, setAccessPrompt] = React.useState(false)
   const [accessInput, setAccessInput] = React.useState('')
   const [accessRejected, setAccessRejected] = React.useState(false)
+  const [showRecordings,setShowRecordings]=React.useState(false)
+  const recRequested=React.useRef(false)
   const accessRef = React.useRef('')
   React.useEffect(()=>{
     const access=new URLSearchParams(location.hash.slice(1)).get('access')
@@ -40,7 +43,7 @@ export default function BetaPageView() {
     pendingAudioBlob, pendingAudioUrl, pendingFiles, setPendingFiles, setPendingAudioUrl, setPendingAudioBlob,
     fileInputRef, session, msgsEndRef, taRef, mm, copy, sendComposer, startChat, selectMode, toggleRec, handleFile,
   } = useBetaPage()
-  type NativeView={phase:'idle'|'connecting'|'listening'|'thinking'|'speaking'|'ended';message:string;muted:boolean;level:number;gpuVideo?:boolean;gpuLabel?:string;report?:string}
+  type NativeView={phase:'idle'|'connecting'|'listening'|'thinking'|'speaking'|'ended';message:string;muted:boolean;level:number;gpuVideo?:boolean;gpuLabel?:string;report?:string;recState?:'recording'|'saving'|'saved'|'warning';recMessage?:string;recResult?:{record:any;saved:boolean}}
   const [native,setNative]=React.useState<NativeView>({phase:'idle',message:'',muted:false,level:0})
   const nativeCanvas=React.useRef<HTMLCanvasElement>(null)
   const nativeController=React.useRef<ReturnType<typeof createGeminiSarahSession>|null>(null)
@@ -53,6 +56,7 @@ export default function BetaPageView() {
         setAccessRejected(true)
       }
       setNative(prev=>({...prev,...patch}))
+      if(patch.recResult)setShowRecordings(true)
     },(intent:string,signal:AbortSignal,acoustic?:unknown,meta?:{id:string;prior?:unknown})=>nativeDelegate.current(intent,signal,acoustic,meta),()=>nativeCanvas.current)
     return()=>{nativeController.current?.stop();nativeController.current=null}
   },[])
@@ -63,10 +67,11 @@ export default function BetaPageView() {
     setAccessPrompt(false);setAccessInput('');setAccessRejected(false)
     void setVoiceMode(false)
     player?.stop()
-    setNative(prev=>({...prev,report:undefined}));void nativeController.current?.start(access)
+    setNative(prev=>({...prev,report:undefined,recState:undefined,recMessage:undefined}));void nativeController.current?.start(access,recRequested.current)
   }
-  const startNative=()=>{
+  const startNative=(rec=false)=>{
     if(native.phase!=='idle'||loading||recording||call.active)return
+    recRequested.current=rec
     if(!accessRef.current){setAccessPrompt(true);return}
     startNativeWithAccess(accessRef.current)
   }
@@ -97,6 +102,7 @@ export default function BetaPageView() {
         ${CHAT_CSS}
         .ln-user .ln-md strong, .ln-user .ln-md a, .ln-user .ln-md h1, .ln-user .ln-md h2, .ln-user .ln-md h3, .ln-user .ln-md h4 { color:inherit }
       `}</style>
+      {showRecordings&&<SarahRecordings current={native.recResult} onClose={()=>setShowRecordings(false)}/>}
       {accessPrompt && (
         <div role="dialog" aria-modal="true" aria-label={t('Acceso privado de Sarah')} data-testid="sarah-access-dialog"
           style={{position:'fixed',inset:0,zIndex:90,display:'flex',alignItems:'center',justifyContent:'center',padding:20,background:'rgba(3,11,22,.85)'}}>
@@ -291,7 +297,7 @@ export default function BetaPageView() {
           </div>
           <div style={{ textAlign:'center', fontSize:11, color:'var(--dim)' }}>{copy.hint}</div>
           <CallScreen phase={call.phase} listen={call.listen} partial={call.partial} level={call.level} speakerLevel={call.speakerLevel} realSpeaking={call.speaking} muted={call.muted} avatar={call.avatar} videoWanted={call.videoWanted} remoteReady={call.remoteReady} voiceRegion={call.voiceRegion} engineActive={call.engineActive} loading={loading} state={playerState} mentorName={mm.name} error={call.error} onHangUp={call.hangUp} onMute={call.toggleMute} report={call.report} onDismissReport={call.dismissReport} t={t} />
-          {(native.phase!=='idle'||native.report)&&<CallScreen phase={native.phase==='idle'?'idle':native.phase==='ended'?'error':native.phase==='connecting'?'connecting':'live'} listen={native.phase==='listening'?'listening':'hearing'} partial="" level={native.level>0?20*Math.log10(native.level):-100} realSpeaking={native.phase==='speaking'} muted={native.muted} loading={native.phase==='thinking'} state={null} mentorName="Sarah" engineActive="gemini" gpuCanvasRef={nativeCanvas} gpuVideo={native.gpuVideo} gpuLabel={native.gpuLabel} error={native.message} onHangUp={hangNative} onMute={()=>nativeController.current?.toggleMute()} report={native.report} onDismissReport={()=>setNative(prev=>({...prev,report:undefined}))} t={t}/>}
+          {(native.phase!=='idle'||native.report)&&<CallScreen phase={native.phase==='idle'?'idle':native.phase==='ended'?'error':native.phase==='connecting'?'connecting':'live'} listen={native.phase==='listening'?'listening':'hearing'} partial="" level={native.level>0?20*Math.log10(native.level):-100} realSpeaking={native.phase==='speaking'} muted={native.muted} loading={native.phase==='thinking'} state={null} mentorName="Sarah" engineActive="gemini" gpuCanvasRef={nativeCanvas} gpuVideo={native.gpuVideo} gpuLabel={native.gpuLabel} recState={native.recState} recMessage={native.recMessage} error={native.message} onHangUp={hangNative} onMute={()=>nativeController.current?.toggleMute()} report={native.report} onDismissReport={()=>setNative(prev=>({...prev,report:undefined}))} t={t}/>}
           <VoiceBar voiceMode={voiceMode} micStatus={voiceStatus} micError={voiceError} level={voiceLevel} loading={loading} player={player} state={playerState} mentorName={mm.name} />
           <div style={{ borderTop:'1px solid var(--border)', padding:'9px 12px 13px', display:'flex', alignItems:'flex-end', gap:8 }}>
             <div style={{display:'flex',flexDirection:'column',gap:5,maxWidth:250}}>
@@ -301,7 +307,7 @@ export default function BetaPageView() {
                   style={{display:call.active||voiceMode||native.phase!=='idle'?'none':'flex',alignItems:'center',justifyContent:'center',width:'100%',minHeight:48,padding:'8px 12px',borderRadius:18,border:'1px solid var(--teal)',background:'rgba(0,201,167,.19)',color:'var(--teal)',fontWeight:800,fontSize:13,textDecoration:'none'}}>
                   Hablar con Sarah · voz natural (Anam)
                 </a>}
-              {String(mentor)==='sarah'?<button type="button" data-testid="call-start" disabled={native.phase!=='idle'||loading||recording||call.active} onClick={startNative} style={{minHeight:48,padding:'13px 16px',borderRadius:22,border:'1px solid var(--teal)',background:'rgba(0,201,167,.13)',color:'var(--teal)',fontWeight:800,fontSize:13,textAlign:'center'}}>{t('Sarah · Gemini + GPU (experimental)')}</button>:<>
+              {String(mentor)==='sarah'?<><button type="button" data-testid="call-start" disabled={native.phase!=='idle'||loading||recording||call.active} onClick={()=>startNative(false)} style={{minHeight:48,padding:'13px 16px',borderRadius:22,border:'1px solid var(--teal)',background:'rgba(0,201,167,.13)',color:'var(--teal)',fontWeight:800,fontSize:13,textAlign:'center'}}>{t('Sarah · Gemini + GPU (experimental)')}</button><button type="button" data-testid="call-start-rec" disabled={native.phase!=='idle'||loading||recording||call.active||native.recState==='saving'} onClick={()=>startNative(true)} style={{minHeight:48,padding:'10px 16px',borderRadius:22,border:'1px solid var(--coral)',background:'rgba(255,107,107,.12)',color:'var(--coral)',fontWeight:800,fontSize:13}}>Llamar + REC</button><button type="button" data-testid="call-recordings" onClick={()=>setShowRecordings(true)} disabled={native.phase!=='idle'} style={{minHeight:34,border:0,background:'transparent',color:'var(--muted)',cursor:'pointer'}}>Mis grabaciones</button></>:<>
               <label htmlFor="call-accent-region" style={{display:'flex',alignItems:'center',gap:7,fontSize:11,color:'var(--muted)',whiteSpace:'nowrap'}}>
                 <span>{t('Acento de voz clásica:')}</span>
                 <select id="call-accent-region" data-testid="call-accent-region"
