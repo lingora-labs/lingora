@@ -11,8 +11,11 @@ function sarahPoseMatches(c,w,h){
   try{
     let total=0,peak=0;
     for(const [x,y,r,g,b] of SARAH_POSE){
-      const p=c.getImageData(Math.round(x*w/512),Math.round(y*h/512),1,1).data;
-      const err=(Math.abs(p[0]-r)+Math.abs(p[1]-g)+Math.abs(p[2]-b))/3;
+      const radius=Math.max(1,Math.round(2*w/512)),size=radius*2+1;
+      const p=c.getImageData(Math.round(x*w/512)-radius,Math.round(y*h/512)-radius,size,size).data;
+      let rr=0,gg=0,bb=0;for(let i=0;i<p.length;i+=4){rr+=p[i];gg+=p[i+1];bb+=p[i+2]}
+      const n=p.length/4;if(!n)return false
+      const err=(Math.abs(rr/n-r)+Math.abs(gg/n-g)+Math.abs(bb/n-b))/3;
       total+=err;peak=Math.max(peak,err)
     }
     return total/SARAH_POSE.length<=26&&peak<=65
