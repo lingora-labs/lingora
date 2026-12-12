@@ -22,7 +22,10 @@ jobs:
           set -euo pipefail
           test "$(git hash-object tools/p0a/p0b-stress-detector.py)" = 09202d9840e2236ecada3e9405afae28c2f3ba8e
           python -m pip install --disable-pip-version-check numpy==2.3.5 scipy==1.17.0
-          ffmpeg -version | head -1
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          ffmpeg -version > /tmp/ffmpeg-version.txt
+          head -1 /tmp/ffmpeg-version.txt
       - name: Select matched speakers and evaluate existing public human clips
         run: python tools/p0a/p0b-human-corpus.py
       - uses: actions/upload-artifact@v4
