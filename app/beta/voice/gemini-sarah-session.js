@@ -288,6 +288,14 @@ function watchDelegation(r){
   if(!turn||turn.outcome||turn.solStartMs!==undefined||[...r.calls.values()].some(c=>c.turn===turn))return
   r.delegationWatch=setTimeout(()=>expireDelegation(r,turn),NO_DELEGATION_MS)
 }
+// Active canonical focus is an acoustic request. Short voiced attempts must not
+// disappear solely because ASR failed to reproduce the target word. Long unrelated
+// utterances still follow the normal intent route; replay never creates evidence.
+function needsFocusedCapture(focus,acoustic,cap,turn,lexicalMatch){
+  if(!focus||!cap||cap.turnId!==turn.id||!cap.complete||cap.overflow||!cap.voiced||!cap.frames.length)return false
+  if(acoustic.status==='observed'&&acoustic.source==='current')return false
+  return Boolean(lexicalMatch||(Number.isFinite(cap.ms)&&cap.ms<=2500&&acoustic.source==='current'))
+}
 function awaitTutorDeadline(work,signal){
   return new Promise((resolve,reject)=>{
     let done=false,timer
@@ -458,7 +466,8 @@ async function askSol(r,call){
     // If the canonical exercise is explicitly present in the interpreted words,
     // a missing sensor report may be retried once before paying for a Tutor turn.
     // Lexical matching only routes the retry; it NEVER supplies acoustic evidence.
-    if(!replay&&focus&&acoustic.status!=='observed'&&groundNativeFocus(focus,q)&&cap?.turnId===turn.id&&cap.complete&&!cap.overflow&&cap.voiced&&cap.frames.length&&r.ready&&!turn.replayAttempted&&!turn.replayOf&&!r.delegationTail&&r.calls.size===1){
+    const focusedAttempt=needsFocusedCapture(focus,acoustic,cap,turn,Boolean(groundNativeFocus(focus,q)))
+    if(!replay&&focusedAttempt&&r.ready&&!turn.replayAttempted&&!turn.replayOf&&!r.delegationTail&&r.calls.size===1){
       closeTurn(turn,'acoustic_retry');r.metrics.nativeAcousticRetries=(r.metrics.nativeAcousticRetries||0)+1
       settleTool(r,id,null,'cancelled');ctrl.abort();r.calls.delete(id);r.failedActivity=true;r.interrupted=true
       log('native_acoustic_retry',{turnId:turn.id})
