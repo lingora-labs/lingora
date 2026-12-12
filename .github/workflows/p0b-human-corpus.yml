@@ -27,11 +27,11 @@ jobs:
           ffmpeg -version > /tmp/ffmpeg-version.txt
           head -1 /tmp/ffmpeg-version.txt
       - name: Select matched speakers and evaluate existing public human clips
-        run: python tools/p0a/p0b-human-corpus.py
+        run: python tools/p0a/p0b-human-corpus.py validation
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: p0b-human-contrast-report
+          name: p0b-human-contrast-validation-report
           path: human-contrast-report.json
           if-no-files-found: warn
           retention-days: 30

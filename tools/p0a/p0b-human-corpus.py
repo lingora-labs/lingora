@@ -23,8 +23,9 @@ def metrics(rows):
     up=sum(r['predicted_error'] is None for r in pos);un=sum(r['predicted_error'] is None for r in neg)
     return {'n':len(rows),'positive':len(pos),'negative':len(neg),'tp':tp,'fp':fp,'tn':len(neg)-fp-un,'fn':len(pos)-tp-up,'inconclusive_error':up,'inconclusive_correct':un,'sensitivity':tp/len(pos) if pos else None,'false_alarm':fp/len(neg) if neg else None,'conservative_false_alarm':(fp+un)/len(neg) if neg else None,'coverage':(len(rows)-up-un)/len(rows) if rows else None,'exact_heard':sum(r['heard_index']==r['actual_stress'] for r in rows)}
 def main():
-    info=json.loads(small(API,16_000_000))
-    revision=info['sha'];assert len(revision)==40 and all(c in '0123456789abcdef' for c in revision)
+    split=sys.argv[1] if len(sys.argv)>1 else 'test'
+    assert split in ('test','validation','dev')
+    revision='0bc9df68e92fd6bb54176bf7eb29e2b9e97cb218'
     root=BASE+revision+'/data/'
     print('MSWC_REVISION '+revision,flush=True)
     meta=small(root+'splits/es/splits.tar.gz',100_000_000)
@@ -33,7 +34,7 @@ def main():
     by=collections.defaultdict(list);valids=collections.Counter()
     with tarfile.open(fileobj=io.BytesIO(meta),mode='r:gz') as tar:
         for f in tar:
-            if not f.isfile() or pathlib.PurePosixPath(f.name).name!='test.csv':continue
+            if not f.isfile() or pathlib.PurePosixPath(f.name).name!=split+'.csv':continue
             reader=csv.reader(io.TextIOWrapper(tar.extractfile(f),encoding='utf-8-sig'))
             header=next(reader);print('MSWC_HEADER '+json.dumps(header),flush=True)
             if len(header)!=5:raise RuntimeError('schema_unexpected')
@@ -75,14 +76,14 @@ def main():
         for a in (k,pathlib.PurePosixPath(k).stem):
             if a in aliases and aliases[a]!=k:aliases[a]=None
             else:aliases[a]=k
-    nfiles=int(small(root+'opus/es/test/n_files.txt',100).decode().strip())
+    nfiles=int(small(root+f'opus/es/{split}/n_files.txt',100).decode().strip())
     print('MSWC_ARCHIVES '+str(nfiles),flush=True)
     if not 1<=nfiles<=80:raise RuntimeError('archive_count_limit')
     found={};bytes_audio=0
     with tempfile.TemporaryDirectory() as td:
         for idx in range(nfiles):
             if len(found)==len(targets):break
-            url=root+f'opus/es/test/audio/{idx}.tar.gz'
+            url=root+f'opus/es/{split}/audio/{idx}.tar.gz'
             with get(url) as f:
                 with tarfile.open(fileobj=f,mode='r|gz') as tar:
                     for member in tar:
@@ -103,7 +104,7 @@ def main():
             subprocess.run(['ffmpeg','-nostdin','-v','error','-i',str(p),'-ac','1','-ar','16000','-c:a','pcm_s16le',str(wav)],check=True,timeout=15,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             res=v1.detect(wav,t['syllables']);heard=res.get('heard_index') if res['status']=='observed' else None
             rows.append({**t,'actual_error':t['actual_stress']!=t['normative_stress'],'predicted_error':heard!=t['normative_stress'] if heard is not None else None,'heard_index':heard,'detector_status':res['status'],'reason':res.get('reason'),'audio_sha256':digest})
-        report={'scope':'human_recorded_lexical_contrasts_exploratory','source':'MLCommons/ml_spoken_words','source_revision':revision,'source_split':'es/test','license':'CC BY 4.0, no identity inference','metadata_sha256':sha(meta),'label_basis':'dataset lexical transcription, not independently adjudicated acoustic labels','human_gate_eligible':False,'human_gate_pass':False,'selection':'deterministic matched-speaker pairs; same reference for both members; no tuning','speakers':len({r['speaker'] for r in rows}),'pair_types':len({r['reference'] for r in rows}),'complete_pairs':len(complete),'summary':metrics(rows),'rows':rows}
+        report={'scope':'human_recorded_lexical_contrasts_exploratory','source':'MLCommons/ml_spoken_words','source_revision':revision,'source_split':'es/'+split,'license':'CC BY 4.0, no identity inference','metadata_sha256':sha(meta),'label_basis':'dataset lexical transcription, not independently adjudicated acoustic labels','human_gate_eligible':False,'human_gate_pass':False,'selection':'deterministic matched-speaker pairs; same reference for both members; no tuning','speakers':len({r['speaker'] for r in rows}),'pair_types':len({r['reference'] for r in rows}),'complete_pairs':len(complete),'summary':metrics(rows),'rows':rows}
         pathlib.Path('human-contrast-report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
         print('MSWC_RESULT '+json.dumps({k:v for k,v in report.items() if k!='rows'},ensure_ascii=False),flush=True)
         if len(rows)<40 or report['speakers']<3:sys.exit(2)
