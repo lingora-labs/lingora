@@ -1,0 +1,39 @@
+name: CEO final Vast shutdown
+on:
+  push:
+    branches: [ae/7-7-sol-6-1-evaluation-gemini-native-lab]
+    paths: [.github/workflows/ceo-final-vast-shutdown.yml]
+permissions:
+  contents: read
+jobs:
+  shutdown:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Destroy only the two CEO-authorized Sarah instances
+        env:
+          VAST_API_KEY: ${{ secrets.VAST_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.error,time
+          def call(method,path):
+              req=urllib.request.Request("https://console.vast.ai/api/v0"+path,method=method,headers={"Authorization":"Bearer "+os.environ["VAST_API_KEY"]})
+              try:
+                  with urllib.request.urlopen(req,timeout=20) as r: return json.load(r)
+              except urllib.error.HTTPError as e:
+                  if e.code==404: return None
+                  raise
+          ids=(64609434,64758901)
+          for i in ids:
+              out=call("DELETE",f"/instances/{i}/")
+              print("DELETE_RESULT",i,json.dumps(out),flush=True)
+          for attempt in range(10):
+              rows=call("GET","/instances/").get("instances",[])
+              remaining=[r["id"] for r in rows if r["id"] in ids]
+              print("REMAINING_TARGETS",remaining,flush=True)
+              if not remaining: break
+              time.sleep(5)
+          print("OTHER_INSTANCES",[(r["id"],r.get("actual_status")) for r in rows],flush=True)
+          print("BALANCE",call("GET","/users/current/").get("credit"),flush=True)
+          if remaining: raise SystemExit("Target instances still exist")
+          PY
