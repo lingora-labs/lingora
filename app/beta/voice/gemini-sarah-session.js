@@ -288,6 +288,17 @@ function watchDelegation(r){
   if(!turn||turn.outcome||turn.solStartMs!==undefined||[...r.calls.values()].some(c=>c.turn===turn))return
   r.delegationWatch=setTimeout(()=>expireDelegation(r,turn),NO_DELEGATION_MS)
 }
+function awaitTutorDeadline(work,signal){
+  return new Promise((resolve,reject)=>{
+    let done=false,timer
+    const finish=(ok,value)=>{if(done)return;done=true;clearTimeout(timer);signal.removeEventListener('abort',onAbort);ok?resolve(value):reject(value)}
+    const onAbort=()=>finish(false,Error('tutor_aborted'))
+    if(signal.aborted){onAbort();return}
+    signal.addEventListener('abort',onAbort,{once:true})
+    timer=setTimeout(()=>finish(false,Error('tutor_deadline')),5000)
+    work.then(v=>finish(true,v),e=>finish(false,e))
+  })
+}
 function waitForTurn(signal,delay){
   if(signal.aborted||delay<=0)return Promise.resolve(!signal.aborted)
   return new Promise(resolve=>{
@@ -489,7 +500,7 @@ async function askSol(r,call){
     const tail=work.then(()=>{},()=>{})
     r.delegationTail=tail
     void tail.then(()=>{if(r.delegationTail===tail)r.delegationTail=undefined})
-    const completion=await work;
+    const completion=await awaitTutorDeadline(work,ctrl.signal);
     const answer=typeof completion==='string'?completion:completion?.reply;
     const nextFocus=groundNativeFocus(typeof completion==='object'&&completion?completion.focus:null,typeof answer==='string'?answer:'');
     if(current!==r||ctrl.signal.aborted||r.calls.get(id)!==ctrl)return;
@@ -505,8 +516,9 @@ async function askSol(r,call){
     r.approved=true;r.approvedCall=id;r.interrupted=false;r.metrics.solResults++;if(turn.replayOf)r.metrics.nativeReplayResults=(r.metrics.nativeReplayResults||0)+1;turn.delegatedMs=stamp();watchFirstSpeech(r,turn,id);log('sol_result',{id,model:'gpt-6.1-sol',chars:answer.length})
   }catch(e){
     if(!ctrl.signal.aborted&&current===r&&r.calls.get(id)===ctrl){
-      const failure=e?.message==='NATIVE_ACOUSTIC_RECEIPT_MISMATCH'?'acoustic_receipt':e?.message==='STREAM_ENDED_WITHOUT_COMPLETION'?'stream_incomplete':e?.message==='SOL_IDENTITY_OR_COMPLETION_UNVERIFIED'||e?.message==='sol_identity_or_completion_unverified'?'tutor_unverified':'request_failed'
-      closeTurn(turn,'sol_failed');turn.failure=failure
+      const failure=e?.message==='tutor_deadline'?'tutor_deadline':e?.message==='NATIVE_ACOUSTIC_RECEIPT_MISMATCH'?'acoustic_receipt':e?.message==='STREAM_ENDED_WITHOUT_COMPLETION'?'stream_incomplete':e?.message==='SOL_IDENTITY_OR_COMPLETION_UNVERIFIED'||e?.message==='sol_identity_or_completion_unverified'?'tutor_unverified':'request_failed'
+      closeTurn(turn,failure==='tutor_deadline'?'sol_timeout':'sol_failed');turn.failure=failure
+      if(failure==='tutor_deadline')r.metrics.solDeadlineTimeouts=(r.metrics.solDeadlineTimeouts||0)+1
       r.metrics.solTurnFailures=(r.metrics.solTurnFailures||0)+1
       if(failure==='acoustic_receipt')r.metrics.acousticReceiptFailures=(r.metrics.acousticReceiptFailures||0)+1
       r.failedActivity=true;r.approved=false;r.approvedCall=null;r.interrupted=true;r.turnTiming=null
@@ -514,6 +526,7 @@ async function askSol(r,call){
       // Release the pending provider call, but do not authorize any speech for
       // an unverified turn. Keep the microphone, GPU and conversation alive.
       settleTool(r,id,{error:'turn_not_verified',retry:'next_student_utterance'})
+      if(failure==='tutor_deadline')ctrl.abort()
       notify({phase:'listening',message:'No se pudo verificar esta respuesta. Repite tu última frase; la llamada sigue activa.'})
     }
   }
