@@ -1,0 +1,37 @@
+name: Sarah Vast read-only cost audit
+on:
+  push:
+    branches:
+      - ae/7-7-sol-6-1-evaluation-gemini-native-lab
+    paths:
+      - .github/workflows/sarah-vast-cost-audit.yml
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read only instance costs and balance
+        env:
+          VAST_API_KEY: ${{ secrets.VAST_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os, json, urllib.request
+          from urllib.error import HTTPError
+          def get(path):
+              req = urllib.request.Request("https://console.vast.ai/api/v0"+path, headers={"Authorization":"Bearer "+os.environ["VAST_API_KEY"]})
+              with urllib.request.urlopen(req, timeout=20) as r:
+                  return json.load(r)
+          for ident in (64609434,64758901):
+              try:
+                  i=get(f"/instances/{ident}/").get("instances") or {}
+                  fields=("id","actual_status","intended_status","gpu_name","dph_total","storage_cost","storage_total_cost","disk_space","diskHour","allocated_storage")
+                  out={k:i.get(k) for k in fields}
+                  if isinstance(i.get("instance"),dict):
+                      out["instance_diskHour"]=i["instance"].get("diskHour")
+                  print("VAST_AUDIT",ident,json.dumps(out))
+              except HTTPError as e:
+                  print("VAST_AUDIT",ident,"HTTP",e.code)
+          print("VAST_CREDIT",get("/users/current/").get("credit"))
+          PY
