@@ -35,10 +35,11 @@ jobs:
           cp tools/p0a/p0b-pronunciada-blind.py stage/bench.py
           docker pull python:3.11-slim
           docker image inspect python:3.11-slim --format '{{.Id}} {{join .RepoDigests " "}}' > results/image.txt
-          docker run --rm --mount type=bind,source="$PWD/stage/wheels",target=/wheels python:3.11-slim python -m pip download --disable-pip-version-check --only-binary=:all: -d /wheels 'numpy==2.3.5' 'onnxruntime==1.23.2' 'kaldi-native-fbank>=1.18' 'soundfile>=0.12'
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --mount type=bind,source="$PWD/stage/wheels",target=/wheels python:3.11-slim python -m pip download --disable-pip-version-check --only-binary=:all: -d /wheels 'numpy==2.3.5' 'onnxruntime==1.23.2' 'kaldi-native-fbank==1.23.3' 'soundfile==0.14.0'
           sha256sum stage/wheels/* > results/wheels.sha256
           sha256sum stage/source/pronunciada/data/prosody/stress_v3.* > results/stress-weights.sha256
           chmod -R a+rX stage
+          chmod a+rx "$PWD"
           chmod 777 results
       - name: Run candidate without network or secrets, label-free input
         run: |
