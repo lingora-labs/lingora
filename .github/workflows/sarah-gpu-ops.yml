@@ -132,7 +132,7 @@ jobs:
           python3 $OPS_DIR/vast_ctl.py stop
           INFO=$(python3 $OPS_DIR/vast_ctl.py info)
           { echo '### Vast (después de stop)'; echo '```json'; echo "$INFO"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          echo "$INFO" | grep -q '"actual_status": "stopped"' || { echo "::error::instance not stopped"; exit 1; }
+          echo "$INFO" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d["actual_status"] in ("exited","stopped") and d["intended_status"] == "stopped" else 1)' || { echo "::error::instance not stopped"; exit 1; }
 
       - name: Stop on failed new start
         if: failure() && steps.cmd.outputs.cmd == 'start' && steps.before.outputs.status != '' && steps.before.outputs.status != 'running'
