@@ -1,0 +1,49 @@
+name: OD stage 1 — one free exact input count
+on:
+  push:
+    branches: [ae/7-7-gemini-autonomous-control]
+    paths: [.github/workflows/od-count-approved.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: od-count-approved-819b1eb
+  cancel-in-progress: false
+jobs:
+  count:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: od-live-evidence
+          run-id: 48968796821
+          github-token: ${{ github.token }}
+          path: od-live
+      - name: Reconstruct frozen request without secrets
+        run: |
+          set -euo pipefail
+          npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5 js-tiktoken@1.0.21
+          node tools/p0a/od-count-capture.mjs "$RUNNER_TEMP/od-count.json"
+          echo "0d97599aeb3acf75df9af8c1eae18f8abfea023f8f07cf3f5bddfb679b8cb02b  $RUNNER_TEMP/od-count.json" | sha256sum -c -
+      - name: Single exact count through reviewed Preview only
+        env:
+          LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
+        run: node tools/p0a/od-count-approved.mjs
+      - name: Delete raw payload
+        if: always()
+        run: rm -f "$RUNNER_TEMP/od-count.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: od-exact-count-result
+          path: od-exact-count-result.json
+          if-no-files-found: warn
+          retention-days: 30
