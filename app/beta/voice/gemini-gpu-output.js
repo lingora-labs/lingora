@@ -1,6 +1,29 @@
 // Persistent Chief/FlashHead transport, native Gemini PCM, one presentation clock.
 // A speech block is committed only with its matching decoded frames. A bounded,
 // explicitly reported audio-only fallback preserves native audio if the renderer fails.
+// Local idle candidate: real eyelid crops from Sarah recording 75232.webm,
+// frames 327/330, aligned and feathered against its neutral portrait. No speech
+// or student pixels/audio. Asset SHA-256 9a2512c692ac23508d29e3ec80112b155f74a1fe8ac89f765a50efdc6e052d81.
+const SARAH_BLINK='data:image/webp;base64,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';
+const SARAH_POSE=[[120,172,0,0,0],[170,174,31,3,0],[205,175,58,20,0],[280,164,78,22,2],[330,165,195,134,105],[368,174,78,42,12],[112,216,107,91,74],[231,219,53,3,0],[266,209,103,44,17],[375,210,76,36,28],[180,273,254,161,107],[320,269,254,149,115],[253,290,254,162,116],[250,351,167,33,24],[260,400,255,171,123],[195,420,238,216,152]];
+function sarahPoseMatches(c,w,h){
+  if(w!==h||w<256||typeof c.getImageData!=='function')return false
+  try{
+    let total=0,peak=0;
+    for(const [x,y,r,g,b] of SARAH_POSE){
+      const p=c.getImageData(Math.round(x*w/512),Math.round(y*h/512),1,1).data;
+      const err=(Math.abs(p[0]-r)+Math.abs(p[1]-g)+Math.abs(p[2]-b))/3;
+      total+=err;peak=Math.max(peak,err)
+    }
+    return total/SARAH_POSE.length<=26&&peak<=65
+  }catch{return false}
+}
+function sarahIdlePose(elapsed){
+  const phase=((elapsed%4600)+4600)%4600;
+  const blink=phase>=3700&&phase<3760?0:phase>=3760&&phase<3840?1:phase>=3840&&phase<3900?0:-1;
+  const scale=1.005+0.003*Math.sin(elapsed*2*Math.PI/4400);
+  return {blink,scale}
+}
 export class GeminiGpuOutput {
   constructor(ctx,canvas,info,onStatus,onFailure,renew,recordTap){
     this.recordTap=recordTap;this.ctx=ctx;this.canvas=canvas;this.info=info;this.status=onStatus;this.fail=onFailure;this.renew=renew;this.connection=0;this.recovering=false;this.recoveryAttempts=0;this.maxRecoveries=4
@@ -255,18 +278,37 @@ export class GeminiGpuOutput {
   }
   showNeutral(wall){
     if(!this.neutralImage||this.videoFailed)return false
+    const im=this.neutralImage
+    if(this.canvas.width!==im.width||this.canvas.height!==im.height){this.canvas.width=im.width;this.canvas.height=im.height}
+    const c=this.canvas.getContext('2d');if(!c)return false
     if(!this.neutralShown){
-      const im=this.neutralImage
-      if(this.canvas.width!==im.width||this.canvas.height!==im.height){this.canvas.width=im.width;this.canvas.height=im.height}
-      const c=this.canvas.getContext('2d');if(!c)return false
       if(this.lastDraw){const gap=Math.max(0,Math.round(wall-this.lastDraw));this.metrics.maxFrameGapMs=Math.max(this.metrics.maxFrameGapMs||0,gap);this.frozenMs=(this.frozenMs||0)+Math.max(0,gap-650)}
-      c.drawImage(im,0,0);this.neutralShown=true;this.visible=true
+      c.drawImage(im,0,0);this.lastDraw=wall;this.neutralTick=wall;this.neutralOrigin=wall;this.neutralShown=true;this.visible=true
       this.metrics.neutralDraws=(this.metrics.neutralDraws||0)+1
+      this.localIdleCompatible=typeof Image!=='undefined'&&sarahPoseMatches(c,this.canvas.width,this.canvas.height)
+      if(this.localIdleCompatible&&!this.localIdleSprite){const sprite=new Image();sprite.src=SARAH_BLINK;this.localIdleSprite=sprite}
       if(!this.started){this.started=true;clearTimeout(this.timer);this.resolve()}
-      this.status({gpuVideo:true,gpuLabel:this.canvas.width+' × '+this.canvas.height+' · escucha neutra'})
-    }else if(this.lastDraw){
-      this.metrics.neutralHoldMs=(this.metrics.neutralHoldMs||0)+Math.max(0,Math.round(wall-this.lastDraw))
+      this.status({gpuVideo:true,gpuLabel:this.canvas.width+' × '+this.canvas.height+' · escucha local'})
+      return true
     }
+    const previous=this.neutralTick??wall;
+    const tick=Math.max(0,Math.round(wall-previous));this.neutralTick=wall
+    const sprite=this.localIdleSprite
+    if(!this.localIdleCompatible||!sprite?.complete||sprite.naturalWidth!==144||sprite.naturalHeight!==90){
+      this.metrics.neutralHoldMs=(this.metrics.neutralHoldMs||0)+tick
+      return true
+    }
+    this.metrics.neutralLocalMs=(this.metrics.neutralLocalMs||0)+tick
+    if(wall-this.lastDraw<40)return true
+    const w=this.canvas.width,h=this.canvas.height,{scale,blink}=sarahIdlePose(wall-this.neutralOrigin)
+    const dw=w*scale,dh=h*scale,dx=(w-dw)/2,dy=(h-dh)/2
+    c.drawImage(im,dx,dy,dw,dh)
+    if(blink>=0)c.drawImage(sprite,0,blink*45,144,45,dx+116*dw/512,dy+179*dh/512,256*dw/512,80*dh/512)
+    const gap=Math.max(0,Math.round(wall-this.lastDraw));
+    this.metrics.maxFrameGapMs=Math.max(this.metrics.maxFrameGapMs||0,gap)
+    this.metrics.neutralLocalMaxGapMs=Math.max(this.metrics.neutralLocalMaxGapMs||0,gap)
+    this.frozenMs=(this.frozenMs||0)+Math.max(0,gap-650)
+    this.metrics.neutralLocalFrames=(this.metrics.neutralLocalFrames||0)+1
     this.lastDraw=wall
     return true
   }
@@ -292,7 +334,7 @@ export class GeminiGpuOutput {
       if(!this.visible){this.visible=true;this.status({gpuVideo:true,gpuLabel:this.canvas.width+' × '+this.canvas.height+' · GPU '+(this.info?.engine||'FlashHead')+' persistente'})}
       if(!this.started){this.started=true;clearTimeout(this.timer);this.resolve()}
     }else if(this.neutralMode&&(now>=this.next||(Number.isFinite(this.speechAt)&&now<this.speechAt))&&this.showNeutral(wall)){
-      // Deliberately stationary listening is not a rendered motion frame.
+      // Local idle presentation is counted separately, never as GPU-generated speech.
     }else if(!this.videoFailed&&this.visible&&wall-this.lastDraw>650){this.visible=false;this.status({gpuVideo:this.started,gpuLabel:'Último fotograma · vídeo retrasado'})}
     this.raf=requestAnimationFrame(this.draw)
   }
