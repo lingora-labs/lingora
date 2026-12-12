@@ -1,0 +1,125 @@
+name: Sarah GPU ops (lab)
+# Control plane for Sarah's GPU (Vast instance 64758901, IMTalker 8092) from GitHub, no agent needed.
+# Launch: push a commit to the lab branch whose gpu/sarah-imtalker/OPS_CMD first line is one of:
+#   status | start | restart-8092 | stop
+# Never destroys, never touches 64609434, never deploys to main/production.
+on:
+  push:
+    branches:
+      - ae/7-7-sol-6-1-evaluation-gemini-native-lab
+    paths:
+      - gpu/sarah-imtalker/OPS_CMD
+      - .github/workflows/sarah-gpu-ops.yml
+permissions:
+  contents: read
+concurrency:
+  group: sarah-gpu-ops
+  cancel-in-progress: false
+jobs:
+  ops:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      VAST_API_KEY: ${{ secrets.VAST_API_KEY }}
+      OPS_DIR: gpu/sarah-imtalker/ops
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Parse command (strict allow-list)
+        id: cmd
+        run: |
+          CMD=$(head -n1 gpu/sarah-imtalker/OPS_CMD | tr -d '[:space:]')
+          case "$CMD" in
+            status|start|restart-8092|stop) ;;
+            *) echo "::error::OPS_CMD '$CMD' not allowed (status|start|restart-8092|stop)"; exit 1 ;;
+          esac
+          echo "cmd=$CMD" >> "$GITHUB_OUTPUT"
+          echo "## Sarah GPU ops: \`$CMD\` (instance 64758901)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Mask secrets and prepare SSH key
+        env:
+          SSH_KEY: ${{ secrets.SARAH_GPU_SSH_KEY }}
+        run: |
+          echo "::add-mask::$VAST_API_KEY"
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/sarah_gpu && chmod 600 ~/.ssh/sarah_gpu
+          test -n "$VAST_API_KEY" || { echo "::error::VAST_API_KEY secret missing"; exit 1; }
+          test -s ~/.ssh/sarah_gpu || { echo "::error::SARAH_GPU_SSH_KEY secret missing"; exit 1; }
+
+      - name: Vast status before
+        id: before
+        run: |
+          INFO=$(python3 $OPS_DIR/vast_ctl.py info)
+          echo "$INFO" | python3 -c "import json,sys;d=json.load(sys.stdin);print('status',d['actual_status'],'credit',d['credit_usd'])"
+          echo "status=$(echo "$INFO" | python3 -c 'import json,sys;print(json.load(sys.stdin)["actual_status"])')" >> "$GITHUB_OUTPUT"
+          { echo '### Vast (antes)'; echo '```json'; echo "$INFO"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Start instance if needed
+        if: steps.cmd.outputs.cmd == 'start' && steps.before.outputs.status != 'running'
+        run: python3 $OPS_DIR/vast_ctl.py start
+
+      - name: Resolve SSH endpoint
+        if: steps.cmd.outputs.cmd != 'stop'
+        id: ssh
+        run: |
+          INFO=$(python3 $OPS_DIR/vast_ctl.py info)
+          ST=$(echo "$INFO" | python3 -c 'import json,sys;print(json.load(sys.stdin)["actual_status"])')
+          if [ "$ST" != "running" ]; then echo "running=false" >> "$GITHUB_OUTPUT"; echo "Instancia **$ST**: sin SSH (usa \`start\`)." >> "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          HOST=$(echo "$INFO" | python3 -c 'import json,sys;print(json.load(sys.stdin)["ssh_direct_host"] or "")')
+          PORT=$(echo "$INFO" | python3 -c 'import json,sys;print(json.load(sys.stdin)["ssh_direct_port"] or "")')
+          PHOST=$(echo "$INFO" | python3 -c 'import json,sys;print(json.load(sys.stdin)["ssh_proxy_host"] or "")')
+          PPORT=$(echo "$INFO" | python3 -c 'import json,sys;print(json.load(sys.stdin)["ssh_proxy_port"] or "")')
+          OPTS="-i $HOME/.ssh/sarah_gpu -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=20 -o LogLevel=ERROR"
+          for i in $(seq 1 40); do
+            if [ -n "$HOST" ] && ssh $OPTS -p "$PORT" root@"$HOST" true 2>/dev/null; then T="-p $PORT root@$HOST"; break; fi
+            if [ -n "$PHOST" ] && ssh $OPTS -p "$PPORT" root@"$PHOST" true 2>/dev/null; then T="-p $PPORT root@$PHOST"; break; fi
+            sleep 15
+          done
+          test -n "${T:-}" || { echo "::error::SSH not reachable"; exit 1; }
+          echo "running=true" >> "$GITHUB_OUTPUT"
+          echo "target=$T" >> "$GITHUB_OUTPUT"
+          echo "opts=$OPTS" >> "$GITHUB_OUTPUT"
+
+      - name: Sync ops helper to instance (start / restart-8092)
+        if: steps.ssh.outputs.running == 'true' && (steps.cmd.outputs.cmd == 'start' || steps.cmd.outputs.cmd == 'restart-8092')
+        run: |
+          ssh ${{ steps.ssh.outputs.opts }} ${{ steps.ssh.outputs.target }} 'mkdir -p /workspace/imtx; cat > /workspace/imtx/ops_ctl.sh.new' < $OPS_DIR/ops_ctl.sh
+          ssh ${{ steps.ssh.outputs.opts }} ${{ steps.ssh.outputs.target }} 'bash -n /workspace/imtx/ops_ctl.sh.new && mv /workspace/imtx/ops_ctl.sh.new /workspace/imtx/ops_ctl.sh && chmod 755 /workspace/imtx/ops_ctl.sh'
+
+      - name: Run ops_ctl on instance
+        if: steps.ssh.outputs.running == 'true'
+        id: run
+        run: |
+          case "${{ steps.cmd.outputs.cmd }}" in
+            start) SUB=ensure-up ;; restart-8092) SUB=restart-8092 ;; *) SUB=status ;;
+          esac
+          OUT=$(ssh ${{ steps.ssh.outputs.opts }} ${{ steps.ssh.outputs.target }} "bash /workspace/imtx/ops_ctl.sh $SUB" 2>&1 | grep -v -e 'Welcome to vast' -e 'Have fun' || true)
+          echo "$OUT"
+          URL=$(echo "$OUT" | sed -n 's/^tunnel_url=//p' | head -1)
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          { echo "### ops_ctl.sh $SUB"; echo '```'; echo "$OUT"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "$OUT" | grep -q '^health_local=.*"ready": *true' || { echo "::error::8092 /health not ready"; exit 1; }
+
+      - name: Verify tunnel from runner
+        if: steps.ssh.outputs.running == 'true'
+        run: |
+          URL="${{ steps.run.outputs.url }}"
+          test -n "$URL" || { echo "::error::no tunnel URL"; exit 1; }
+          H=$(curl -s -m 20 "$URL/health" || true)
+          echo "$H"
+          { echo "### Túnel activo (SARAH_GPU_URL)"; echo ""; echo "**$URL**"; echo ""; echo "/health desde GitHub: \`$H\`"; } >> "$GITHUB_STEP_SUMMARY"
+          echo "$H" | grep -q '"ready": *true' || { echo "::error::tunnel /health not ready"; exit 1; }
+
+      - name: Stop instance (never destroy)
+        if: steps.cmd.outputs.cmd == 'stop'
+        run: |
+          python3 $OPS_DIR/vast_ctl.py stop
+          INFO=$(python3 $OPS_DIR/vast_ctl.py info)
+          { echo '### Vast (después de stop)'; echo '```json'; echo "$INFO"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "$INFO" | grep -q '"actual_status": "stopped"' || { echo "::error::instance not stopped"; exit 1; }
+
+      - name: Cleanup key
+        if: always()
+        run: rm -f ~/.ssh/sarah_gpu
