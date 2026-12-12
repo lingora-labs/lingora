@@ -1,0 +1,37 @@
+name: OD R4 protected regression — exact refs
+on:
+  push:
+    branches: [ae/7-7-gemini-autonomous-control]
+    paths: [.github/workflows/od-r4-protected-regression.yml]
+permissions:
+  contents: read
+jobs:
+  protected:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: fe47ca15635f710c7b8e9a1087bd6e8cbdfaec5f
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: f9d454ad3dba53990a5ef77715acb4ee6ce77e42
+          path: historical-probe-baseline
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify exact tree and explicitly import historical Git object
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^{tree})" = a167a8b51e00a1b54781c210e5624aff2d648635
+          test "$(git hash-object app/beta/voice/gemini-sarah-session.js)" = f5ac6afc3cf76bafd88cf7fd0ad333c691bd666c
+          test "$(git -C historical-probe-baseline rev-parse HEAD)" = f9d454ad3dba53990a5ef77715acb4ee6ce77e42
+          git fetch --no-tags ./historical-probe-baseline HEAD
+          git cat-file -e f9d454ad3dba53990a5ef77715acb4ee6ce77e42:app/beta/voice/gemini-sarah-session.js
+          npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5
+          node tools/p0a/level-a-probe.mjs
