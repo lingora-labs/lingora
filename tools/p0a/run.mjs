@@ -28,9 +28,11 @@ const PREVIEW=(process.env.LINGORA_P0A_PREVIEW||'https://lingora-git-ae-7-7-sol-
 const ONLY=(opt('scenarios','')||'').split(',').filter(Boolean)
 const MANUAL=argv.includes('--manual-native')
 const OD=argv.includes('--od-overlap')
-const OD_CANDIDATE='21b53c6431b67a439cbb7afbe035df608e8b396e',OD_BROKER='36613c2f2a90f28da30f9ce731151394d3f98ed9'
-if(OD&&PREVIEW!=='https://lingora-q6uzv8z6p-adolfobalaguer7-1860s-projects.vercel.app')throw Error('od_unapproved_preview')
-if(OD&&(!MANUAL||ONLY.length!==1||ONLY[0]!=='delegacion'||process.env.LINGORA_OD_LIVE_APPROVED!=='1'))throw Error('od_requires_explicit_approved_lab_ordinary_only')
+const OD_CANCEL=argv.includes('--od-r4-cancel')
+if(OD_CANCEL&&!OD)throw Error('od_r4_requires_od')
+const OD_CANDIDATE=OD_CANCEL?'efab6dd7781b769ff0b84adcde7f8fdd7891eda3':'21b53c6431b67a439cbb7afbe035df608e8b396e',OD_BROKER=OD_CANCEL?'dabe167d46692e5a0e8c9ca5436c53ee0d64f63d':'36613c2f2a90f28da30f9ce731151394d3f98ed9'
+if(OD&&PREVIEW!==(OD_CANCEL?'https://lingora-ncio8cvx4-adolfobalaguer7-1860s-projects.vercel.app':'https://lingora-q6uzv8z6p-adolfobalaguer7-1860s-projects.vercel.app'))throw Error('od_unapproved_preview')
+if(OD&&(!MANUAL||ONLY.length!==1||ONLY[0]!== (OD_CANCEL?'od_r4_cancellation':'delegacion')||process.env.LINGORA_OD_LIVE_APPROVED!=='1'))throw Error('od_requires_explicit_approved_lab_ordinary_only')
 const VERBATIM=argv.includes('--verbatim-probe')
 if(VERBATIM&&(!ONLY.length||ONLY.some(x=>!x.startsWith('fidelity_'))))throw Error('verbatim_probe_requires_synthetic_fidelity_only')
 const ACCESS=(process.env.LINGORA_P0A_ACCESS||(process.env.LINGORA_P0A_ACCESS_FILE?fs.readFileSync(process.env.LINGORA_P0A_ACCESS_FILE,'utf8'):'')).trim()
@@ -44,7 +46,7 @@ const SHA=git('rev-parse',REF+'^{commit}').trim()
 const protoSrc=git('show',SHA+':lib/voice/call/gemini-protocol.ts')
 const proto={};new Function('exports','module','require',ts.transpileModule(protoSrc,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText)(proto,{exports:proto},()=>{throw Error('unexpected import')})
 const vad={};new Function('exports','module','require',ts.transpileModule(git('show',SHA+':app/beta/voice/vad.ts'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText)(vad,{exports:vad},()=>{throw Error('unexpected VAD import')})
-let ctl=OD?fs.readFileSync(path.join(HERE,'od-controller-candidate.mjs'),'utf8'):git('show',SHA+':app/beta/voice/gemini-sarah-session.js')
+let ctl=OD?fs.readFileSync(path.join(HERE,OD_CANCEL?'od-controller-r4.mjs':'od-controller-candidate.mjs'),'utf8'):git('show',SHA+':app/beta/voice/gemini-sarah-session.js')
 const RET='return {start,stop,toggleMute,evidence:()=>evidence.slice()}'
 const micLine=ctl.split('\n').find(l=>l.includes('r.worklet.port.onmessage=e=>{'))
 if(!ctl.includes(RET)||!micLine)throw Error('controller shape changed; update tools/p0a/run.mjs hooks')
@@ -241,7 +243,7 @@ class SimRenderer{ // Timing stand-in for GeminiGpuOutput (no GPU). Plays PCM on
 async function session(name,script){
  rec=newRec(name);const R=rec
  const controller=makeController(p=>{R.ui.push({t:R.t(),...p,report:undefined});if(p.phase)R.ev('ui_phase',{phase:p.phase})},makeDelegate(()=>r),()=>null)
- const r={access:ACCESS,manual:MANUAL,odEnabled:OD,odOrdinary:OD&&name==='delegacion',metrics:{micChunks:0,micSamples:0,solCalls:0,solResults:0,audioChunks:0,discardedAudio:0,nativeInterruptions:0},mode:'sol-gpu',ready:false,interrupted:false,approved:false,sources:new Set(),calls:new Map(),next:0,
+ const r={access:ACCESS,manual:MANUAL,odEnabled:OD,odOrdinary:OD&&!OD_CANCEL&&name==='delegacion',...(OD_CANCEL?{odPolicy:()=>({reversible:true,state:{activeMode:'interact',tutorPhase:'guide',expectedResponseMode:'free',currentExercise:null,pronunciationActive:false}})}:{}),metrics:{micChunks:0,micSamples:0,solCalls:0,solResults:0,audioChunks:0,discardedAudio:0,nativeInterruptions:0},mode:'sol-gpu',ready:false,interrupted:false,approved:false,sources:new Set(),calls:new Map(),next:0,
   ctx:{sampleRate:48000,currentTime:0,close:async()=>{}},stream:{getTracks:()=>[],getAudioTracks:()=>[]}}
  R.controllerState=r
  r.gpu=new SimRenderer(p=>controller.__p0a.gpuPatch(r,p))
@@ -343,6 +345,10 @@ if(!completedManualPlayback(playbackControl,drained)||
  completedManualPlayback(playbackControl,[...drained,{ev:'renderer_push',t:49}])||
  completedManualPlayback(playbackControl,[{ev:'renderer_push',t:20}]))throw Error('manual_playback_completion_controls')
 const S={
+ od_r4_cancellation:{desc:'One real Gemini session; synthetic barge-in during simulated reversible Sol. No recovery retries.',sol:k=>k===1?{delayMs:7000,answer:'Respuesta cancelada que nunca debe reproducirse.'}:{delayMs:800,answer:ANSWERS[1]},
+  run:async c=>{await c.say(1);if(!await c.waitFor(()=>c.R.has('sol_dispatch')&&c.R.has('tool_call'),10000,'first_dispatch_and_actual_tool'))throw Error('od_cancellation_not_exercised');await c.sleep(1500);await c.say(2);if(!await c.waitFor(()=>c.played()===1,30000,'second_played'))throw Error('od_cancellation_second_not_played');await c.sleep(1500)},
+  exercised:R=>Boolean(R.sol[0]?.abortT!=null&&R.timeline.some(e=>e.ev==='student_start'&&e.utterance===2)),
+  pass:(o,c)=>{const {R,r}=o,m=r.metrics,tl=R.timeline,first=R.sol[0],second=R.sol[1],barge=tl.find(e=>e.ev==='student_start'&&e.utterance===2),tools=tl.filter(e=>e.ev==='tool_call'),results=tl.filter(e=>e.ev==='tool_response_result');const actualFirst=tools.find(e=>barge&&e.t<barge.t),actualSecond=tools.find(e=>barge&&e.t>barge.t);return Boolean(first&&second&&barge&&actualFirst&&actualSecond&&tools.length===2&&results.length===1&&results[0].id===actualSecond.id&&results[0].id!==actualFirst.id&&first.abortT>=barge.t&&first.outcome==='aborted_settled'&&first.endT<=second.dispatchT&&first.turnId!==second.turnId&&second.outcome==='resolved'&&R.sol.length===2&&r.turns.length===2&&r.turns[0].outcome!=='played'&&r.turns[1].outcome==='played'&&c.played===1&&c.noOverlap&&R.counts.setupComplete===1&&R.counts.toolErrors===0&&R.counts.playedUnauthorizedChunks===0&&R.counts.unauthorizedAudioChunks===0&&R.counts.providerErrors===0&&!m.odFailures&&!m.odUnexpectedTool&&!m.odAcousticFallbacks&&!m.nativeReplayAttempts&&!m.geminiReconnects&&m.odDispatched===2&&m.odCancelledAfterDispatch===1&&m.odCancelledInFlight===1&&R.closes.every(x=>x.code===1000))}},
  delegacion:{desc:'Dos intervenciones completas delegadas a Sol (800 ms), habladas solo tras toolResponse.',sol:()=>({delayMs:800}),
   run:async c=>{await c.say(1);await c.waitFor(()=>c.played()>=1,30000,'turn1_played');await c.sleep(1500);await c.say(2);await c.waitFor(()=>c.played()>=2,30000,'turn2_played');await c.sleep(1000)},
   pass:(o,c)=>c.played>=2},

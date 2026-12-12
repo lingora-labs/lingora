@@ -1,0 +1,65 @@
+name: OD R4 single synthetic live cancellation
+on:
+  push:
+    branches: [ae/7-7-gemini-autonomous-control]
+    paths: [.github/workflows/od-r4-live-cancel.yml]
+permissions:
+  contents: read
+concurrency:
+  group: od-r4-single-cancellation
+  cancel-in-progress: false
+jobs:
+  cancellation:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      LINGORA_P0A_PREVIEW: 'https://lingora-ncio8cvx4-adolfobalaguer7-1860s-projects.vercel.app'
+      LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
+      LINGORA_OD_LIVE_APPROVED: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: '70c5502d80076dc34c8564ab8076f725f959ca52'
+          path: protected-ref
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify exact R4 source, original and historical fixtures
+        run: |
+          set -euo pipefail
+          test -n "$LINGORA_P0A_ACCESS"
+          echo "::add-mask::$LINGORA_P0A_ACCESS"
+          git fetch --no-tags ./protected-ref HEAD
+          test "$(git rev-parse '70c5502d80076dc34c8564ab8076f725f959ca52^{tree}')" = a167a8b51e00a1b54781c210e5624aff2d648635
+          test "$(git hash-object app/beta/voice/gemini-sarah-session.js)" = f5ac6afc3cf76bafd88cf7fd0ad333c691bd666c
+          test "$(git hash-object tools/p0a/od-controller-r4.mjs)" = 3fc79ca91c768af44ef4d0912255c814be8b3e0d
+          test "$(git hash-object tools/p0a/wav/student1.wav)" = dfd325f9ca8e03efff0d047afaa71954bc8a8bb4
+          test "$(git hash-object tools/p0a/wav/student2.wav)" = 054f65b7ae75a084c19471290f0086d6410d1567
+          npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5
+          node --check tools/p0a/run.mjs
+          node --check tools/p0a/od-r4-cancel-report.mjs
+          node tools/p0a/od-controller-r4.test.mjs
+      - name: One real Gemini session, synthetic interruption, simulated Sol only
+        run: node tools/p0a/run.mjs --ref '70c5502d80076dc34c8564ab8076f725f959ca52' --scenarios od_r4_cancellation --manual-native --od-overlap --od-r4-cancel --out od-r4-cancel
+      - name: Preserve evidence and count OD-15
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p od-r4-cancel
+          if [ -n "$LINGORA_P0A_ACCESS" ] && grep -rlF -- "$LINGORA_P0A_ACCESS" od-r4-cancel >/dev/null 2>&1; then rm -rf od-r4-cancel; exit 1; fi
+          if grep -rlE 'auth_tokens/[A-Za-z0-9]' od-r4-cancel >/dev/null 2>&1; then rm -rf od-r4-cancel; exit 1; fi
+          node tools/p0a/od-r4-cancel-report.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: od-r4-live-cancel-evidence
+          path: od-r4-cancel
+          retention-days: 30
+          if-no-files-found: warn
