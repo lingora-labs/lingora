@@ -7,6 +7,7 @@ on:
       - .github/workflows/od-r4-offline.yml
 permissions:
   contents: read
+  actions: read
 jobs:
   offline:
     if: ${{ github.run_attempt == 1 }}
@@ -28,6 +29,13 @@ jobs:
           node --check tools/p0a/od-controller-r4.mjs
           node tools/p0a/od-controller-r4.test.mjs
           node tools/p0a/od-dispatch-contract.test.mjs
+      - name: Level A on exact restored tree
+        run: |
+          set -euo pipefail
+          git worktree add --detach /tmp/od-protected 70c5502d80076dc34c8564ab8076f725f959ca52
+          cd /tmp/od-protected
+          test "$(git rev-parse HEAD^{tree})" = a167a8b51e00a1b54781c210e5624aff2d648635
+          npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5
           node tools/p0a/level-a-probe.mjs
       - name: Export R4 diff
         if: always()
@@ -37,4 +45,50 @@ jobs:
         with:
           name: od-r4-diff
           path: od-r4.diff
+          retention-days: 30
+  blind-audio:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: od-live-evidence
+          run-id: 48968796821
+          github-token: ${{ github.token }}
+          path: od-live
+      - name: Pinned local CPU recognition
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y ffmpeg; fi
+          git clone --depth 1 --branch v1.7.6 https://github.com/ggml-org/whisper.cpp.git /tmp/whisper
+          test "$(git -C /tmp/whisper rev-parse HEAD)" = a8d002cfd879315632a579e73f0148d06959de36
+          curl --fail --location --silent --show-error --max-time 180 https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin -o /tmp/ggml-small.bin
+          echo '55356645c2b361a969dfd0ef2c5a50d530afd8d5  /tmp/ggml-small.bin' | sha1sum -c -
+          cmake -S /tmp/whisper -B /tmp/whisper/build -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=OFF -DWHISPER_BUILD_TESTS=OFF
+          cmake --build /tmp/whisper/build --config Release -j 2 --target whisper-cli
+          for pass in 1 2 3; do
+            for turn in 1 2; do
+              dir="od-live/pass-$pass/delegacion"
+              ffmpeg -nostdin -hide_banner -loglevel error -i "$dir/od-turn-$turn.wav" -ar 16000 -ac 1 -c:a pcm_s16le "$dir/asr-$turn.wav"
+              /tmp/whisper/build/bin/whisper-cli -m /tmp/ggml-small.bin -f "$dir/asr-$turn.wav" -l es -t 2 -nt -otxt -of "$dir/asr-$turn"
+            done
+          done
+      - name: Prepare blinded listening packet and separate restricted key
+        run: node tools/p0a/od-blind-packet.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: od05-listener-packet
+          path: od05-listeners
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: od05-engineering-key-do-not-share-with-listeners
+          path: od05-key.json
           retention-days: 30
