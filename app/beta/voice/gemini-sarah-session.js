@@ -291,7 +291,9 @@ function watchDelegation(r){
 // Active canonical focus is an acoustic request. Short voiced attempts must not
 // disappear solely because ASR failed to reproduce the target word. Long unrelated
 // utterances still follow the normal intent route; replay never creates evidence.
-function needsFocusedCapture(focus,acoustic,cap,turn,lexicalMatch){
+function needsFocusedCapture(focus,acoustic,cap,turn,lexicalMatch,transcript=''){
+  const normalized=String(transcript).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu,' ').trim().replace(/\s+/g,' ')
+  if(!lexicalMatch&&/^(vale|ok|okay|no entiendo|no comprendo|no se|si|no|gracias|entiendo|de acuerdo|otra vez|repite|i don t understand|i do not understand|thank you)$/.test(normalized))return false
   if(!focus||!cap||cap.turnId!==turn.id||!cap.complete||cap.overflow||!cap.voiced||!cap.frames.length)return false
   if(acoustic.status==='observed'&&acoustic.source==='current')return false
   return Boolean(lexicalMatch||(Number.isFinite(cap.ms)&&cap.ms<=2500&&acoustic.source==='current'))
@@ -466,7 +468,7 @@ async function askSol(r,call){
     // If the canonical exercise is explicitly present in the interpreted words,
     // a missing sensor report may be retried once before paying for a Tutor turn.
     // Lexical matching only routes the retry; it NEVER supplies acoustic evidence.
-    const focusedAttempt=needsFocusedCapture(focus,acoustic,cap,turn,Boolean(groundNativeFocus(focus,q)))
+    const focusedAttempt=needsFocusedCapture(focus,acoustic,cap,turn,Boolean(groundNativeFocus(focus,q)),q)
     if(!replay&&focusedAttempt&&r.ready&&!turn.replayAttempted&&!turn.replayOf&&!r.delegationTail&&r.calls.size===1){
       closeTurn(turn,'acoustic_retry');r.metrics.nativeAcousticRetries=(r.metrics.nativeAcousticRetries||0)+1
       settleTool(r,id,null,'cancelled');ctrl.abort();r.calls.delete(id);r.failedActivity=true;r.interrupted=true
