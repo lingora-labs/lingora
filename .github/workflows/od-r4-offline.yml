@@ -1,0 +1,40 @@
+name: OD R4 deterministic repair — no provider calls
+on:
+  push:
+    branches:
+      - ae/7-7-gemini-autonomous-control
+    paths:
+      - .github/workflows/od-r4-offline.yml
+permissions:
+  contents: read
+jobs:
+  offline:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: R4 deterministic checks
+        run: |
+          set -euo pipefail
+          test "$(git hash-object app/beta/voice/gemini-sarah-session.js)" = f5ac6afc3cf76bafd88cf7fd0ad333c691bd666c
+          test "$(git hash-object tools/p0a/od-controller-candidate.mjs)" = 3053ca0f2fe4fce6d3e785f1ce017f7ec2397704
+          npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5
+          node --check tools/p0a/od-controller-r4.mjs
+          node tools/p0a/od-controller-r4.test.mjs
+          node tools/p0a/od-dispatch-contract.test.mjs
+          node tools/p0a/level-a-probe.mjs
+      - name: Export R4 diff
+        if: always()
+        run: git diff --no-index -- tools/p0a/od-controller-candidate.mjs tools/p0a/od-controller-r4.mjs > od-r4.diff || test "$?" = 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: od-r4-diff
+          path: od-r4.diff
+          retention-days: 30
