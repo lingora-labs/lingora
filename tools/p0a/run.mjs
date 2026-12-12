@@ -27,6 +27,8 @@ const WAVDIR=path.resolve(opt('wav-dir',path.join(HERE,'wav')))
 const PREVIEW=(process.env.LINGORA_P0A_PREVIEW||'https://lingora-git-ae-7-7-sol-6-f0adca-adolfobalaguer7-1860s-projects.vercel.app').replace(/\/$/,'')
 const ONLY=(opt('scenarios','')||'').split(',').filter(Boolean)
 const MANUAL=argv.includes('--manual-native')
+const OD=argv.includes('--od-overlap')
+if(OD&&(!MANUAL||ONLY.length!==1||ONLY[0]!=='delegacion'||process.env.LINGORA_OD_LIVE_APPROVED!=='1'))throw Error('od_requires_explicit_approved_lab_ordinary_only')
 const VERBATIM=argv.includes('--verbatim-probe')
 if(VERBATIM&&(!ONLY.length||ONLY.some(x=>!x.startsWith('fidelity_'))))throw Error('verbatim_probe_requires_synthetic_fidelity_only')
 const ACCESS=(process.env.LINGORA_P0A_ACCESS||(process.env.LINGORA_P0A_ACCESS_FILE?fs.readFileSync(process.env.LINGORA_P0A_ACCESS_FILE,'utf8'):'')).trim()
@@ -40,7 +42,7 @@ const SHA=git('rev-parse',REF+'^{commit}').trim()
 const protoSrc=git('show',SHA+':lib/voice/call/gemini-protocol.ts')
 const proto={};new Function('exports','module','require',ts.transpileModule(protoSrc,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText)(proto,{exports:proto},()=>{throw Error('unexpected import')})
 const vad={};new Function('exports','module','require',ts.transpileModule(git('show',SHA+':app/beta/voice/vad.ts'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText)(vad,{exports:vad},()=>{throw Error('unexpected VAD import')})
-let ctl=git('show',SHA+':app/beta/voice/gemini-sarah-session.js')
+let ctl=OD?fs.readFileSync(path.join(HERE,'od-controller-candidate.mjs'),'utf8'):git('show',SHA+':app/beta/voice/gemini-sarah-session.js')
 const RET='return {start,stop,toggleMute,evidence:()=>evidence.slice()}'
 const micLine=ctl.split('\n').find(l=>l.includes('r.worklet.port.onmessage=e=>{'))
 if(!ctl.includes(RET)||!micLine)throw Error('controller shape changed; update tools/p0a/run.mjs hooks')
@@ -236,7 +238,7 @@ class SimRenderer{ // Timing stand-in for GeminiGpuOutput (no GPU). Plays PCM on
 async function session(name,script){
  rec=newRec(name);const R=rec
  const controller=makeController(p=>{R.ui.push({t:R.t(),...p,report:undefined});if(p.phase)R.ev('ui_phase',{phase:p.phase})},makeDelegate(()=>r),()=>null)
- const r={access:ACCESS,manual:MANUAL,metrics:{micChunks:0,micSamples:0,solCalls:0,solResults:0,audioChunks:0,discardedAudio:0,nativeInterruptions:0},mode:'sol-gpu',ready:false,interrupted:false,approved:false,sources:new Set(),calls:new Map(),next:0,
+ const r={access:ACCESS,manual:MANUAL,odEnabled:OD,odOrdinary:OD&&name==='delegacion',metrics:{micChunks:0,micSamples:0,solCalls:0,solResults:0,audioChunks:0,discardedAudio:0,nativeInterruptions:0},mode:'sol-gpu',ready:false,interrupted:false,approved:false,sources:new Set(),calls:new Map(),next:0,
   ctx:{sampleRate:48000,currentTime:0,close:async()=>{}},stream:{getTracks:()=>[],getAudioTracks:()=>[]}}
  R.controllerState=r
  r.gpu=new SimRenderer(p=>controller.__p0a.gpuPatch(r,p))
@@ -523,7 +525,7 @@ function analyse(name,o){
 }
 const median=a=>{const s=a.filter(x=>x!=null).sort((x,y)=>x-y);const mid=Math.floor(s.length/2);return !s.length?null:s.length%2?s[mid]:(s[mid-1]+s[mid])/2}
 
-const summary={ref:SHA,verbatimProbe:VERBATIM,manualNative:MANUAL,preview:new URL(PREVIEW).host,model:proto.GEMINI_MODEL,startedAt:new Date().toISOString(),sol:'SIMULATED (no OpenAI)',renderer:'timing stand-in (no GPU)',scenarios:[]}
+const summary={ref:SHA,odOverlap:OD,verbatimProbe:VERBATIM,manualNative:MANUAL,preview:new URL(PREVIEW).host,model:proto.GEMINI_MODEL,startedAt:new Date().toISOString(),sol:'SIMULATED (no OpenAI)',renderer:'timing stand-in (no GPU)',scenarios:[]}
 // Check the branch endpoint without minting a token or invoking a model.
 try{
  let check,meta;for(let attempt=0;attempt<72;attempt++){try{check=await realFetch(PREVIEW+'/api/call/gemini-lab-token',{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(15000)});meta=await check.json().catch(()=>null);if(check.ok&&meta?.revision===SHA&&meta?.model===proto.GEMINI_MODEL&&(!VERBATIM||meta?.verbatimProbe===true))break}catch{};await sleep(5000)}
