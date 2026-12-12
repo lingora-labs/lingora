@@ -1,0 +1,39 @@
+name: OD Sol canonical request and budget — offline
+on:
+  push:
+    branches: [ae/7-7-gemini-autonomous-control]
+    paths: [.github/workflows/od-sol-budget-offline.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  budget:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: od-live-evidence
+          run-id: 48968796821
+          github-token: ${{ github.token }}
+          path: od-live
+      - name: Capture real Tutor request with simulated SDK and local tokenizer
+        run: |
+          set -euo pipefail
+          npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5 js-tiktoken@1.0.21
+          node --check tools/p0a/od-sol-budget.mjs
+          node tools/p0a/od-sol-budget.test.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: od-sol-budget-report
+          path: od-sol-budget-report.json
+          retention-days: 30
+          if-no-files-found: warn
