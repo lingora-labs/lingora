@@ -1,0 +1,54 @@
+name: OD Sol real — CEO authorized two bounded generations
+on:
+  push:
+    branches: [ae/7-7-gemini-autonomous-control]
+    paths: [.github/workflows/od-sol-real-once.yml]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: od-sol-real-2026-12-12-once
+  cancel-in-progress: false
+jobs:
+  measure:
+    if: ${{ github.run_attempt == 1 }}
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: od-live-evidence
+          run-id: 48968796821
+          github-token: ${{ github.token }}
+          path: od-live
+      - name: Reconstruct exact previously counted request without provider credentials
+        run: |
+          set -euo pipefail
+          npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5 js-tiktoken@1.0.21
+          node tools/p0a/od-count-capture.mjs "$RUNNER_TEMP/od-gen.json"
+          echo "0d97599aeb3acf75df9af8c1eae18f8abfea023f8f07cf3f5bddfb679b8cb02b  $RUNNER_TEMP/od-gen.json" | sha256sum -c -
+          node --check tools/p0a/od-sol-real-once.mjs
+      - name: Single invocation, atomically claim before two generations
+        env:
+          LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
+          OD_CLAIM_TOKEN: ${{ github.token }}
+        run: node tools/p0a/od-sol-real-once.mjs
+      - name: Delete temporary synthetic request
+        if: always()
+        run: rm -f "$RUNNER_TEMP/od-gen.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: od-sol-real-result
+          path: od-sol-real-result.json
+          if-no-files-found: warn
+          retention-days: 30
