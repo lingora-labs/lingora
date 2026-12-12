@@ -40,7 +40,7 @@ def wait(status, timeout=900):
     t0 = time.time()
     while time.time() - t0 < timeout:
         cur = info()
-        if cur["actual_status"] == status:
+        if (cur["actual_status"] in ("exited", "stopped") and cur["intended_status"] == "stopped") if status == "stopped" else cur["actual_status"] == status:
             return cur
         time.sleep(15)
     sys.exit(f"timeout waiting for {status}; last={cur}")
