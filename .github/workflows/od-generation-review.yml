@@ -1,0 +1,35 @@
+name: OD stage 2 — durable claim offline review
+on:
+  push:
+    branches: [ae/7-7-gemini-autonomous-control]
+    paths: [.github/workflows/od-generation-review.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  review:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: od-live-evidence
+          run-id: 48968796821
+          github-token: ${{ github.token }}
+          path: od-live
+      - name: Reconstruct reviewed body and test one-use guard, no provider
+        run: |
+          set -euo pipefail
+          npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5 js-tiktoken@1.0.21
+          node tools/p0a/od-count-capture.mjs "$RUNNER_TEMP/od-gen.json"
+          node tools/p0a/od-sol-generation.test.mjs "$RUNNER_TEMP/od-gen.json"
+      - name: Delete temporary body
+        if: always()
+        run: rm -f "$RUNNER_TEMP/od-gen.json"
