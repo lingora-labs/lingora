@@ -15,7 +15,7 @@ async function checks(session,output){
   const lib=new Function('Image','performance','requestAnimationFrame',output.replace('export class','class')+'\nreturn {GeminiGpuOutput,sarahIdlePose,sarahPoseMatches,SARAH_POSE}')(
     MockImage,{now:()=>now},()=>1);
   const {GeminiGpuOutput:C,SARAH_POSE}=lib;
-  const paints=[],ctx={drawImage(...args){paints.push(args)},getImageData(x,y){const p=SARAH_POSE.find(p=>p[0]===x&&p[1]===y);return {data:p?[...p.slice(2),255]:[0,0,0,255]}}};
+  const paints=[],ctx={drawImage(...args){paints.push(args)},getImageData(x,y,w,h){const p=SARAH_POSE.find(p=>p[0]===x+(w-1)/2&&p[1]===y+(h-1)/2);return {data:Array.from({length:w*h},()=>p?[...p.slice(2),255]:[0,0,0,255]).flat()}}};
   const out=Object.assign(Object.create(C.prototype),{canvas:{width:512,height:512,getContext:()=>ctx},neutralImage:{width:512,height:512,close(){}},started:true,status(){},metrics:{},videoFailed:false,frozenMs:0});
   ok(out.showNeutral(1000)&&paints.length===1,'initial real neutral paint');out.showNeutral(1020);ok(paints.length===1,'idle rate bounded');
   out.showNeutral(1040);ok(paints.length===2&&out.metrics.neutralLocalFrames===1,'local idle motion paint');
