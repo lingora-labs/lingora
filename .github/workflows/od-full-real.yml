@@ -1,0 +1,57 @@
+name: OD three complete real Tutor and Gemini turns
+on:
+  push:
+    branches: [ae/7-7-gemini-autonomous-control]
+    paths: [.github/workflows/od-full-real.yml]
+permissions:
+  contents: read
+concurrency:
+  group: od-full-real-2026-12-12
+  cancel-in-progress: false
+jobs:
+  measure:
+    if: ${{ github.run_attempt == 1 }}
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 'acc65dbd7839122c3c1513007a5b98b738a7c4ea'
+          path: protected-full-ref
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify canonical code and check syntax
+        run: |
+          set -euo pipefail
+          git fetch --no-tags ./protected-full-ref HEAD
+          test "$(git hash-object server/mentors/mentor-engine.ts)" = 161a4a72213ee4ecdc81511190c5a32d0a6bd02f
+          test "$(git hash-object server/mentors/responses-transport.ts)" = 6016f42299a5c681e66bd573ae6cdc92410d17af
+          test "$(git hash-object app/beta/voice/gemini-sarah-session.js)" = f5ac6afc3cf76bafd88cf7fd0ad333c691bd666c
+          npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5
+          node --check tools/p0a/od-full-run.mjs
+          node --check tools/p0a/od-full-delegate.mjs
+      - name: One real conversation, three turns maximum
+        env:
+          LINGORA_P0A_PREVIEW: 'https://lingora-jl6zrkp1b-adolfobalaguer7-1860s-projects.vercel.app'
+          LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
+          OD_CLAIM_TOKEN: ${{ github.token }}
+        run: node tools/p0a/od-full-run.mjs --ref 'acc65dbd7839122c3c1513007a5b98b738a7c4ea' --scenarios full_real --manual-native --out od-full
+      - name: Extract measured rows, no retries
+        if: always()
+        run: node tools/p0a/od-full-report.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: od-full-real-evidence
+          path: od-full
+          retention-days: 30
+          if-no-files-found: warn
