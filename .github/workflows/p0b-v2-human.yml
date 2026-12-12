@@ -1,0 +1,48 @@
+name: P0B V2 frozen human corpus pilot
+on:
+  push:
+    branches: [ae/7-7-gemini-autonomous-control]
+    paths: [.github/workflows/p0b-v2-human.yml]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Stage public model and CPU dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check numpy==2.3.5 scipy==1.17.0 onnxruntime==1.23.2 kaldi-native-fbank==1.23.3 soundfile==0.14.0
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          git init --bare /tmp/pronunciada-source.git
+          git --git-dir=/tmp/pronunciada-source.git fetch --depth=1 --no-tags https://github.com/moglearn/pronunciada.git 8005a6295f2365088f6d562f9f613992b0091b73
+          mkdir -p /tmp/pron-source /tmp/pron-cache/models/zipa-small-crctc-500k
+          git --git-dir=/tmp/pronunciada-source.git archive FETCH_HEAD pronunciada LICENSE NOTICE | tar -x -C /tmp/pron-source
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 120 'https://huggingface.co/kimitonatsu/pronunciada/resolve/5859863ba5b627e5690c5ac707be723af2ea2f7f/zipa-small-crctc-500k/model.q4.onnx' -o /tmp/pron-cache/models/zipa-small-crctc-500k/model.q4.onnx
+          echo '17156f4e9342140d795fc24f65637a51109a0c5f4958771801f5fbfa4dc042d5  /tmp/pron-cache/models/zipa-small-crctc-500k/model.q4.onnx' | sha256sum -c -
+      - name: Dev partition, fixed candidate
+        env:
+          PYTHONPATH: /tmp/pron-source
+          PRONUNCIADA_CACHE: /tmp/pron-cache
+        run: python tools/p0a/p0b-v2-corpus.py dev
+      - name: Retained test partition, no changes or tuning
+        env:
+          PYTHONPATH: /tmp/pron-source
+          PRONUNCIADA_CACHE: /tmp/pron-cache
+        run: python tools/p0a/p0b-v2-corpus.py test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p0b-v2-human-results
+          path: v2-*-report.json
+          retention-days: 30
+          if-no-files-found: warn
