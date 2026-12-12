@@ -28,6 +28,8 @@ const PREVIEW=(process.env.LINGORA_P0A_PREVIEW||'https://lingora-git-ae-7-7-sol-
 const ONLY=(opt('scenarios','')||'').split(',').filter(Boolean)
 const MANUAL=argv.includes('--manual-native')
 const OD=argv.includes('--od-overlap')
+const OD_CANDIDATE='21b53c6431b67a439cbb7afbe035df608e8b396e',OD_BROKER='36613c2f2a90f28da30f9ce731151394d3f98ed9'
+if(OD&&PREVIEW!=='https://lingora-q6uzv8z6p-adolfobalaguer7-1860s-projects.vercel.app')throw Error('od_unapproved_preview')
 if(OD&&(!MANUAL||ONLY.length!==1||ONLY[0]!=='delegacion'||process.env.LINGORA_OD_LIVE_APPROVED!=='1'))throw Error('od_requires_explicit_approved_lab_ordinary_only')
 const VERBATIM=argv.includes('--verbatim-probe')
 if(VERBATIM&&(!ONLY.length||ONLY.some(x=>!x.startsWith('fidelity_'))))throw Error('verbatim_probe_requires_synthetic_fidelity_only')
@@ -171,7 +173,7 @@ function onOutgoing(conn,s){
  }
 }
 class TapWS extends RealWS{
- constructor(url){super(url);this.binaryType='arraybuffer';const conn=this.__conn=rec?++rec.conn:0
+ constructor(url){if(OD&&rec?.conn>=1)throw Error('od_no_reconnect');super(url);this.binaryType='arraybuffer';const conn=this.__conn=rec?++rec.conn:0
   rec?.ev('ws_connect',{conn})
   this.addEventListener('open',()=>rec?.ev('ws_open',{conn}))
   this.addEventListener('message',e=>{const s=typeof e.data==='string'?e.data:Buffer.from(e.data).toString('utf8');try{onProvider(conn,JSON.parse(s))}catch{rec?.ev('non_json_message',{conn})}})
@@ -185,6 +187,7 @@ async function labFetch(url,opts={}){
  if(typeof url!=='string'||!url.startsWith('/'))return realFetch(url,opts)
  let kind='other';try{const b=JSON.parse(opts.body||'{}');kind=b.metrics?'telemetry':b.recoverGemini?(b.resumeHandle?'token_resume':'token_fresh'):b.recoverGpu?'gpu':'token_initial_gpu'}catch{}
  if((VERBATIM||MANUAL)&&kind.startsWith('token')){const b=JSON.parse(opts.body);if(b.recoverGemini!==true||b.freeProject!==true)throw Error('verbatim_probe_requires_free_voice_only');opts={...opts,body:JSON.stringify({...b,verbatimProbe:true,...(MANUAL?{manualProbe:true}:{})})}}
+ if(OD){if(kind==='telemetry')return new Response(JSON.stringify({recorded:false}),{status:200});if(kind!=='token_fresh'||rec.odTokenRequested)throw Error('od_no_retry_or_gpu');rec.odTokenRequested=true;opts={...opts,body:JSON.stringify({...JSON.parse(opts.body),odProbe:OD_CANDIDATE})}}
  if(kind.startsWith('token'))lastTokenAt=Date.now()
  const t=rec?.t(),{keepalive,...o}=opts
  let res
@@ -204,7 +207,7 @@ function makeDelegate(getState){
  return (q,signal,acoustic,meta)=>{const R=rec,k=++n,cfg=solCfg(k),answer=cfg.answer??ANSWERS[(k-1)%ANSWERS.length],toolId=[...getState().calls].find(([,c])=>c.turn?.id===meta?.id)?.[0]
   if(!toolId)throw Error('missing_delegate_tool_correlation')
   R.activeSol++;R.maxConcurrentSol=Math.max(R.maxConcurrentSol,R.activeSol)
-  const entry={n:k,toolId,turnId:meta?.id,dispatchT:R.t(),intentChars:q.length,...((VERBATIM||MANUAL)?{verbatimAtDispatch:R.timeline.filter(e=>e.ev==='verbatim_input'&&e.conn===R.conn).map(e=>({text:e.text,t:e.t,startOffset:e.startOffset,endOffset:e.endOffset}))}:{}),...((R.name.startsWith('fidelity_')||R.name==='native_topic_switch')?{syntheticTutorInput:q.slice(0,1000)}:{}),acoustic:acoustic?.status,...(R.name.startsWith('pronunciation_')?{acousticReport:acoustic}:{}),cfg};R.sol.push(entry);R.ev('sol_dispatch',{n:k,toolId,turnId:meta?.id,delayMs:cfg.delayMs,cleanupMs:cfg.cleanupMs??0})
+  const entry={n:k,toolId,turnId:meta?.id,dispatchT:R.t(),intentChars:q.length,...((VERBATIM||MANUAL)?{verbatimAtDispatch:R.timeline.filter(e=>e.ev==='verbatim_input'&&e.conn===R.conn).map(e=>({text:e.text,t:e.t,startOffset:e.startOffset,endOffset:e.endOffset}))}:{}),...((R.name.startsWith('fidelity_')||R.name==='native_topic_switch')?{syntheticTutorInput:q.slice(0,1000)}:{}),acoustic:acoustic?.status,...(R.name.startsWith('pronunciation_')?{acousticReport:acoustic}:{}),cfg};if(OD){entry.odRaw=q;entry.odCanonical=answer}R.sol.push(entry);R.ev('sol_dispatch',{n:k,toolId,turnId:meta?.id,delayMs:cfg.delayMs,cleanupMs:cfg.cleanupMs??0})
   return new Promise((res,rej)=>{
    let done=false;const end=(fn,v,ev)=>{if(done)return;done=true;R.activeSol--;entry.endT=R.t();entry.outcome=ev;R.ev('sol_'+ev,{n:k});fn(v)}
    const timer=setTimeout(()=>end(res,cfg.focus!==undefined?{reply:answer,focus:cfg.focus}:answer,'resolved'),cfg.delayMs)
@@ -227,7 +230,7 @@ class SimRenderer{ // Timing stand-in for GeminiGpuOutput (no GPU). Plays PCM on
  constructor(patch){this.until=0;this.metrics={};this.patch=patch;this.speaking=false;this.timer=null}
  arm(){clearTimeout(this.timer);this.timer=setTimeout(()=>{if(!this.hasAudio&&this.speaking){this.speaking=false;rec.ev('renderer_drained');this.patch({phase:'listening'})}},Math.max(0,this.until-performance.now())+5)}
  get hasAudio(){return performance.now()<this.until}
- push(data,mime){const {buf,ms}=pcmMs(data,mime);const R=rec;R.counts.playedAudioMs+=ms;R.audio.played.push(buf);if(!R.controllerState?.approved||R.controllerState?.interrupted||R.controllerState?.approvedCall!==R.lastResultId){R.counts.playedUnauthorizedChunks++;R.ev('played_without_authorization',{ms:Math.round(ms)})}
+ push(data,mime){const {buf,ms}=pcmMs(data,mime);const R=rec;R.counts.playedAudioMs+=ms;R.audio.played.push(buf);if(OD){const id=R.controllerState?.approvedCall??'unapproved';const b=(R.odAudio??={})[id]??=((R.odAudio??={})[id]=[]);b.push(buf)}if(!R.controllerState?.approved||R.controllerState?.interrupted||R.controllerState?.approvedCall!==R.lastResultId){R.counts.playedUnauthorizedChunks++;R.ev('played_without_authorization',{ms:Math.round(ms)})}
   this.until=Math.max(performance.now(),this.until)+ms;R.ev('renderer_push',{ms:Math.round(ms)})
   if(!this.speaking){this.speaking=true;this.patch({phase:'speaking',playbackLeadMs:0})}this.arm()}
  interrupt(){const had=this.hasAudio;this.until=0;clearTimeout(this.timer);this.speaking=false;rec.ev('renderer_interrupt',{had});return had?1:0}
@@ -528,8 +531,8 @@ const median=a=>{const s=a.filter(x=>x!=null).sort((x,y)=>x-y);const mid=Math.fl
 const summary={ref:SHA,odOverlap:OD,verbatimProbe:VERBATIM,manualNative:MANUAL,preview:new URL(PREVIEW).host,model:proto.GEMINI_MODEL,startedAt:new Date().toISOString(),sol:'SIMULATED (no OpenAI)',renderer:'timing stand-in (no GPU)',scenarios:[]}
 // Check the branch endpoint without minting a token or invoking a model.
 try{
- let check,meta;for(let attempt=0;attempt<72;attempt++){try{check=await realFetch(PREVIEW+'/api/call/gemini-lab-token',{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(15000)});meta=await check.json().catch(()=>null);if(check.ok&&meta?.revision===SHA&&meta?.model===proto.GEMINI_MODEL&&(!VERBATIM||meta?.verbatimProbe===true))break}catch{};await sleep(5000)}
- if(meta?.revision!==SHA)throw Error('lab_endpoint_exact_revision_not_deployed')
+ let check,meta;for(let attempt=0;attempt<72;attempt++){try{check=await realFetch(PREVIEW+'/api/call/gemini-lab-token',{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(15000)});meta=await check.json().catch(()=>null);if(check.ok&&meta?.revision===(OD?OD_BROKER:SHA)&&meta?.model===proto.GEMINI_MODEL&&(!VERBATIM||meta?.verbatimProbe===true)&&(!OD||meta.odCandidate===OD_CANDIDATE&&Date.parse(meta.expiresAt)>Date.now()))break}catch{};await sleep(5000)}
+ if(meta?.revision!==(OD?OD_BROKER:SHA)||OD&&(meta?.odCandidate!==OD_CANDIDATE||!Number.isFinite(Date.parse(meta?.expiresAt))||Date.parse(meta.expiresAt)<=Date.now()))throw Error('lab_endpoint_exact_revision_not_deployed')
  if(VERBATIM&&meta?.verbatimProbe!==true)throw Error('lab_endpoint_verbatim_not_deployed')
  if(!check.ok||meta?.mode!=='private_access_link'||meta?.model!==proto.GEMINI_MODEL)throw Error('lab_endpoint_preflight_http_'+check.status)
  console.log('[lab endpoint verified]',summary.preview,meta.model)
@@ -542,7 +545,8 @@ for(const [name,sc] of Object.entries(S)){
  if(R.infrastructureError){summary.stopReason='lab_infrastructure_unavailable';summary.infrastructureError=R.infrastructureError;if(a.checks.noPlayedUnauthorized&&a.checks.noProtocolError){a.verdict='INCONCLUSO';a.pass=false;a.exercised=false}}
  const dir=path.join(OUT,name);fs.mkdirSync(dir,{recursive:true})
  for(const [k,v] of Object.entries(R.audio))if(v.length)writeWav(path.join(dir,`audio_${k}.wav`),v,24000)
- const doc={scenario:name,fidelity:R.fidelity??null,description:sc.desc,physicalProbe:R.physicalProbe??null,pronunciationSteps:R.pronunciationSteps??null,orphanProbe:R.orphanProbe??null,faultProbe:R.faultProbe??null,ref:SHA,startedAt:R.startedAt,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,derived:a.derived,error:o.error,counts:R.counts,closes:R.closes,labApi:R.lab,sol:R.sol,maxConcurrentSol:R.maxConcurrentSol,usage:R.usage||null,usageByConnection:R.usageByConnection??{},timings:a.timings,turns:a.turns,controllerMetrics:a.metrics,controllerEvidence:o.controller.evidence(),ui:R.ui.map(u=>({t:u.t,phase:u.phase,message:u.message})),timeline:R.timeline}
+ if(OD){for(const [i,e] of R.timeline.filter(e=>e.ev==='tool_response_result').entries()){const audio=R.odAudio?.[e.id];if(audio?.length)writeWav(path.join(dir,`od-turn-${i+1}.wav`),audio,24000)}}
+ const doc={scenario:name,odCandidate:OD?OD_CANDIDATE:null,odBroker:OD?OD_BROKER:null,fidelity:R.fidelity??null,description:sc.desc,physicalProbe:R.physicalProbe??null,pronunciationSteps:R.pronunciationSteps??null,orphanProbe:R.orphanProbe??null,faultProbe:R.faultProbe??null,ref:SHA,startedAt:R.startedAt,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,derived:a.derived,error:o.error,counts:R.counts,closes:R.closes,labApi:R.lab,sol:R.sol,maxConcurrentSol:R.maxConcurrentSol,usage:R.usage||null,usageByConnection:R.usageByConnection??{},timings:a.timings,turns:a.turns,controllerMetrics:a.metrics,controllerEvidence:o.controller.evidence(),ui:R.ui.map(u=>({t:u.t,phase:u.phase,message:u.message})),timeline:R.timeline}
  fs.writeFileSync(path.join(dir,'log.json'),JSON.stringify(doc,null,1))
  if((VERBATIM||MANUAL)&&R.fidelity){R.fidelity.transcriptEvents=R.timeline.filter(e=>e.ev==='verbatim_input');R.fidelity.lastConnection=R.conn}
  const row={scenario:name,fidelity:R.fidelity??null,physicalProbe:R.physicalProbe??null,pronunciationSteps:R.pronunciationSteps??null,spontaneousProof:a.verdict==='PASS'?spontaneousProof(o):null,orphanProbe:R.orphanProbe??null,faultProbe:R.faultProbe??null,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,error:o.error,played:a.derived.played,toolCalls:R.counts.toolCalls,toolResults:R.counts.toolResults,toolErrors:R.counts.toolErrors,toolCancellations:R.counts.toolCancellations,providerInterruptions:R.counts.interruptedEvents,unauthorizedProviderAudioMs:Math.round(R.counts.unauthorizedAudioMs),playedUnauthorizedChunks:R.counts.playedUnauthorizedChunks,discardedAudio:a.metrics.discardedAudio,providerErrors:R.counts.providerErrors,closes:R.closes.map(x=>x.code+(x.reason?':'+x.reason:'')),labApi:R.lab.map(x=>x.kind+':'+x.status+(x.error?':'+x.error:'')),outcomes:a.turns.map(t=>t.outcome+(t.failure?'/'+t.failure:'')),medianStudentEndToFirstAudioMs:median(a.timings.map(t=>t.studentEndToFirstAudioMs)),medianResultToFirstAudioMs:median(a.timings.map(t=>t.resultSentToFirstAudioMs)),medianStudentEndToToolCallMs:median(a.timings.map(t=>t.studentEndToToolCallMs)),timings:a.timings,maxTutorCleanupWaitMs:a.metrics.maxTutorCleanupWaitMs??null,geminiReconnects:a.metrics.geminiReconnects??0}

@@ -1,0 +1,77 @@
+name: OD live approved 21b53c6 — three sessions only
+on:
+  push:
+    branches:
+      - ae/7-7-gemini-autonomous-control
+    paths:
+      - .github/workflows/od-live-approved.yml
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: od-live-approved-21b53c6
+  cancel-in-progress: false
+jobs:
+  live:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      LINGORA_P0A_PREVIEW: 'https://lingora-q6uzv8z6p-adolfobalaguer7-1860s-projects.vercel.app'
+      LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
+      LINGORA_OD_LIVE_APPROVED: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: od-controller-review-diff
+          run-id: 48966580076
+          github-token: ${{ github.token }}
+          path: approved-diff
+      - name: Verify exact approved candidate by reconstructing declared diff
+        run: |
+          set -euo pipefail
+          test -n "$LINGORA_P0A_ACCESS"
+          echo "::add-mask::$LINGORA_P0A_ACCESS"
+          test "$(git hash-object app/beta/voice/gemini-sarah-session.js)" = f5ac6afc3cf76bafd88cf7fd0ad333c691bd666c
+          test "$(git hash-object tools/p0a/od-controller-candidate.mjs)" = 3053ca0f2fe4fce6d3e785f1ce017f7ec2397704
+          git show fe47ca15635f710c7b8e9a1087bd6e8cbdfaec5f:app/beta/voice/gemini-sarah-session.js > /tmp/od-original
+          patch --batch --forward /tmp/od-original -o /tmp/od-reconstructed < approved-diff/od-controller.diff
+          cmp /tmp/od-reconstructed tools/p0a/od-controller-candidate.mjs
+          test "$(git hash-object tools/p0a/wav/student1.wav)" = dfd325f9ca8e03efff0d047afaa71954bc8a8bb4
+          test "$(git hash-object tools/p0a/wav/student2.wav)" = 054f65b7ae75a084c19471290f0086d6410d1567
+          npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5
+          node --check tools/p0a/run.mjs
+          node --check tools/p0a/od-live-report.mjs
+          node tools/p0a/od-controller-integration.test.mjs
+      - name: Three sessions with simulated Sol, stop on first failure, no reconnect
+        run: |
+          set -euo pipefail
+          mkdir -p od-live
+          for pass in 1 2 3; do
+            echo "PASS_INDEX=$pass"
+            node tools/p0a/run.mjs --ref 'fe47ca15635f710c7b8e9a1087bd6e8cbdfaec5f' --scenarios delegacion --manual-native --od-overlap --out "od-live/pass-$pass"
+            node tools/p0a/od-live-report.mjs od-live "$pass"
+            if [ "$pass" -lt 3 ]; then sleep 12; fi
+          done
+      - name: Export all observed rows and apply absolute latency gate
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p od-live
+          if [ -n "$LINGORA_P0A_ACCESS" ] && grep -rlF -- "$LINGORA_P0A_ACCESS" od-live >/dev/null 2>&1; then rm -rf od-live; exit 1; fi
+          if grep -rlE 'auth_tokens/[A-Za-z0-9]' od-live >/dev/null 2>&1; then rm -rf od-live; exit 1; fi
+          node tools/p0a/od-live-report.mjs od-live
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: od-live-evidence
+          path: od-live
+          retention-days: 30
+          if-no-files-found: warn
