@@ -1,7 +1,7 @@
 name: Sarah GPU ops (lab)
 # Control plane for Sarah's GPU (Vast instance 64758901, IMTalker 8092) from GitHub, no agent needed.
 # Launch: push a commit to the lab branch whose gpu/sarah-imtalker/OPS_CMD first line is one of:
-#   status | start | restart-8092 | stop
+#   status | start | restart-8092 | stop | health
 # Never destroys, never touches 64609434, never deploys to main/production.
 on:
   push:
@@ -32,8 +32,8 @@ jobs:
         run: |
           CMD=$(head -n1 gpu/sarah-imtalker/OPS_CMD | tr -d '[:space:]')
           case "$CMD" in
-            status|start|restart-8092|stop) ;;
-            *) echo "::error::OPS_CMD '$CMD' not allowed (status|start|restart-8092|stop)"; exit 1 ;;
+            status|start|restart-8092|stop|health) ;;
+            *) echo "::error::OPS_CMD '$CMD' not allowed (status|start|restart-8092|stop|health)"; exit 1 ;;
           esac
           echo "cmd=$CMD" >> "$GITHUB_OUTPUT"
           echo "## Sarah GPU ops: \`$CMD\` (instance 64758901)" >> "$GITHUB_STEP_SUMMARY"
@@ -112,6 +112,20 @@ jobs:
           { echo "### Túnel activo (SARAH_GPU_URL)"; echo ""; echo "**$URL**"; echo ""; echo "/health desde GitHub: \`$H\`"; } >> "$GITHUB_STEP_SUMMARY"
           echo "$H" | grep -q '"ready": *true' || { echo "::error::tunnel /health not ready"; exit 1; }
 
+      - name: Bounded real video probe (only if idle, existing fixture)
+        if: steps.cmd.outputs.cmd == 'health' && steps.ssh.outputs.running == 'true'
+        run: |
+          set -euo pipefail
+          tar -cf - -C gpu/sarah-imtalker/ops video_probe.py -C "$GITHUB_WORKSPACE/tools/p0a/wav" student1.wav | ssh ${{ steps.ssh.outputs.opts }} ${{ steps.ssh.outputs.target }} 'set -eu; T=$(mktemp -d /tmp/sarah-probe.XXXXXX); trap "rm -rf -- \"$T\"" EXIT; tar -xf - -C "$T"; timeout 80 /workspace/imt_venv/bin/python "$T/video_probe.py" "$T/student1.wav"' | tee /tmp/sarah-video-probe.log
+          grep '^SARAH_VIDEO_PROBE ' /tmp/sarah-video-probe.log | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -Eq '"status":"(PASS|SKIPPED_BUSY)"' /tmp/sarah-video-probe.log
+
+      - name: Fail closed when video probe requested on stopped GPU
+        if: steps.cmd.outputs.cmd == 'health' && steps.ssh.outputs.running != 'true'
+        run: |
+          echo "::error::GPU not running; no video probe performed"
+          exit 1
+
       - name: Stop instance (never destroy)
         if: steps.cmd.outputs.cmd == 'stop'
         run: |
@@ -119,6 +133,10 @@ jobs:
           INFO=$(python3 $OPS_DIR/vast_ctl.py info)
           { echo '### Vast (después de stop)'; echo '```json'; echo "$INFO"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "$INFO" | grep -q '"actual_status": "stopped"' || { echo "::error::instance not stopped"; exit 1; }
+
+      - name: Stop on failed new start
+        if: failure() && steps.cmd.outputs.cmd == 'start' && steps.before.outputs.status != '' && steps.before.outputs.status != 'running'
+        run: python3 $OPS_DIR/vast_ctl.py stop
 
       - name: Cleanup key
         if: always()
