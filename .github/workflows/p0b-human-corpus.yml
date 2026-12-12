@@ -1,0 +1,34 @@
+name: P0B human lexical contrasts — existing corpus
+on:
+  push:
+    branches: [ae/7-7-gemini-autonomous-control]
+    paths: [.github/workflows/p0b-human-corpus.yml]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verify frozen V1 and install CPU dependencies
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tools/p0a/p0b-stress-detector.py)" = 09202d9840e2236ecada3e9405afae28c2f3ba8e
+          python -m pip install --disable-pip-version-check numpy==2.3.5 scipy==1.17.0
+          ffmpeg -version | head -1
+      - name: Select matched speakers and evaluate existing public human clips
+        run: python tools/p0a/p0b-human-corpus.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p0b-human-contrast-report
+          path: human-contrast-report.json
+          if-no-files-found: warn
+          retention-days: 30
