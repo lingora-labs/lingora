@@ -1,0 +1,39 @@
+name: OD offline evidence — existing transcript gate
+on:
+  push:
+    branches:
+      - ae/7-7-gemini-autonomous-control
+    paths:
+      - .github/workflows/od-offline-evidence.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: p0c-matched-delegation-evidence
+          run-id: 48739737086
+          github-token: ${{ github.token }}
+          path: p0c-matched
+      - name: Replay existing verifiedWords gate, no live calls
+        run: |
+          node --check tools/p0a/od-offline-replay.mjs
+          node tools/p0a/od-offline-replay.mjs p0c-matched
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: od-offline-report
+          path: od-replay-report.json
+          retention-days: 30
+          if-no-files-found: warn
