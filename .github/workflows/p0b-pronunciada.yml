@@ -1,0 +1,59 @@
+name: P0B Pronunciada frozen bank — isolated CPU
+on:
+  push:
+    branches: [ae/7-7-gemini-autonomous-control]
+    paths: [.github/workflows/p0b-pronunciada.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    if: ${{ github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: p0b-local-synthetic-evidence
+          run-id: 48966580076
+          github-token: ${{ github.token }}
+          path: frozen-bank
+      - name: Stage public files only, no candidate execution
+        run: |
+          set -euo pipefail
+          mkdir -p stage/source stage/wheels stage/model results
+          git init --bare /tmp/pronunciada-source.git
+          git --git-dir=/tmp/pronunciada-source.git fetch --depth=1 --no-tags https://github.com/moglearn/pronunciada.git 8005a6295f2365088f6d562f9f613992b0091b73
+          test "$(git --git-dir=/tmp/pronunciada-source.git rev-parse FETCH_HEAD)" = 8005a6295f2365088f6d562f9f613992b0091b73
+          git --git-dir=/tmp/pronunciada-source.git archive FETCH_HEAD pronunciada LICENSE NOTICE docs/LICENSING.md pyproject.toml | tar -x -C stage/source
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 'https://huggingface.co/kimitonatsu/pronunciada/resolve/5859863ba5b627e5690c5ac707be723af2ea2f7f/zipa-small-crctc-500k/model.q4.onnx' -o stage/model/model.q4.onnx
+          echo '17156f4e9342140d795fc24f65637a51109a0c5f4958771801f5fbfa4dc042d5  stage/model/model.q4.onnx' | sha256sum -c -
+          python3 tools/p0a/p0b-pronunciada-eval.py frozen-bank stage/bank results prepare
+          cp tools/p0a/p0b-pronunciada-blind.py stage/bench.py
+          docker pull python:3.11-slim
+          docker image inspect python:3.11-slim --format '{{.Id}} {{join .RepoDigests " "}}' > results/image.txt
+          docker run --rm --mount type=bind,source="$PWD/stage/wheels",target=/wheels python:3.11-slim python -m pip download --disable-pip-version-check --only-binary=:all: -d /wheels 'numpy==2.3.5' 'onnxruntime==1.23.2' 'kaldi-native-fbank>=1.18' 'soundfile>=0.12'
+          sha256sum stage/wheels/* > results/wheels.sha256
+          sha256sum stage/source/pronunciada/data/prosody/stress_v3.* > results/stress-weights.sha256
+          chmod -R a+rX stage
+          chmod 777 results
+      - name: Run candidate without network or secrets, label-free input
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 --pids-limit 128 --memory 4g --cpus 2 --tmpfs /tmp:rw,exec,nosuid,size=2g --mount type=bind,source="$PWD/stage",target=/input,readonly --mount type=bind,source="$PWD/results",target=/output -e HOME=/tmp -e PRONUNCIADA_CACHE=/tmp/cache -e PYTHONPATH=/input/source python:3.11-slim sh -ec 'mkdir -p /tmp/cache/models/zipa-small-crctc-500k; cp /input/model/model.q4.onnx /tmp/cache/models/zipa-small-crctc-500k/; python -m pip install --disable-pip-version-check --no-index --find-links=/input/wheels --target=/tmp/deps numpy onnxruntime kaldi-native-fbank soundfile; PYTHONPATH=/input/source:/tmp/deps python /input/bench.py' > /tmp/pronunciada-untrusted.log 2>&1
+      - name: Evaluate frozen labels outside candidate sandbox
+        run: python3 tools/p0a/p0b-pronunciada-eval.py frozen-bank stage/bank results evaluate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p0b-pronunciada-comparison
+          path: |
+            results/comparison.json
+            results/image.txt
+            results/wheels.sha256
+            results/stress-weights.sha256
+          retention-days: 30
+          if-no-files-found: warn
