@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { timingSafeEqual, createHash } from 'node:crypto'
 import { GEMINI_BRANCH } from '../../../../lib/voice/call/gemini-protocol'
-import { REALTIME_URL, STT_MODEL, wsProtocols, CALL_SAMPLE_RATE } from '../../../../lib/voice/call/protocol'
+import { REALTIME_URL, STT_MODEL, wsProtocols, CALL_SAMPLE_RATE, sttSessionConfig } from '../../../../lib/voice/call/protocol'
 // LAB-ONLY measurement (DAE, CEO-authorized < $1, 13 Dec 2026). Streams a synthetic PCM clip to gpt-live-transcribe
 // in real time and returns timings only. Preview of the lab branch; PIN-gated; bounded size and rate.
 export const runtime='nodejs'
@@ -36,6 +36,31 @@ export async function POST(req:NextRequest){
   if(typeof body.credential!=='string'||body.credential.length>256||!pinOk(body.credential))return reply({error:'lingora_access_denied'},401)
   const key=process.env.OPENAI_API_KEY?.trim()
   if(!key)return reply({error:'unconfigured'},503)
+  if(body.mode==='ek_probe'){ // DAE 13 Dec: why does an ephemeral secret get close 3000 on the transcription socket? Tries URL variants. No audio sent.
+    if(Date.now()-last<3000)return reply({error:'rate_limited'},429)
+    last=Date.now()
+    const out:Record<string,unknown>[]=[]
+    for(const [name,url,cfgMode] of [['A_intent_min','wss://api.openai.com/v1/realtime?intent=transcription','min'],['B_model','wss://api.openai.com/v1/realtime?model=gpt-live-transcribe','min'],['C_plain','wss://api.openai.com/v1/realtime','min'],['D_intent_full','wss://api.openai.com/v1/realtime?intent=transcription','full']] as const){
+      const cfg=cfgMode==='full'?sttSessionConfig('es'):{type:'transcription',audio:{input:{transcription:{model:STT_MODEL}}}}
+      const mr=await fetch('https://api.openai.com/v1/realtime/client_secrets',{method:'POST',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify({expires_after:{anchor:'created_at',seconds:60},session:cfg})})
+      const mj=await mr.json().catch(()=>({})) as {value?:string;error?:{message?:string}}
+      const rec:Record<string,unknown>={name,mint:mr.status,mintError:mj.error?.message?.slice(0,200)}
+      if(typeof mj.value==='string'){
+        const WS=(globalThis as unknown as {WebSocket:new(u:string,p?:string[])=>any}).WebSocket
+        const evs:string[]=[]
+        await new Promise<void>(resolve=>{
+          const ws=new WS(url,wsProtocols(mj.value!));const timer=setTimeout(()=>{try{ws.close()}catch{};rec.result='timeout_open';resolve()},4000)
+          ws.onopen=()=>{rec.opened=true;setTimeout(()=>{rec.result=rec.closed?rec.result:'still_open_2s';try{ws.close()}catch{};clearTimeout(timer);resolve()},2000)}
+          ws.onmessage=(m:{data:string})=>{try{const j=JSON.parse(String(m.data));evs.push(String(j.type)+(j.type==='error'?':'+JSON.stringify(j.error||{}).slice(0,200):''))}catch{}}
+          ws.onclose=(e:{code:number;reason:string})=>{rec.closed={code:e.code,reason:String(e.reason||'').slice(0,200)};rec.result=rec.result??'closed';clearTimeout(timer);resolve()}
+          ws.onerror=()=>{evs.push('ws_error')}
+        })
+        rec.events=evs.slice(0,8)
+      }
+      out.push(rec)
+    }
+    return reply({ek_probe:out})
+  }
   if(typeof body.pcm!=='string')return reply({error:'invalid_request'},400)
   const mode=(['commit_end','server_vad','periodic','late_commit'].includes(String(body.mode))?body.mode:'commit_end') as Mode
   const periodMs=Math.min(2000,Math.max(300,Number(body.periodMs)||800))

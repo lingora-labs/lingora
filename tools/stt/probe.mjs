@@ -9,6 +9,10 @@ const PHRASES=[
 function clip(text){fs.writeFileSync('/tmp/p.txt',text);execFileSync('espeak',['-v','es','-s','150','-w','/tmp/p.wav','-f','/tmp/p.txt']);execFileSync('ffmpeg',['-v','error','-y','-i','/tmp/p.wav','-ar','24000','-ac','1','-f','s16le','/tmp/p.pcm']);return fs.readFileSync('/tmp/p.pcm').toString('base64')}
 // wait for Preview to serve the revision
 for(let i=0;i<60;i++){try{const r=await fetch(PREVIEW+'/api/call/stt-lab');if(r.ok){const j=await r.json();if(!SHA||(j.revision||'').startsWith(SHA.slice(0,7)))break}}catch{};await new Promise(r=>setTimeout(r,10000));if(i==59){console.log('PREVIEW_NOT_READY');process.exit(3)}}
+if(fs.readFileSync('tools/stt/RUN','utf8').includes('ek_probe')){
+  const r=await fetch(PREVIEW+'/api/call/stt-lab',{method:'POST',headers:{'Content-Type':'application/json',Origin:new URL(PREVIEW).origin},body:JSON.stringify({credential:ACCESS,mode:'ek_probe'})})
+  console.log('EK_PROBE',r.status,JSON.stringify(await r.json()));process.exit(0)
+}
 const out=[]
 const plan=[]
 for(const [n] of PHRASES)for(const mode of ['late_commit'])for(let k=0;k<(n==='short'?4:3);k++)plan.push([n,mode,k])
