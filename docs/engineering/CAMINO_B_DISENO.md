@@ -32,3 +32,9 @@ Fuentes: batería 49121699619 (cierre→Sol 0,79–0,89; resultado→audio 0,43)
 - Despacho anticipado: cada generación cancelada factura entrada (≈$0,0256 reserva). Tope: una generación especulativa por turno, no por parcial.
 - Voz sintética en pruebas: la transcripción parcial real de Gemini con voz humana no está medida.
 - Todas las cifras de la columna "con palancas" son proyecciones.
+
+## 6. CORRECCIÓN 13 dic 19:05 (auditoría AE `8ae5945`, 128 turnos, 4 baterías)
+- **Gemini no entrega ninguna transcripción antes del cierre del turno** (0/128; primera a 1.060 ms del fin acústico, mediana 1.105 ms, un solo evento por turno). La hipótesis "texto disponible a 350 ms" de la sección 2 queda **REFUTADA con la configuración actual**; la columna "con palancas" (≈3,5 s) NO es alcanzable así.
+- Cadena medida (desde fin acústico, voz sintética): cierre 0,92 → transcripción 1,10 → Willy empieza ≈1,7 (605 ms después de la transcripción) → primer audio ≈3,25 con Sol simulado de 0,8 s.
+- Suelo realista de A hoy con Sol real y cara: ≈4,9 s; quitando la espera de 250 ms de `verifiedWords` (si Gemini no marca `finished`), ≈4,6 s.
+- Palanca real pendiente: **transcripción temprana** (otro oído) o eliminar espera residual. El despacho anticipado no se construye hasta demostrar transcripciones parciales tempranas.
