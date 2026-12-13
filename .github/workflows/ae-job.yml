@@ -1,0 +1,26 @@
+name: AE job runner (offline, no secrets, no provider)
+# CEO-authorized 2026-12-13 15:13. AE pushes tools/ae/job.sh; the runner executes it and commits tools/ae/job-result.txt.
+on:
+  push:
+    branches: [ae/7-7-sarah-p-gate-offline]
+    paths: [tools/ae/job.sh]
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - name: Run job.sh (no repository secrets exposed, no provider keys)
+        run: |
+          set +e
+          { echo "# job.sh @ $GITHUB_SHA"; env -i PATH="$PATH" HOME="$HOME" bash tools/ae/job.sh; echo "# exit $?"; } 2>&1 | tail -c 60000 > /tmp/job-result.txt
+          cat /tmp/job-result.txt
+      - name: Publish result (only tools/ae/job-result.txt)
+        run: |
+          cp /tmp/job-result.txt tools/ae/job-result.txt
+          git config user.name "AE job runner"; git config user.email "adolfobalaguer7@gmail.com"
+          git add tools/ae/job-result.txt && git commit -m "ae-job result for $GITHUB_SHA [skip vercel]" && git pull -q --rebase origin ae/7-7-sarah-p-gate-offline && git push origin HEAD:ae/7-7-sarah-p-gate-offline
