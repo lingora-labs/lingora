@@ -436,7 +436,9 @@ async function askSol(r,call){
         closeTurn(turn,'no_delegation');turn.failure='replay_unverified';settleTool(r,id,null,'cancelled');replayFailure(r,replay);return
       }
     }
-    if(!await waitForTurn(ctrl.signal,Math.max(nativeDispatchDelay(r.activityEndedAt,performance.now()),r.manual?350:0)))return
+    // L2 (DAE, 13 Dec): no fixed 350 ms end guard. The turn ledger makes an early dispatch reversible:
+    // if the student resumes, the call is cancelled and nothing is spoken or written.
+    if(!await waitForTurn(ctrl.signal,0))return
     if(current!==r||r.calls.get(id)!==ctrl||r.activityOpen){if(r.calls.get(id)===ctrl)cancel(r,[id],'activity_start',r.activityOpen);return}
     if(r.manual){
       const words=replay?.transport==='complete_audio'&&replay.completeSent&&replay.activityId===turn.id&&turn.replayOf===replay.originalId&&replay.verifiedInput?replay.verifiedInput:await verifiedWords(r,turn,ctrl.signal)

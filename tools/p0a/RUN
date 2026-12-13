@@ -1,1 +1,1 @@
-R2 + R3 (DAE, 2026-12-13) after JSDoc type fix: full regression/build verified locally. Live battery on lab Preview at this revision. Sol simulated, no GPU, no OpenAI. Compare with run 49086534812.
+L2 early dispatch (DAE, 2026-12-13): 350 ms end guard removed; reversible via turn ledger. Live battery on lab Preview. Sol simulated, no GPU, no OpenAI. Compare with run 49095715421.

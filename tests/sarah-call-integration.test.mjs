@@ -11,7 +11,7 @@ test('R4 eight sequential real controller turns, zero provider latency',async()=
  let pushes=0,unauthorized=0,delay=0
  const ctl=make(source,clock,async()=>{calls.push(clock.now);if(delay)await new Promise(resolve=>clock.tasks.set(++clock.seq,{fn:resolve,at:clock.now+delay}));return 'respuesta canonica'})
  const r={manual:true,ready:true,metrics:{solCalls:0,solResults:0,discardedAudio:0,audioChunks:0},calls:new Map(),approved:false,interrupted:false,gpu:{hasAudio:false,sources:new Set(),interrupt(){return 0},push(){pushes++;if(!r.approved||r.interrupted)unauthorized++},endTurn(){}},ws:{readyState:1,send:s=>wire.push(JSON.parse(s))}}
- const flush=async()=>{for(let i=0;i<80;i++)await Promise.resolve()}
+ const flush=async()=>{for(let i=0;i<2000;i++)await Promise.resolve()}
  const advance=async ms=>{const end=clock.now+ms;for(;;){const next=[...clock.tasks].filter(x=>x[1].at<=end).sort((a,b)=>a[1].at-b[1].at)[0];if(!next)break;clock.tasks.delete(next[0]);clock.now=next[1].at;next[1].fn();await flush()}clock.now=end;await flush()}
  const audio=()=>ctl.inject(r,{serverContent:{modelTurn:{parts:[{inlineData:{data:'AAAA',mimeType:'audio/pcm;rate=24000'}}]}}})
  const begin=()=>{if(!r.activityOpen)ctl.activity(r,'ACTIVITY_START');r.localInput={turn:r.activityTurn,parts:['Hola'],last:clock.now,finished:true};ctl.activity(r,'ACTIVITY_END');return r.activityTurn}
@@ -19,9 +19,9 @@ test('R4 eight sequential real controller turns, zero provider latency',async()=
   delay=i===4?15000:i===6||i===7?1000:0
   const t=begin(),end=clock.now,prior=calls.length,priorPush=pushes,id='turn-'+i
   ctl.inject(r,{toolCall:{functionCalls:[{id,name:'consultar_sol',args:{intent:'Hola',acoustic:{status:'not_requested',source:'current'}}}]}})
-  await advance(350)
+  await flush();await advance(350)
   const dispatch=calls[prior]
-  if(i===4){await advance(7999);assert.equal(t.outcome,undefined);await advance(1);audio();await advance(7000)}
+  if(i===4){await advance(7999-(clock.now-dispatch));assert.equal(t.outcome,undefined);await advance(1);audio();await advance(7000)}
   else if(i===6){ctl.activity(r,'ACTIVITY_START');audio();await advance(1000)}
   else if(i===7){ctl.inject(r,{toolCallCancellation:{ids:[id]}});audio();await advance(1000)}
   else {audio();/* Simulated renderer playback-start receipt. */t.playbackMs=t.firstAudioMs;ctl.inject(r,{serverContent:{turnComplete:true}})}

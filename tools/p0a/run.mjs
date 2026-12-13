@@ -364,7 +364,8 @@ const S={
  cancelacion_antes_de_despacho:{desc:'Interrupción inmediata tras toolCall (ventana de guarda 350 ms / Sol 3 s).',sol:k=>k===1?{delayMs:3000}:{delayMs:800},
   run:async c=>{await c.say(3);await c.waitFor(()=>c.R.has('tool_call'),30000,'tool_call');await c.say(4);await c.waitFor(()=>c.played()>=1,35000,'next_played');await c.sleep(4000)},
   exercised:beforeDispatch,
-  pass:(o,c)=>c.firstToolNeverDispatched&&c.firstToolNoResult&&c.playedAfterStudent(4)&&c.noOverlap},
+  // DAE 13 Dec (L2): early dispatch is reversible; a resumed turn may cancel an already dispatched call. Required: no result, no audio, next turn answered.
+  pass:(o,c)=>c.firstToolNoResult&&c.playedAfterStudent(4)&&c.noOverlap},
  sol_lento_7s:{desc:'Sol responde a los 7 s; respuesta autorizada reproducida y turno siguiente OK.',sol:k=>k===1?{delayMs:7000}:{delayMs:800},
   run:async c=>{await c.say(4);await c.waitFor(()=>c.played()>=1,50000,'slow_played');await c.sleep(1500);await c.say(2);await c.waitFor(()=>c.played()>=2,30000,'next_played');await c.sleep(1000)},
   pass:(o,c)=>c.played>=2&&o.R.sol[0]?.outcome==='resolved'&&hasResult(o.R,o.R.sol[0].toolId)&&c.noOverlap},
