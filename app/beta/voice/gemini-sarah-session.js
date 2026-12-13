@@ -19,8 +19,10 @@ const PHYSICAL_QUIET_MS=1100;
 // L2 paso 2 (DAE 13 Dec): ordinary turn close in manual mode (local VAD). Separate from PHYSICAL_QUIET_MS (recovery/orphan only). T2: a 700 ms mid-sentence pause must not close the turn.
 const TURN_END_SILENCE_MS=900;
 // Fast ear + speculative Sol (DAE 13 Dec): after this much silence, with stable ear text, Sol starts before Gemini asks for it.
-const EAR_PREFETCH_QUIET_MS=750; // must exceed the 700 ms mid-sentence pause (T2): a speculative Sol call on half a sentence is waste. Local close is 900 ms.
-const EAR_TEXT_STABLE_MS=150;
+// Measured in the lab battery (run 49165390398): the ear's last words arrive 0.78-0.93 s after the end of voice, i.e. around the commit.
+// So speculation starts only AFTER the local turn close (commit) once the text is stable: never on half a sentence (T2), never before the tail exists.
+const EAR_TEXT_STABLE_MS=200;
+const EAR_WATCH_MS=1600;
 const EAR_PREFETCH_MAX_PER_TURN=2;
 const ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 export function createGeminiSarahSession(notify,delegate,getCanvas,turnEvents){
@@ -115,7 +117,7 @@ function manualMic(r,frame,db){
     if(!send(r,{realtimeInput:{audio:{data:frame.data,mimeType:'audio/pcm;rate=16000'}}}))throw Error('local_pcm_failed')
     earFrame(r,frame)
     if(event?.type==='end'){
-      r.ear?.commit?.()
+      r.ear?.commit?.();earWatch(r)
       voiceActivity(r,{type:'ACTIVITY_END'})
       r.activityTurn.physicalEndMs=Math.max(0,Math.round(event.lastLoudAt-origin))
       if(!send(r,{realtimeInput:{activityEnd:{}}}))throw Error('local_end_failed')
@@ -139,7 +141,6 @@ function earFrame(r,frame){
     if(r.earPrefetch&&!r.earPrefetch.ctrl.signal.aborted)earPrefetchAbort(r,'student_resumed')
     return
   }
-  maybeEarPrefetch(r,frame.at)
 }
 function earPrefetchAbort(r,reason){
   const pf=r.earPrefetch;if(!pf)return
@@ -147,11 +148,18 @@ function earPrefetchAbort(r,reason){
   if(!pf.ctrl.signal.aborted)pf.ctrl.abort()
   r.metrics.earPrefetchAborted=(r.metrics.earPrefetchAborted||0)+1;log('ear_prefetch_abort',{reason})
 }
+function earWatch(r){
+  clearInterval(r.earTimer);const t0=performance.now(),turn=r.activityTurn
+  r.earTimer=setInterval(()=>{
+    if(current!==r||r.activityOpen||r.activityTurn!==turn||r.earPrefetch||performance.now()-t0>EAR_WATCH_MS){clearInterval(r.earTimer);r.earTimer=null;return}
+    maybeEarPrefetch(r,performance.now())
+    if(r.earPrefetch){clearInterval(r.earTimer);r.earTimer=null}
+  },50)
+}
 function maybeEarPrefetch(r,at){
   const turn=r.activityTurn,ear=r.ear
-  if(!turn||!ear||r.earPrefetch||!r.activityOpen||turn.outcome||turn.solStartMs!==undefined)return
+  if(!turn||!ear||r.earPrefetch||r.activityOpen||turn.activityEndMs===undefined||!ear.commitAt||turn.outcome||turn.solStartMs!==undefined)return
   if(r.earPrefetchCount>=EAR_PREFETCH_MAX_PER_TURN||r.nativeReplay||r.failedActivity||r.acousticFocus||r.calls.size||r.delegationTail)return
-  if(at-(r.earLastVoice??at)<EAR_PREFETCH_QUIET_MS)return
   const snap=ear.snapshot()
   if(snap.text.length<3||snap.stableMs<EAR_TEXT_STABLE_MS)return
   const ctrl=new AbortController(),prior=r.lastAcoustic
@@ -424,7 +432,7 @@ function voiceActivity(r,event){
     r.metrics.activityEnds=(r.metrics.activityEnds||0)+1;r.activityOpen=false;r.activityEndedAt=now;r.previousActivityEndAt=now;if(r.activityTurn){r.activityTurn.activityEndMs=stamp();const physical=r.lastPhysicalVoiceAt;if(!r.nativeReplay&&Number.isFinite(physical)&&physical-origin>=r.activityTurn.activityStartMs)r.activityTurn.physicalEndMs=Math.round(physical-origin)}if(r.nativeCapture?.turnId===r.activityTurn?.id&&r.nativeCapture)r.nativeCapture.complete=true;watchDelegation(r);
   }
 }
-function finish(r,reason){if(current!==r)return;current=null;earPrefetchAbort(r,'call_end');try{r.ear?.close()}catch{};resetPhysicalWatch(r);clearSpeechWatch(r);releaseNativeReplay(r,r.nativeReplay);r.nativeCapture=undefined;r.captureRing=[];clearTimeout(r.connectTimer);clearDelegationWatch(r);completeIfDrained(r);for(const t of r.turns||[])closeTurn(t,'call_ended');const turns=r.turns||[];if(r.ear)r.metrics.earSentMs=Math.round(r.ear.sentMs);const metrics={...r.metrics,...(r.gpu?.snapshotMetrics?.()??r.gpu?.metrics),sessionMs:Math.round(performance.now()-origin)};if(r.rec){const report={engine:'Gemini Live + GPU',durationMs:metrics.sessionMs,reason,startStage:r.startStage,startError:r.startError,startErrorCode:r.startErrorCode,metrics,turns};notify({recState:'saving',recMessage:'Guardando grabación…'});void r.rec.finish(report,[...evidence,{ms:stamp(),event:'session_end',reason}]).then(result=>notify({recState:'saved',recMessage:result.saved?'Grabación guardada en este dispositivo.':'No se pudo persistir; descarga los archivos ahora.',recResult:result})).catch(()=>notify({recState:'warning',recMessage:'No se pudo finalizar REC.'}))};void fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.access,metrics,turns}),keepalive:true}).catch(()=>{});cancel(r);if(r.gpu){r.gpu.close();r.gpu=null}else if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect();r.src?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false,gpuVideo:false,report:JSON.stringify({engine:'Gemini Live + GPU',durationMs:metrics.sessionMs,reason,startStage:r.startStage,startError:r.startError,startErrorCode:r.startErrorCode,recordingRequested:!!r.rec,metrics,turns,events:evidence.slice()},null,2)});log('session_end',{reason})}
+function finish(r,reason){if(current!==r)return;current=null;clearInterval(r.earTimer);earPrefetchAbort(r,'call_end');try{r.ear?.close()}catch{};resetPhysicalWatch(r);clearSpeechWatch(r);releaseNativeReplay(r,r.nativeReplay);r.nativeCapture=undefined;r.captureRing=[];clearTimeout(r.connectTimer);clearDelegationWatch(r);completeIfDrained(r);for(const t of r.turns||[])closeTurn(t,'call_ended');const turns=r.turns||[];if(r.ear)r.metrics.earSentMs=Math.round(r.ear.sentMs);const metrics={...r.metrics,...(r.gpu?.snapshotMetrics?.()??r.gpu?.metrics),sessionMs:Math.round(performance.now()-origin)};if(r.rec){const report={engine:'Gemini Live + GPU',durationMs:metrics.sessionMs,reason,startStage:r.startStage,startError:r.startError,startErrorCode:r.startErrorCode,metrics,turns};notify({recState:'saving',recMessage:'Guardando grabación…'});void r.rec.finish(report,[...evidence,{ms:stamp(),event:'session_end',reason}]).then(result=>notify({recState:'saved',recMessage:result.saved?'Grabación guardada en este dispositivo.':'No se pudo persistir; descarga los archivos ahora.',recResult:result})).catch(()=>notify({recState:'warning',recMessage:'No se pudo finalizar REC.'}))};void fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.access,metrics,turns}),keepalive:true}).catch(()=>{});cancel(r);if(r.gpu){r.gpu.close();r.gpu=null}else if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect();r.src?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false,gpuVideo:false,report:JSON.stringify({engine:'Gemini Live + GPU',durationMs:metrics.sessionMs,reason,startStage:r.startStage,startError:r.startError,startErrorCode:r.startErrorCode,recordingRequested:!!r.rec,metrics,turns,events:evidence.slice()},null,2)});log('session_end',{reason})}
 function encode(samples,rate){
   // Integrate over each source interval: basic anti-aliasing for the 16kHz wire.
   const step=rate/16000,n=Math.floor(samples.length/step),bytes=new Uint8Array(n*2),v=new DataView(bytes.buffer);

@@ -33,7 +33,7 @@ export function createEar(secret,{createSocket,now=()=>performance.now()}={}){
   ws.onerror=()=>{ear.errors++}
   const send=o=>{if(!ear.ready||ear.closed)return false;try{ws.send(JSON.stringify(o));return true}catch{ear.errors++;return false}}
   // A new student utterance: drop the previous text and any buffered audio.
-  ear.begin=()=>{ear.text='';ear.lastDeltaAt=0;ear.deltas=0;ear.capturing=true;send({type:'input_audio_buffer.clear'})}
+  ear.begin=()=>{ear.commitAt=0;ear.text='';ear.lastDeltaAt=0;ear.deltas=0;ear.capturing=true;send({type:'input_audio_buffer.clear'})}
   ear.push=(b64,ms)=>{if(!ear.capturing)return false;const ok=send({type:'input_audio_buffer.append',audio:int16ToB64(resample16to24(b64ToInt16(b64)))});if(ok)ear.sentMs+=ms||0;return ok}
   // Ask for the final transcript; deltas already carry the text, this only closes the item. Text stays readable until begin().
   ear.commit=()=>{ear.commitAt=now();send({type:'input_audio_buffer.commit'})}

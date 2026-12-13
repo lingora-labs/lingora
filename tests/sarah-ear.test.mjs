@@ -23,7 +23,8 @@ test('ear sends nothing before begin; audio only while capturing; text from delt
 test('deltas outside an utterance are ignored',()=>{const ear=createEar('ek_x',{createSocket:(u,p)=>new Fake(u,p)});const ws=Fake.last;ws.onopen()
   ws.onmessage({data:JSON.stringify({type:'conversation.item.input_audio_transcription.delta',delta:'x'})});assert.equal(ear.snapshot().text,'')})
 test('controller: speculative Sol is bound to this turn, this text, and no acoustic request',()=>{
-  assert.match(c,/const EAR_PREFETCH_QUIET_MS=750;/)
+  assert.match(c,/const EAR_TEXT_STABLE_MS=200;/)
+  assert.match(c,/r\.activityOpen\|\|turn\.activityEndMs===undefined\|\|!ear\.commitAt/) // only after the local turn close
   assert.match(c,/same=pf\.turn===turn&&!pf\.ctrl\.signal\.aborted&&acoustic\.status==='not_requested'&&r\.ear&&normalizeEarText/)
   assert.match(c,/r\.acousticFocus\|\|r\.calls\.size\|\|r\.delegationTail/) // never during a pronunciation exercise or while another call is open
   assert.match(c,/earPrefetchAbort\(r,'activity_start'\)/)
