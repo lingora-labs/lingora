@@ -1,1 +1,1 @@
-L2 paso 2 (DAE 2026-12-13T14:19:25Z): silenceDurationMs 1100->900, T2 gate 700 ms pause + T1 official latency. Sol simulated, no GPU, no OpenAI. [qa-triple]
+L2 paso 2 retry (DAE 2026-12-13T14:29:12Z): previous run stopped by Gemini 1011 high demand on first scenario. silence 900 ms + T1 latency. Sol simulated, no GPU, no OpenAI. [qa-triple]
