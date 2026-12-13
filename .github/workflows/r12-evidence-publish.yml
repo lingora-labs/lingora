@@ -1,0 +1,30 @@
+name: R12 evidence publish (DAE)
+on:
+  push:
+    branches: [ae/7-7-sarah-p-gate-offline]
+    paths: [.github/workflows/r12-evidence-publish.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: ae/7-7-sarah-p-gate-offline}
+      - uses: actions/download-artifact@v4
+        with: {name: r12-cpu-evidence, run-id: 49106207908, github-token: '${{ secrets.GITHUB_TOKEN }}', path: /tmp/r12}
+      - name: Contact sheet and commit (synthetic Sarah face only, no human audio)
+        run: |
+          set -e
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          find /tmp/r12 -type f | sed 's#^#ARTIFACT #'
+          MP4=$(find /tmp/r12 -name '*.mp4' | head -1); test -n "$MP4"
+          mkdir -p tools/r12/evidence
+          ffmpeg -v error -y -i "$MP4" -an -c:v copy tools/r12/evidence/sarah-r12-cpu-20s-noaudio.mp4
+          i=0; for t in 1 4 7 10 11 14 17 19.96; do i=$((i+1)); ffmpeg -v error -y -ss $t -i "$MP4" -frames:v 1 /tmp/f$i.png; done
+          ffmpeg -v error -y -i /tmp/f1.png -i /tmp/f2.png -i /tmp/f3.png -i /tmp/f4.png -i /tmp/f5.png -i /tmp/f6.png -i /tmp/f7.png -i /tmp/f8.png -filter_complex "[0][1][2][3]hstack=4[top];[4][5][6][7]hstack=4[bot];[top][bot]vstack=2,scale=1024:-1" tools/r12/evidence/sarah-r12-sheet.png
+          ffmpeg -v error -i "$MP4" -vf "crop=300:300:106:180,scale=100:100,format=gray" -f rawvideo - | python3 -c "import sys,numpy as n;b=sys.stdin.buffer.read();k=len(b)//10000;a=n.frombuffer(b,n.uint8)[:k*10000].reshape(k,100,100).astype(n.int16);d=n.abs(n.diff(a,axis=0)).mean(axis=(1,2));print('MOTION listen0-10s frac>0.3:',round(float((d[:249]>0.3).mean()),3),'speak10-20s:',round(float((d[250:]>0.3).mean()),3))" | tee tools/r12/evidence/motion.txt
+          git config user.name "DAE LINGORA"; git config user.email "adolfobalaguer7@gmail.com"
+          git add tools/r12/evidence && git commit -m "R12 evidence: Sarah CPU render (no audio) + 8-frame sheet + motion fractions" && git push origin HEAD:ae/7-7-sarah-p-gate-offline
