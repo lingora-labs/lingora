@@ -1,1 +1,1 @@
-Q1 ear v3 (DAE 2026-12-13T20:54Z): harness TapWS dropped WebSocket subprotocols (ear auth). [q1:delegacion,pausa_media_frase,interrupcion_habla,cancelacion_antes_de_despacho]
+Q1 ear v4 (DAE 2026-12-13T20:57Z): harness delegate accepts speculative calls. [q1:delegacion,pausa_media_frase,interrupcion_habla,cancelacion_antes_de_despacho]

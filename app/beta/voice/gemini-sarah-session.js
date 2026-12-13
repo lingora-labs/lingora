@@ -158,7 +158,7 @@ function maybeEarPrefetch(r,at){
   r.earPrefetchCount++;r.metrics.earPrefetchStarted=(r.metrics.earPrefetchStarted||0)+1
   const acoustic=constrainNativeAcoustic(parseNativeAcousticEvidence(undefined),undefined)
   const startedAt=performance.now()
-  const work=Promise.resolve(delegate(snap.text,ctrl.signal,acoustic,{id:turn.id,prior}))
+  const work=Promise.resolve(delegate(snap.text,ctrl.signal,acoustic,{id:turn.id,prior,speculative:true}))
   const tail=work.then(()=>{},()=>{});r.delegationTail=tail;void tail.then(()=>{if(r.delegationTail===tail)r.delegationTail=undefined})
   turn.earPrefetchMs=stamp()
   r.earPrefetch={turn,q:snap.text,ctrl,work,startedAt,acousticStatus:acoustic.status}
