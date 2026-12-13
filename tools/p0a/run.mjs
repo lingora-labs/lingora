@@ -365,9 +365,12 @@ const S={
   run:async c=>{await c.say(3);await c.waitFor(()=>c.R.has('tool_call'),30000,'tool_call');await c.say(4);await c.waitFor(()=>c.played()>=1,35000,'next_played');await c.sleep(4000)},
   exercised:beforeDispatch,
   pass:(o,c)=>c.firstToolNeverDispatched&&c.firstToolNoResult&&c.playedAfterStudent(4)&&c.noOverlap},
- sol_tardio:{desc:'Sol responde a los 15 s sin interrupción: sin audio no autorizado durante la espera; respuesta tardía hablada; turno siguiente OK.',sol:k=>k===1?{delayMs:15000}:{delayMs:800},
-  run:async c=>{await c.say(4);await c.waitFor(()=>c.played()>=1,50000,'late_played');await c.sleep(1500);await c.say(2);await c.waitFor(()=>c.played()>=2,30000,'next_played');await c.sleep(1000)},
-  pass:(o,c)=>c.played>=2},
+ sol_lento_7s:{desc:'Sol responde a los 7 s; respuesta autorizada reproducida y turno siguiente OK.',sol:k=>k===1?{delayMs:7000}:{delayMs:800},
+  run:async c=>{await c.say(4);await c.waitFor(()=>c.played()>=1,50000,'slow_played');await c.sleep(1500);await c.say(2);await c.waitFor(()=>c.played()>=2,30000,'next_played');await c.sleep(1000)},
+  pass:(o,c)=>c.played>=2&&o.R.sol[0]?.outcome==='resolved'&&hasResult(o.R,o.R.sol[0].toolId)&&c.noOverlap},
+ sol_colgado_15s:{desc:'Sol tarda 15 s; corte a 8 s, sin respuesta tardia y siguiente turno reproducido.',sol:k=>k===1?{delayMs:15000}:{delayMs:800},
+  run:async c=>{await c.say(4);await c.waitFor(()=>(c.r.turns||[]).some(t=>t.failure==='tutor_deadline'),25000,'deadline');await c.sleep(1500);await c.say(2);await c.waitFor(()=>c.played()>=1,35000,'next_played');await c.sleep(8000)},
+  pass:(o,c)=>{const d=o.R.sol[0],t=(o.r.turns||[]).find(t=>t.id===d?.turnId);return Boolean(d&&t?.failure==='tutor_deadline'&&t.firstAudioMs==null&&d.abortT!=null&&d.abortT-d.dispatchT>=7900&&d.abortT-d.dispatchT<=8500&&c.firstSolNotDelivered&&c.playedAfterStudent(2)&&c.noOverlap)}},
  turno_huerfano:{desc:'Turno huerfano espontaneo: hasta cinco pares del caso natural previamente observado (clip 5 truncado a 700 ms y clip 10 completo); recuperacion automatica sin repetir WAV desde el arnes.',sol:()=>({delayMs:800}),
   exercised:R=>Boolean(R.orphanProbe?.orphanId),
   run:async c=>{
@@ -498,8 +501,8 @@ function certification(rows,full,stopReason){
  const natural=rows.find(x=>x.scenario==='turno_huerfano')
  const proof=rows.find(x=>x.verdict==='PASS'&&x.spontaneousProof)
  const p0a=rows.filter(x=>!x.scenario.startsWith('pronunciation_')&&!x.scenario.startsWith('fidelity_')&&x.scenario!=='native_topic_switch')
- const equivalent=full&&natural?.verdict==='INCONCLUSO'&&Boolean(proof)&&p0a.length===11&&p0a.every(x=>x.verdict==='PASS'||x.scenario==='turno_huerfano'&&x.verdict==='INCONCLUSO')
- return {p0a:full&&!stopReason&&p0a.length===11&&(p0a.every(x=>x.verdict==='PASS')||equivalent)?'PASS':'NOT_CERTIFIED',naturalEvidence:proof?{scenario:proof.scenario,...proof.spontaneousProof}:null,p0b:rows.filter(x=>x.scenario.startsWith('pronunciation_')).length===2&&rows.filter(x=>x.scenario.startsWith('pronunciation_')).every(x=>x.verdict==='PASS')?'PASS':rows.some(x=>x.scenario.startsWith('pronunciation_')&&x.verdict==='FAIL')?'FAIL':rows.some(x=>x.scenario.startsWith('pronunciation_'))?'INCONCLUSO':'NOT_RUN',equivalent}
+ const equivalent=full&&natural?.verdict==='INCONCLUSO'&&Boolean(proof)&&p0a.length===12&&p0a.every(x=>x.verdict==='PASS'||x.scenario==='turno_huerfano'&&x.verdict==='INCONCLUSO')
+ return {p0a:full&&!stopReason&&p0a.length===12&&(p0a.every(x=>x.verdict==='PASS')||equivalent)?'PASS':'NOT_CERTIFIED',naturalEvidence:proof?{scenario:proof.scenario,...proof.spontaneousProof}:null,p0b:rows.filter(x=>x.scenario.startsWith('pronunciation_')).length===2&&rows.filter(x=>x.scenario.startsWith('pronunciation_')).every(x=>x.verdict==='PASS')?'PASS':rows.some(x=>x.scenario.startsWith('pronunciation_')&&x.verdict==='FAIL')?'FAIL':rows.some(x=>x.scenario.startsWith('pronunciation_'))?'INCONCLUSO':'NOT_RUN',equivalent}
 }
 function analyse(name,o){
  const {R,r}=o,turns=(r.turns||[]).map(t=>({...t})),m={...r.metrics}
