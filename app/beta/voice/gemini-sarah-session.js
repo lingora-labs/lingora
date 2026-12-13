@@ -15,6 +15,8 @@ const FIRST_SPEECH_DEADLINE_MS=10000;
 const PHYSICAL_LIVENESS_SILENCE_MS=1800;
 const POST_END_VOICE_MS=120;
 const PHYSICAL_QUIET_MS=1100;
+// L2 paso 2 (DAE 13 Dec): ordinary turn close in manual mode (local VAD). Separate from PHYSICAL_QUIET_MS (recovery/orphan only). T2: a 700 ms mid-sentence pause must not close the turn.
+const TURN_END_SILENCE_MS=900;
 const ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 export function createGeminiSarahSession(notify,delegate,getCanvas,turnEvents){
 let current=null,evidence=[],origin=performance.now();
@@ -96,7 +98,7 @@ function appendCapture(cap,frame){
 function manualMic(r,frame,db){
   if(r.muted)return
   rememberNativeCapture(r,frame)
-  const vad=r.localVad??=new Vad({...VAD_DEFAULTS,endSilenceMs:PHYSICAL_QUIET_MS,maxUtteranceMs:ORPHAN_CAPTURE_MAX_MS})
+  const vad=r.localVad??=new Vad({...VAD_DEFAULTS,endSilenceMs:TURN_END_SILENCE_MS,maxUtteranceMs:ORPHAN_CAPTURE_MAX_MS})
   const event=vad.push(db,frame.at,Boolean(r.gpu?.hasAudio))
   if(event?.type==='speech'){
     voiceActivity(r,{type:'ACTIVITY_START'})
