@@ -206,7 +206,7 @@ function onOutgoing(conn,s){
  }
 }
 class TapWS extends RealWS{
- constructor(url){super(url);this.binaryType='arraybuffer';const conn=this.__conn=rec?++rec.conn:0
+ constructor(url,protocols){super(url,protocols);this.binaryType='arraybuffer';const conn=this.__conn=rec?++rec.conn:0
   rec?.ev('ws_connect',{conn})
   this.addEventListener('open',()=>rec?.ev('ws_open',{conn}))
   this.addEventListener('message',e=>{const s=typeof e.data==='string'?e.data:Buffer.from(e.data).toString('utf8');try{onProvider(conn,JSON.parse(s))}catch{rec?.ev('non_json_message',{conn})}})
