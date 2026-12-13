@@ -22,7 +22,8 @@ def verify_token(token, key, now=None):
 
 
 JPEG_QUALITY=80
-LADDER=[(512,70),(448,60),(384,55),(320,50)]
+# R11a (DAE, 13 Dec): keep 512 px under congestion; degrade JPEG quality, never resolution.
+LADDER=[(512,70),(512,58),(512,48),(512,40)]
 def packet(meta, pcm, frames, quality=None, size=None):
     from PIL import Image
     import io
@@ -137,7 +138,8 @@ class Service:
             caps=auth.get('capabilities')
             if not isinstance(caps,list): caps=[]
             neutral_mode='neutral-hold-v1' in caps and 'lookahead-v1' in caps and self.engine.lookahead_samples>0
-            lookahead_samples=self.engine.lookahead_samples if neutral_mode else 0
+            # R9a: lookahead is negotiated on its own; idle blocks are rendered from silence unless neutral-hold is requested.
+            lookahead_samples=self.engine.lookahead_samples if 'lookahead-v1' in caps and self.engine.lookahead_samples>0 else 0
             self.used={k:v for k,v in self.used.items() if v>time.time()}
             if claims['sid'] in self.used: raise ValueError('token_already_used')
             if self.occupied: await ws.send_json({'type':'error','message':'Sarah está en otra sesión de evaluación.'});return ws

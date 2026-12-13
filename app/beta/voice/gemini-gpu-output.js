@@ -5,6 +5,10 @@
 // frames 327/330, aligned and feathered against its neutral portrait. No speech
 // or student pixels/audio. Asset SHA-256 9a2512c692ac23508d29e3ec80112b155f74a1fe8ac89f765a50efdc6e052d81.
 const SARAH_BLINK='data:image/webp;base64,UklGRrwHAABXRUJQVlA4ILAHAABwKwCdASqQAFoAPsVQokunpKMhrjIOYPAYiUAYivcp/ZVuSkDqeZpofgGRXHvoSoePibaGq+DeULeHJJ6Mo5hjPaWsEkz8CPP9wF3LMpq9H0Eqcxes+iOa0rTf0sS+uZfxOka/Ji4rcLs0znH7O29FHPKK8A3q4+qBzXLEbNRyno724tooyKanvhFi+GiEYLfWddJ/tPD5y+givfOX7BFRaDI79UKDUyFVKIuo66kCAVRwVWM5c1c1wA5YKsZqCoqgoBkouGzLOGYYjBN0tMPyf1iMPcxbX05e4WdAo/U6LLtwP3I3A4Z0FdnK7HSAZX7AZ529JFUVuqXkDKVaVY4Pu678CBwa5pvebpAiqpyUYrOE24u30Gvfxp68bQ/dxsgGMF4YdwZeQsrc2fyFLqS/2KzLB8ZxRV02vyRIsDl5Ciljfl1FeopEXGQ004YWu6UZl9c00KvOAr7yK7SinrJKwNEt4AD++GxfTsWXZrnvFcZejHpreZi5LVNYMczHzLyJ+Vj70ms+OU6RIYMHXFBu/cuNvjtd89ewsb/w9Ru1bt/gDm3p8h2JI+wYPMmufVQLQipLJwLBdrbLEAji2p/NJn5rQE16Xkf9MPyGgwL63QrpAJd7fdZmfYoPuoOSeY70/5iSA80DN1Srs5vFJZGqhJI1YHHzld93zNzi5WVG+kvuQSTbS8JnN7ozAuD/oKtEpSU7K153YLjxKmSNzF6IhGyoTUFV8z3sM38NtHXxowFOzVnsVy/3vVW0o6sIfaDYLpcuPQE5/EeYHzwxpxEEHoO5OkJKGXBNXxjjCs7+E9n3VyuIKuu42TZOUT94vT2soT+btAAv26SnRWXmOa24QV0gZ+b8c9hVjn3WnZc8hoEqgSGmRa5B1yvhW12u6nLUhBK6JXTZds8Lokdu3XGU0xJp3BQ/KeCZsinlgYUbS37Il6vZnmrg5DdOIvXdzkpXwQB3PYpyDUA/94ThpxrY0Hh5MYDaAaVUmg0+Y5Dy3I81vKsd8mxRnmYMnVhBTkdUdzF90LI3es8rJsbBjoTMkoTi976xkSMuxxM6at+AzCGdiMKiepAAo53R72za/iuCsBYJz4g6y/c3/03mKEcTRcDuFIXk7hoMWe7sodUUnlfqdeUHJWpSevOn5L4Skl0+9pzPgYC9xsVSZBww6OrGlETUCtmeod4CSxooyJf7LlPkQCtEl4GSXCkVsTB6ccwlFXrpfn6iNqgo4tOcK2mYa4bJI5L4ux8i9eVNsA/6NK+H4Sg9TVKe/w4XWRVSUfd2lQtozB0vBg1N5czJuNUM4C8QSH5YMQrJ/fxk9lnDQwdAn0J0FaaPHTwhYyZ6pRcO5eJRrcAPqwPzJVqnsY1caNVg3y8nWqdn5fupoC7AJy3Dl+OglS6IY9D8egB65dagAMMAFp1KBQ16be1qiUGGWmXxJAvXp/DjKal/qR1fAs5HhI1FXFVgalFCWXLUsbnF1Vb1p7renAJAKylk4d0fajxdYKlBuwK7svknbJGSmSRlJXIC22nG2DXa2sjg2yX8s5hBfhGKO11IgAnXCcqrprIhttwt0yYyISNpyFDHqQ88OajSHVoYDdcez51zEY/AEIt3o0GOcPguNoQN+4rK7rIey9hekhm+mD5ga16Bf7Tqxah/7KgnJGrd1wWVYU8sovre9z/bzCDXR8lYDfX7Ne+jduj/CHegU+0bhdZuUfGpryVMUCapDAV0T1BfOfaqpcpVHPeHgvfFw+8D962womeaac0RnvJm6sn/Ui218U11gzLkhoB7Q51EH4PVK1HKyEuWVqx96mdVbs2MQu+ILZKjy7N6j/bXkshCF5ng80oaUZj9TjJusmmqdGTbbz5w4oMZphvjmAOjbk8F763HeCEJa1iU+zuBeT0SX+clDgzEgJ4p+Z/L1wXenRNpwpAAEkeCjXUNYBxJsTQPaq0S69W1tpldU4numc0g7UiiSv9prHg/rSq3B8hZuwhTBSnGOrRoVwKk0irhjuZVt7x+GdQAMsTEhUK2cCwGXK3sBZJugg1mTUGQWgOqBV0RJ8aGL4kEdS7OmQUUXsdqJNrKvLcawDXNwYtarh730zBqhxg2xmFmtjPvaAkuw7emBSuOS3RAzWv6oCg3Ku2lRMcUGgPK5qIW41f7q3IbjFq3noozw9RpS+dKaMF5mehGiGPexnditXy+Lx3AsoNBFzFQ6uAjViE/F97RLLzd+qinGzZK2OeOoKynp7WdNUb+LB7Kww2+oWIa9QbhUWUzj1R7178XPOQhxAuXlhaDK1tKdVkLECHFPzVwz6w1tfLFhS5cisO8DVevl/qkLNobXy7G9Ff1ewBLU+bE5uFdj17QlZXglj6ugrLktigLHYOsmb4NwOXG3KqYmU4TvLNOHfdkLXpQWmL+pJhYYoQo4f+DL+AAI0tU3qwqVULwCv8o5LfLezCz5cb6R8CL9BHFJtnET8GfXWkjawfy75ITVae/9Us3wIh+eMs9yjf754p0sowJQ+JQRYZy8EeBVZSDgc4gQdh5h2HnWItKqWhzUQGCNvb/ZpWTV83HrKiw7wn062SDI8AHLQNuWwZuyX7SYRYXBayG/chNDqFGTjcwaZZkrbNOeFKwb6OZa8J3gq4AAAA=';
+// R9a (DAE, 13 Dec): Sarah is rendered by the GPU while listening too (idle blocks from silence),
+// instead of a still neutral image. The GPU is billed per hour whether it draws or not.
+// The local blink layer remains only as fallback when a renderer still negotiates the static hold.
+const LIVE_LISTENING=true
 const SARAH_POSE=[[120,172,0,0,0],[170,174,31,3,0],[205,175,58,20,0],[280,164,78,22,2],[330,165,195,134,105],[368,174,78,42,12],[112,216,107,91,74],[231,219,53,3,0],[266,209,103,44,17],[375,210,76,36,28],[180,273,254,161,107],[320,269,254,149,115],[253,290,254,162,116],[250,351,167,33,24],[260,400,255,171,123],[195,420,238,216,152]];
 function sarahPoseMatches(c,w,h){
   if(w!==h||w<256||typeof c.getImageData!=='function')return false
@@ -49,7 +53,7 @@ export class GeminiGpuOutput {
     this.ws=ws;ws.binaryType='arraybuffer'
     clearTimeout(this.timer)
     this.timer=setTimeout(()=>{if(this.connection===connection&&!this.gpuReady)this.recover('La GPU no confirmó la conexión.')},10000)
-    ws.onopen=()=>{if(this.connection===connection&&!this.closed)ws.send(JSON.stringify({type:'auth',token:info.token,capabilities:['neutral-hold-v1','lookahead-v1']}))}
+    ws.onopen=()=>{if(this.connection===connection&&!this.closed)ws.send(JSON.stringify({type:'auth',token:info.token,capabilities:LIVE_LISTENING?['lookahead-v1']:['neutral-hold-v1','lookahead-v1']}))}
     ws.onmessage=e=>{try{
       if(this.closed||this.videoFailed||this.recovering||this.connection!==connection)return
       if(typeof e.data==='string'){
@@ -58,7 +62,8 @@ export class GeminiGpuOutput {
         if(m.type==='ready'){
           if(this.gpuReady||!Number.isSafeInteger(m.samples)||m.samples!==this.samples||m.fps!==25)throw Error('gpu_geometry')
           this.neutralMode=m.idleHold===true&&m.lookaheadSamples===this.samples&&this.samples<=8000
-          this.lookaheadSamples=this.neutralMode?this.samples:0
+          // R9a: acoustic lookahead no longer depends on the static listening hold.
+          this.lookaheadSamples=m.lookaheadSamples===this.samples&&this.samples<=8000?this.samples:0
           this.gpuReady=true;clearTimeout(this.timer)
           this.status({gpuLabel:'GPU conectada · preparando vídeo',gpuVideo:this.started})
           this.pump()
