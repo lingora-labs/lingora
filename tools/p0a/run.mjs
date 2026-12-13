@@ -73,6 +73,27 @@ function writeWav(file,chunks,rate){
  fs.writeFileSync(file,Buffer.concat([h,pcm]))
 }
 const STUDENT={};for(let i=1;i<=27;i++){const f=path.join(WAVDIR,`student${i}.wav`);if(fs.existsSync(f))STUDENT[i]=readWav(f)}
+// T2: concatenate trimmed eSpeak halves with exactly 700 ms of PCM silence.
+const PAUSE_PHRASE='Quiero practicar español contigo.'
+if(!ONLY.length||ONLY.includes('pausa_media_frase')){
+ const dir=fs.mkdtempSync(path.join(OUT,'pause-fixture-'))
+ try{
+  const half=(text,i)=>{
+   const raw=path.join(dir,i+'.wav'),pcm=path.join(dir,i+'-48.wav')
+   execFileSync('espeak',['-v','es','-s','145','-w',raw,text])
+   execFileSync('ffmpeg',['-loglevel','error','-y','-i',raw,'-ar','48000','-ac','1','-c:a','pcm_s16le',pcm])
+   const a=readWav(pcm);let start=0,end=a.length
+   while(start<end&&Math.abs(a[start])<0.003)start++
+   while(end>start&&Math.abs(a[end-1])<0.003)end--
+   if(end<=start)throw Error('pause_fixture_silent')
+   return a.slice(start,end)
+  }
+  const left=half('Quiero practicar',1),right=half('español contigo',2)
+  const gap=33600,joined=new Float32Array(left.length+gap+right.length)
+  joined.set(left);joined.set(right,left.length+gap)
+  STUDENT[28]=joined
+ }finally{fs.rmSync(dir,{recursive:true,force:true})}
+}
 if(!STUDENT[1])throw Error('student WAVs not found in '+WAVDIR)
 
 // ---------- recorder / taps ----------
@@ -214,7 +235,7 @@ function makeDelegate(getState){
  return (q,signal,acoustic,meta)=>{const R=rec,k=++n,cfg=solCfg(k),answer=cfg.answer??ANSWERS[(k-1)%ANSWERS.length],toolId=[...getState().calls].find(([,c])=>c.turn?.id===meta?.id)?.[0]
   if(!toolId)throw Error('missing_delegate_tool_correlation')
   R.activeSol++;R.maxConcurrentSol=Math.max(R.maxConcurrentSol,R.activeSol)
-  const entry={n:k,toolId,turnId:meta?.id,dispatchT:R.t(),intentChars:q.length,...((VERBATIM||MANUAL)?{verbatimAtDispatch:R.timeline.filter(e=>e.ev==='verbatim_input'&&e.conn===R.conn).map(e=>({text:e.text,t:e.t,startOffset:e.startOffset,endOffset:e.endOffset}))}:{}),...((R.name.startsWith('fidelity_')||R.name==='native_topic_switch')?{syntheticTutorInput:q.slice(0,1000)}:{}),acoustic:acoustic?.status,...(R.name.startsWith('pronunciation_')?{acousticReport:acoustic}:{}),cfg};R.sol.push(entry);R.ev('sol_dispatch',{n:k,toolId,turnId:meta?.id,delayMs:cfg.delayMs,cleanupMs:cfg.cleanupMs??0})
+  const entry={n:k,toolId,turnId:meta?.id,dispatchT:R.t(),intentChars:q.length,...((VERBATIM||MANUAL)?{verbatimAtDispatch:R.timeline.filter(e=>e.ev==='verbatim_input'&&e.conn===R.conn).map(e=>({text:e.text,t:e.t,startOffset:e.startOffset,endOffset:e.endOffset}))}:{}),...((R.name.startsWith('fidelity_')||R.name==='native_topic_switch'||R.name==='pausa_media_frase')?{syntheticTutorInput:q.slice(0,1000)}:{}),acoustic:acoustic?.status,...(R.name.startsWith('pronunciation_')?{acousticReport:acoustic}:{}),cfg};R.sol.push(entry);R.ev('sol_dispatch',{n:k,toolId,turnId:meta?.id,delayMs:cfg.delayMs,cleanupMs:cfg.cleanupMs??0})
   return new Promise((res,rej)=>{
    let done=false;const end=(fn,v,ev)=>{if(done)return;done=true;R.activeSol--;entry.endT=R.t();entry.outcome=ev;R.ev('sol_'+ev,{n:k});fn(v)}
    const timer=setTimeout(()=>end(res,cfg.focus!==undefined?{reply:answer,focus:cfg.focus}:answer,'resolved'),cfg.delayMs)
@@ -352,6 +373,17 @@ if(!completedManualPlayback(playbackControl,drained)||
  completedManualPlayback(playbackControl,[...drained,{ev:'renderer_push',t:49}])||
  completedManualPlayback(playbackControl,[{ev:'renderer_push',t:20}]))throw Error('manual_playback_completion_controls')
 const S={
+ pausa_media_frase:{
+  desc:'T2: eSpeak, pausa PCM exacta de 700 ms dentro de una frase, sin delegación anticipada ni duplicada.',
+  sol:()=>({delayMs:800,answer:'Muy bien, practiquemos español.'}),
+  run:async c=>{await c.say(28);await c.waitFor(()=>c.played()>=1,40000,'pause_complete');await c.sleep(5000)},
+  pass:(o,c)=>{
+   const {R,r}=o,turns=r.turns||[],end=R.timeline.find(e=>e.ev==='student_end'&&e.utterance===28)
+   const d=R.sol[0]
+   return Boolean(end&&turns.length===1&&turns[0].outcome==='played'&&c.played===1&&R.sol.length===1&&d.turnId===turns[0].id&&d.dispatchT>=end.t-25&&turns[0].firstAudioMs>=end.t-25&&R.counts.toolCalls===1&&R.counts.toolResults===1&&normFidelity(d.syntheticTutorInput??'')===normFidelity(PAUSE_PHRASE)&&c.noOverlap)
+  }
+ },
+
  delegacion:{desc:'Dos intervenciones completas delegadas a Sol (800 ms), habladas solo tras toolResponse.',sol:()=>({delayMs:800}),
   run:async c=>{await c.say(1);await c.waitFor(()=>c.played()>=1,30000,'turn1_played');await c.sleep(1500);await c.say(2);await c.waitFor(()=>c.played()>=2,30000,'turn2_played');await c.sleep(1000)},
   pass:(o,c)=>c.played>=2},
@@ -504,8 +536,8 @@ function certification(rows,full,stopReason){
  const natural=rows.find(x=>x.scenario==='turno_huerfano')
  const proof=rows.find(x=>x.verdict==='PASS'&&x.spontaneousProof)
  const p0a=rows.filter(x=>!x.scenario.startsWith('pronunciation_')&&!x.scenario.startsWith('fidelity_')&&x.scenario!=='native_topic_switch')
- const equivalent=full&&natural?.verdict==='INCONCLUSO'&&Boolean(proof)&&p0a.length===12&&p0a.every(x=>x.verdict==='PASS'||x.scenario==='turno_huerfano'&&x.verdict==='INCONCLUSO')
- return {p0a:full&&!stopReason&&p0a.length===12&&(p0a.every(x=>x.verdict==='PASS')||equivalent)?'PASS':'NOT_CERTIFIED',naturalEvidence:proof?{scenario:proof.scenario,...proof.spontaneousProof}:null,p0b:rows.filter(x=>x.scenario.startsWith('pronunciation_')).length===2&&rows.filter(x=>x.scenario.startsWith('pronunciation_')).every(x=>x.verdict==='PASS')?'PASS':rows.some(x=>x.scenario.startsWith('pronunciation_')&&x.verdict==='FAIL')?'FAIL':rows.some(x=>x.scenario.startsWith('pronunciation_'))?'INCONCLUSO':'NOT_RUN',equivalent}
+ const equivalent=full&&natural?.verdict==='INCONCLUSO'&&Boolean(proof)&&p0a.length===13&&p0a.every(x=>x.verdict==='PASS'||x.scenario==='turno_huerfano'&&x.verdict==='INCONCLUSO')
+ return {p0a:full&&!stopReason&&p0a.length===13&&(p0a.every(x=>x.verdict==='PASS')||equivalent)?'PASS':'NOT_CERTIFIED',naturalEvidence:proof?{scenario:proof.scenario,...proof.spontaneousProof}:null,p0b:rows.filter(x=>x.scenario.startsWith('pronunciation_')).length===2&&rows.filter(x=>x.scenario.startsWith('pronunciation_')).every(x=>x.verdict==='PASS')?'PASS':rows.some(x=>x.scenario.startsWith('pronunciation_')&&x.verdict==='FAIL')?'FAIL':rows.some(x=>x.scenario.startsWith('pronunciation_'))?'INCONCLUSO':'NOT_RUN',equivalent}
 }
 function analyse(name,o){
  const {R,r}=o,turns=(r.turns||[]).map(t=>({...t})),m={...r.metrics}
