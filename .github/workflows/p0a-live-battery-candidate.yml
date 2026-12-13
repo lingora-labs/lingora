@@ -2,13 +2,10 @@ name: P0-A live Gemini battery (candidate P-gate)
 # Laboratory only. Lives on the lab branch; never merge to main.
 # Launch: push a commit to the lab branch that changes tools/p0a/RUN (see tools/p0a/README.md).
 # Uses the Preview of this branch to mint ephemeral Gemini tokens; no GPU, no OpenAI (Sol is simulated).
+# DAE 13 Dec: push trigger removed. It duplicated the lab battery on every launch (two concurrent batteries, extra token 429s).
+# The lab workflow p0a-live-battery.yml is the only live battery.
 on:
-  push:
-    branches:
-      - ae/7-7-sarah-p-gate-offline
-    paths:
-      - tools/p0a/RUN
-      - .github/workflows/p0a-live-battery-candidate.yml
+  workflow_dispatch:
 permissions:
   contents: read
   actions: read
