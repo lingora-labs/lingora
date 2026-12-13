@@ -9,6 +9,8 @@
 // No secret is read from the repo or written to the output. Access credential: env LINGORA_P0A_ACCESS
 // or file in LINGORA_P0A_ACCESS_FILE.
 import fs from 'node:fs'
+import {REQUIRED} from './qa-plan.mjs'
+import {exactNames} from './qa-gates.mjs'
 import path from 'node:path'
 import {execFileSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
@@ -514,6 +516,9 @@ S.native_topic_switch={
  exercised:R=>R.sol.length>=2,
  pass:(o,c)=>o.R.sol.length===2&&c.played===2&&c.noOverlap&&o.R.counts.setupComplete===1&&normFidelity(o.R.sol[0].syntheticTutorInput??'')===normFidelity('Quiero practicar la pronunciación de favorita.')&&normFidelity(o.R.sol[1].syntheticTutorInput??'')===normFidelity('Cambia de tema. Explícame la física cuántica.')
 };
+
+if(!exactNames(Object.keys(S),REQUIRED))throw Error('qa_manifest_does_not_match_scenarios')
+if(ONLY.some(n=>!REQUIRED.includes(n))||new Set(ONLY).size!==ONLY.length)throw Error('invalid_scenario_selection')
 
 // Equivalent spontaneous recovery may be observed in any non-injected scenario.
 // Preserve its actual scenario, original/replayed IDs, socket transition and exact dispatch counts.

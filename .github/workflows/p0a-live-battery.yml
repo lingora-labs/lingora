@@ -36,6 +36,7 @@ jobs:
           CI_ONLY: ${{ contains(github.event.head_commit.message, '[ci-only]') && '1' || '0' }}
         run: |
           node tools/p0a/qa-plan.test.mjs
+          node tools/p0a/qa-gates.test.mjs
           node --input-type=module <<'JS'
           import fs from 'node:fs'
           import {parsePlan} from './tools/p0a/qa-plan.mjs'
@@ -220,6 +221,8 @@ jobs:
     env:
       P0A_REF: ${{ github.sha }}
       BUILD_RESULT: ${{ needs.candidate-regression.result }}
+      BATTERY_RESULT: ${{ needs.battery.result }}
+      P0A_LEVEL: ${{ needs.plan.outputs.level }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -239,14 +242,16 @@ jobs:
             result=0
             for n in 1 2 3; do
               if [ -f "evidence/current/pass-$n/summary.json" ]; then
-                node tools/p0a/consolidated-audit.mjs "evidence/current/pass-$n" "evidence/final/report-$n.json" "$P0A_REF" "$BUILD_RESULT" || result=1
+                node tools/p0a/consolidated-audit.mjs "evidence/current/pass-$n" "evidence/final/report-$n.json" "$P0A_REF" "$BUILD_RESULT" q3 "$n" || result=1
               else
                 result=1
               fi
             done
+            node tools/p0a/consolidated-audit.mjs evidence/final evidence/final/certification.json "$P0A_REF" "$BUILD_RESULT" q3-final 0 "$BATTERY_RESULT" || result=1
             exit "$result"
           fi
-          node tools/p0a/consolidated-audit.mjs evidence/current evidence/final/report.json "$P0A_REF" "$BUILD_RESULT"
+          test "$P0A_LEVEL" = q2
+          node tools/p0a/consolidated-audit.mjs evidence/current evidence/final/report.json "$P0A_REF" "$BUILD_RESULT" q2
       - uses: actions/upload-artifact@v4
         if: always()
         with:
