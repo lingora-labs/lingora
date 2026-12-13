@@ -1,0 +1,27 @@
+name: Sarah R13 listening-mouth probe (DAE, CPU, $0)
+on:
+  push:
+    branches: [ae/7-7-sarah-p-gate-offline]
+    paths: ['tools/r12/listen_probe.py', '.github/workflows/sarah-r13-listen.yml']
+permissions:
+  contents: write
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.10'}
+      - name: Install and run (same pins as R12)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg espeak
+          { echo 'set -euo pipefail'; echo 'ROOT="$(pwd)"; OUT="$ROOT/artifacts/r12"; mkdir -p "$OUT"'; sed -n '/^export CUDA_VISIBLE/,/^PY$/p' tools/r12/run.sh; echo 'python -u tools/r12/listen_probe.py'; } > /tmp/run13.sh
+          bash /tmp/run13.sh 2>&1 | tail -80
+      - name: Publish
+        if: always()
+        run: |
+          mkdir -p tools/r12/listen && cp artifacts/r12/listen/*.mp4 artifacts/r12/listen/*.png artifacts/r12/listen/result.json tools/r12/listen/ 2>/dev/null || true
+          git config user.name "DAE LINGORA"; git config user.email "adolfobalaguer7@gmail.com"
+          git add tools/r12/listen && git commit -m "R13 listening-mouth probe results [skip vercel]" && git pull -q --rebase origin ae/7-7-sarah-p-gate-offline && git push origin HEAD:ae/7-7-sarah-p-gate-offline || true
