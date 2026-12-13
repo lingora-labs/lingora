@@ -1,0 +1,74 @@
+name: Sarah offline battery B1-B6
+on:
+  push:
+    branches: [ae/7-7-sarah-p-gate-offline]
+    paths: ['.github/workflows/sarah-offline-battery.yml', 'tests/**', 'app/beta/**']
+permissions:
+  contents: read
+jobs:
+  b1:
+    name: B1 Persistencia
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Execute required offline checks
+        run: test -f tests/sarah-persistence-integration.test.mjs && node --test tests/sarah-persistence-integration.test.mjs
+  b2:
+    name: B2 Llamada simulada
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Execute required offline checks
+        run: test -f tests/sarah-call-integration.test.mjs && node --test tests/sarah-call-integration.test.mjs
+  b3:
+    name: B3 Chromium
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Execute required offline checks
+        run: test -f tests/sarah-browser-integration.test.mjs && node --test tests/sarah-browser-integration.test.mjs
+  b4:
+    name: B4 Pronunciacion
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Execute required offline checks
+        run: node tests/sarah-p-gate-offline.test.mjs
+  b5:
+    name: B5 Vigilante
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Execute required offline checks
+        run: test -f tests/sarah-watchdog-integration.test.mjs && node --test tests/sarah-watchdog-integration.test.mjs
+  b6:
+    name: B6 Economia
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Execute required offline checks
+        run: test -f tests/sarah-economy.test.mjs && node --test tests/sarah-economy.test.mjs
