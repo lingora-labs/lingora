@@ -8,7 +8,6 @@ on:
       - ae/7-7-sol-6-1-evaluation-gemini-native-lab
     paths:
       - tools/p0a/RUN
-      - .github/workflows/p0a-live-battery.yml
 permissions:
   contents: read
   actions: read
@@ -16,8 +15,37 @@ concurrency:
   group: p0a-live-battery
   cancel-in-progress: false
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      level: ${{ steps.select.outputs.level }}
+      passes: ${{ steps.select.outputs.passes }}
+      scenarios: ${{ steps.select.outputs.scenarios }}
+      required: ${{ steps.select.outputs.required }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Validate QA level (no provider)
+        id: select
+        env:
+          CI_ONLY: ${{ contains(github.event.head_commit.message, '[ci-only]') && '1' || '0' }}
+        run: |
+          node tools/p0a/qa-plan.test.mjs
+          node --input-type=module <<'JS'
+          import fs from 'node:fs'
+          import {parsePlan} from './tools/p0a/qa-plan.mjs'
+          const plan=parsePlan(fs.readFileSync('tools/p0a/RUN','utf8'),process.env.CI_ONLY==='1')
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'level='+plan.level+'\npasses='+plan.passes+'\nscenarios='+(plan.level==='q1'?plan.scenarios.join(','):'')+'\nrequired='+plan.scenarios.join(',')+'\n')
+          console.log(JSON.stringify(plan))
+          JS
   battery:
-    if: ${{ !contains(github.event.head_commit.message, '[ci-only]') }}
+    needs: plan
+    if: ${{ needs.plan.outputs.level != 'q0' }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
@@ -54,8 +82,9 @@ jobs:
       - name: Run battery
         env:
           LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
-          P0A_TRIPLE: ${{ contains(github.event.head_commit.message, '[qa-triple]') && '1' || '0' }}
-          P0A_MODE: ${{ contains(github.event.head_commit.message, '[baseline-selective]') && 'baseline' || 'full' }}
+          P0A_LEVEL: ${{ needs.plan.outputs.level }}
+          P0A_PASSES: ${{ needs.plan.outputs.passes }}
+          P0A_SCENARIOS: ${{ needs.plan.outputs.scenarios }}
         run: |
           echo "::add-mask::$LINGORA_P0A_ACCESS"
           for spec in '14|Soy Marruecos.' '15|Yo querer practicar español conversación.' '16|Hoy levantaste temprano, tomar café.' '17|Tengo ganas de viajar España.' '18|Puedo practicar español con tú.' '19|Pero está curioso del vinilo.' '20|Compré una tocadiscos.' '21|Necesito varios horas de reposo.' '22|Soy de Marruecos.' '23|Quiero practicar conversación en español.' '24|Me gusta viajar a España.' '25|Puedo practicar español contigo.' '26|Quiero practicar la pronunciación de favorita.' '27|Cambia de tema. Explícame la física cuántica.'; do
@@ -64,7 +93,7 @@ jobs:
             espeak -v es-la -s 145 -a 100 -w "/tmp/student$i.wav" "$phrase"
             ffmpeg -hide_banner -loglevel error -y -i "/tmp/student$i.wav" -af 'volume=1.5,alimiter=limit=0.9' -ar 48000 -ac 1 -c:a pcm_s16le "tools/p0a/wav/student$i.wav"
           done
-          if [ "$P0A_TRIPLE" != 1 ]; then
+          if [ "$P0A_PASSES" = 1 ]; then
             node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out --manual-native
             exit $?
           fi
@@ -73,11 +102,13 @@ jobs:
           mkdir -p p0a-out
           sha256sum tools/p0a/wav/*.wav > p0a-out/fixture-sha256.txt
           result=0
-          for n in 1 2 3; do
-            echo "::group::Approved revision $P0A_REF — sequential execution $n/3"
+          args=()
+          if [ "$P0A_LEVEL" = q1 ]; then args=(--scenarios "$P0A_SCENARIOS"); fi
+          for n in $(seq 1 "$P0A_PASSES"); do
+            echo "::group::Approved revision $P0A_REF — sequential execution $n/$P0A_PASSES"
             git show "$P0A_REF:tools/p0a/run.mjs" | cmp - tools/p0a/run.mjs
             sha256sum -c p0a-out/fixture-sha256.txt
-            if node tools/p0a/run.mjs --ref "$P0A_REF" --out "p0a-out/pass-$n" --manual-native; then :; else result=1; fi
+            if node tools/p0a/run.mjs --ref "$P0A_REF" --out "p0a-out/pass-$n" --manual-native "${args[@]}"; then :; else result=1; fi
             echo "::endgroup::"
             if [ ! -f "p0a-out/pass-$n/summary.json" ]; then result=1; break; fi
             if node -e 'process.exit(require("./p0a-out/pass-"+process.argv[1]+"/summary.json").stopReason?0:1)' "$n"; then
@@ -96,6 +127,10 @@ jobs:
           echo "clean"
       - name: Summary
         if: always()
+        env:
+          P0A_LEVEL: ${{ needs.plan.outputs.level }}
+          P0A_REQUIRED: ${{ needs.plan.outputs.required }}
+          P0A_PASSES: ${{ needs.plan.outputs.passes }}
         run: |
           if [ -d p0a-out/pass-1 ]; then
             node --input-type=commonjs <<'JS'
@@ -111,9 +146,9 @@ jobs:
             const f=read(path.join(dir,'fidelity_17','log.json'))
             return {n,sha:s.ref,stopReason:s.stopReason??null,certification:s.certification,scenarios:s.scenarios.map(x=>({name:x.scenario,verdict:x.verdict,outcomes:x.outcomes,medianStudentEndToToolCallMs:x.medianStudentEndToToolCallMs??null})),drain:{drainedAtMs:drain?.t??null,providerDoneMs:retry?.providerDoneMs??null,deltaMs:drain&&Number.isFinite(retry?.providerDoneMs)?drain.t-retry.providerDoneMs:null,physicalProbe:phys?.physicalProbe??null},fixture17:{turns:f?.turns??[],events:f?.timeline?.filter(e=>['tool_call','voice_activity','verbatim_input','wait_timeout','setup_complete'].includes(e.ev))??[]}}
           })
-          const names=[...new Set(attempts.flatMap(a=>(a.scenarios??[]).map(s=>s.name)))]
+          const names=process.env.P0A_REQUIRED.split(',').filter(Boolean)
           const rates=names.map(name=>({scenario:name,passed:attempts.filter(a=>a.scenarios?.find(s=>s.name===name)?.verdict==='PASS').length,required:3,attempts:attempts.map(a=>a.scenarios?.find(s=>s.name===name)?.verdict??'NOT_RUN')}))
-          const report={run:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT,job:process.env.GITHUB_JOB,ref:process.env.P0A_REF,attempts,rates}
+          const report={level:process.env.P0A_LEVEL,requiredScenarios:names,run:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT,job:process.env.GITHUB_JOB,ref:process.env.P0A_REF,attempts,rates}
           fs.writeFileSync(path.join(out,'triple-report.json'),JSON.stringify(report,null,2))
           // AE/DAE evidence remains readable in GitHub logs; raw ZIP is backup.
           for(const a of attempts)for(const s of a.scenarios??[])if(s.verdict!=='PASS'){
@@ -151,7 +186,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
   candidate-regression:
-    if: ${{ !contains(github.event.head_commit.message, '[live-only]') }}
+    needs: plan
+    if: ${{ needs.plan.outputs.level == 'q0' || !contains(github.event.head_commit.message, '[live-only]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -177,8 +213,8 @@ jobs:
         run: npm run build
 
   consolidated-certification:
-    needs: [battery, candidate-regression]
-    if: ${{ always() && !contains(github.event.head_commit.message, '[ci-only]') && !contains(github.event.head_commit.message, '[baseline-selective]') }}
+    needs: [plan, battery, candidate-regression]
+    if: ${{ always() && needs.plan.result == 'success' && (needs.plan.outputs.level == 'q2' || needs.plan.outputs.level == 'q3') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
