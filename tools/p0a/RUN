@@ -1,1 +1,1 @@
-Q1 targeted (DAE 2026-12-13T17:36:21Z): 900 ms close vs orphan recovery. [q1:pausa_media_frase,orphan_replay_injected] Sol simulated, no GPU, no OpenAI.
+Q1 ear (DAE 2026-12-13T20:39Z): OpenAI ear + speculative Sol; Sol simulated, no GPU; STT few cents. [q1:delegacion,pausa_media_frase,interrupcion_habla,cancelacion_antes_de_despacho]

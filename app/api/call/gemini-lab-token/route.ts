@@ -101,7 +101,9 @@ export async function POST(req:NextRequest){
       if(handle!==undefined&&(typeof handle!=='string'||!handle||handle.length>1800||/[\u0000-\u001f]/.test(handle)))return reply({error:'invalid_resume_handle'},400)
       const result=await mintGeminiToken(key,fetch,handle as string|undefined,body.verbatimProbe===true,body.manualProbe===true&&body.verbatimProbe===true)
       if(!result.ok)return reply({error:result.reason,providerStatus:result.status},502)
-      return reply({token:result.token,model:MODEL})
+      // GPU-free lab path (QA harness): the ear is minted only when explicitly requested.
+      const ear=body.ear===true?await mintEarSecret():null
+      return reply({token:result.token,model:MODEL,ear})
     }
     const [gpu,result]=await Promise.all([openSarahGpu().catch((e:unknown)=>{console.warn('[sarah-gpu]',JSON.stringify({reason:e instanceof Error&&/^gpu_[a-z0-9_]+$/.test(e.message)?e.message:'gpu_unreachable'}));return null}),mintGeminiToken(key,fetch,undefined,body.verbatimProbe===true,body.manualProbe===true&&body.verbatimProbe===true)])
     if(!gpu)return reply({error:'gpu_unavailable'},503)

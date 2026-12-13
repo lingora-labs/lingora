@@ -41,6 +41,7 @@ const SHA=git('rev-parse',REF+'^{commit}').trim()
 const protoSrc=git('show',SHA+':lib/voice/call/gemini-protocol.ts')
 const proto={};new Function('exports','module','require',ts.transpileModule(protoSrc,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText)(proto,{exports:proto},()=>{throw Error('unexpected import')})
 const vad={};new Function('exports','module','require',ts.transpileModule(git('show',SHA+':app/beta/voice/vad.ts'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText)(vad,{exports:vad},()=>{throw Error('unexpected VAD import')})
+const earMod=new Function(git('show',SHA+':app/beta/voice/openai-ear.js').replace(/^export /gm,'')+'\nreturn {createEar,normalizeEarText}')()
 let ctl=git('show',SHA+':app/beta/voice/gemini-sarah-session.js')
 const RET='return {start,stop,toggleMute,evidence:()=>evidence.slice()}'
 const micLine=ctl.split('\n').find(l=>l.includes('r.worklet.port.onmessage=e=>{'))
@@ -57,8 +58,8 @@ ctl=ctl.replace(/^import .*;$/gm,'').replace('export function','function').repla
 const filterTarget='handleMessage(r,JSON.parse(s))'
 if(!ctl.includes(filterTarget))throw Error('controller wire handler changed')
 ctl=ctl.replace(filterTarget,'handleMessage(r,filterP0A(r,JSON.parse(s)))')
-const makeController=new Function('filterP0A','MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus','Vad','VAD_DEFAULTS','GeminiGpuOutput',ctl+'\nreturn createGeminiSarahSession')(
- filterP0A,proto.GEMINI_MODEL,proto.setupForSession,proto.parseNativeAcousticEvidence,proto.constrainNativeAcoustic,proto.nativeDispatchDelay,proto.groundNativeFocus,vad.Vad,vad.VAD_DEFAULTS,class{constructor(){throw Error('GPU renderer not used in P0-A')}})
+const makeController=new Function('filterP0A','MODEL','setupForSession','parseNativeAcousticEvidence','constrainNativeAcoustic','nativeDispatchDelay','groundNativeFocus','Vad','VAD_DEFAULTS','GeminiGpuOutput','createEar','normalizeEarText',ctl+'\nreturn createGeminiSarahSession')(
+ filterP0A,proto.GEMINI_MODEL,proto.setupForSession,proto.parseNativeAcousticEvidence,proto.constrainNativeAcoustic,proto.nativeDispatchDelay,proto.groundNativeFocus,vad.Vad,vad.VAD_DEFAULTS,class{constructor(){throw Error('GPU renderer not used in P0-A')}},earMod.createEar,earMod.normalizeEarText)
 
 // ---------- wav io ----------
 function readWav(file){
@@ -251,10 +252,14 @@ function makeDelegate(getState){
 }
 
 // ---------- session driver ----------
+// DAE 13 Dec: the OpenAI ear is exercised only when tools/p0a/EAR contains 1 (adds a few cents of STT; Sol stays simulated).
+const EAR=(()=>{try{return fs.readFileSync('tools/p0a/EAR','utf8').trim()==='1'}catch{return false}})()
+let lastEarSecret=null
 async function token(){
  const wait=lastTokenAt+11000-Date.now();if(wait>0){rec.ev('token_rate_wait',{ms:wait});await sleep(wait)}
- const res=await labFetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:ACCESS,freeProject:true,recoverGemini:true}),cache:'no-store'})
+ const res=await labFetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:ACCESS,freeProject:true,recoverGemini:true,...(EAR?{ear:true}:{})}),cache:'no-store'})
  const j=await res.json();if(!res.ok||typeof j.token!=='string')throw Error('token_failed:'+res.status+':'+(j.error||'')+(j.providerStatus?':'+j.providerStatus:''))
+ lastEarSecret=typeof j.ear==='string'?j.ear:null
  return j.token
 }
 class SimRenderer{ // Timing stand-in for GeminiGpuOutput (no GPU). Plays PCM on a virtual clock and emits the same phase patches.
@@ -311,7 +316,7 @@ async function session(name,script){
  const ctx={R,r,controller,say,noise,sleep,waitFor,played,sayTurn,after,freshReplayConnection,from:()=>R.t()}
  let error=null
  try{
-  const tok=await token();controller.__p0a.connect(r,tok);void pump()
+  const tok=await token();if(EAR&&lastEarSecret&&!r.ear)r.ear=earMod.createEar(lastEarSecret);controller.__p0a.connect(r,tok);void pump()
   if(!await waitFor(()=>R.counts.setupComplete>=1,20000,'setup'))throw Error('no_setup_complete')
   await script(ctx)
  }catch(e){error=String(e?.message||e);R.ev('harness_error',{error})}
