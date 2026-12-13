@@ -1,5 +1,18 @@
-# job.sh @ 596d90a102038d433e317e823f460dc41d736265
-ae-job ready
-v22.23.5
-596d90a ae-job: smoke test
+# job.sh @ 15856b4d4f42e74c94977725090d9cd965b07fed
+AE_REPOSITORY_CHECK_BEGIN 2026-12-13
+COMMIT 15856b4d4f42e74c94977725090d9cd965b07fed
+{
+  "direct_dns": {
+    "github.com": true,
+    "api.github.com": true
+  },
+  "https_git": true,
+  "refs": {
+    "refs/heads/ae/7-7-sarah-p-gate-offline": "15856b4d4f42e74c94977725090d9cd965b07fed",
+    "refs/heads/ae/7-7-sol-6-1-evaluation-gemini-native-lab": "c2b193893309c8cf3ff8edb83d2f47103c740795"
+  },
+  "proxy_present": false,
+  "write_auth": "GitHub connector; no token exported to shell"
+}
+AE_REPOSITORY_CHECK_PASS
 # exit 0
