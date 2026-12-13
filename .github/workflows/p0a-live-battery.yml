@@ -37,6 +37,7 @@ jobs:
         run: |
           node tools/p0a/qa-plan.test.mjs
           node tools/p0a/qa-gates.test.mjs
+          node tools/p0a/qa-availability.test.mjs
           node --input-type=module <<'JS'
           import fs from 'node:fs'
           import {parsePlan} from './tools/p0a/qa-plan.mjs'
@@ -145,10 +146,10 @@ jobs:
             const pushes=phys?.timeline?.filter(e=>e.ev==='renderer_push'&&e.t>=retry?.firstAudioMs)??[]
             const drain=phys?.timeline?.find(e=>e.ev==='renderer_drained'&&pushes.length&&e.t>=pushes.at(-1).t)
             const f=read(path.join(dir,'fidelity_17','log.json'))
-            return {n,sha:s.ref,stopReason:s.stopReason??null,certification:s.certification,scenarios:s.scenarios.map(x=>({name:x.scenario,verdict:x.verdict,outcomes:x.outcomes,medianStudentEndToToolCallMs:x.medianStudentEndToToolCallMs??null})),drain:{drainedAtMs:drain?.t??null,providerDoneMs:retry?.providerDoneMs??null,deltaMs:drain&&Number.isFinite(retry?.providerDoneMs)?drain.t-retry.providerDoneMs:null,physicalProbe:phys?.physicalProbe??null},fixture17:{turns:f?.turns??[],events:f?.timeline?.filter(e=>['tool_call','voice_activity','verbatim_input','wait_timeout','setup_complete'].includes(e.ev))??[]}}
+            return {n,sha:s.ref,stopReason:s.stopReason??null,certification:s.certification,scenarios:s.scenarios.map(x=>({name:x.scenario,verdict:x.verdict,availability:x.availability??null,outcomes:x.outcomes,medianStudentEndToToolCallMs:x.medianStudentEndToToolCallMs??null})),drain:{drainedAtMs:drain?.t??null,providerDoneMs:retry?.providerDoneMs??null,deltaMs:drain&&Number.isFinite(retry?.providerDoneMs)?drain.t-retry.providerDoneMs:null,physicalProbe:phys?.physicalProbe??null},fixture17:{turns:f?.turns??[],events:f?.timeline?.filter(e=>['tool_call','voice_activity','verbatim_input','wait_timeout','setup_complete'].includes(e.ev))??[]}}
           })
           const names=process.env.P0A_REQUIRED.split(',').filter(Boolean)
-          const rates=names.map(name=>({scenario:name,passed:attempts.filter(a=>a.scenarios?.find(s=>s.name===name)?.verdict==='PASS').length,required:3,attempts:attempts.map(a=>a.scenarios?.find(s=>s.name===name)?.verdict??'NOT_RUN')}))
+          const rates=names.map(name=>({scenario:name,passed:attempts.filter(a=>a.scenarios?.find(s=>s.name===name)?.verdict==='PASS').length,required:3,attempts:attempts.map(a=>a.scenarios?.find(s=>s.name===name)?.verdict??'NOT_RUN'),availability:attempts.map(a=>a.scenarios?.find(s=>s.name===name)?.availability?.status??'NOT_RECORDED')}))
           const report={level:process.env.P0A_LEVEL,requiredScenarios:names,run:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT,job:process.env.GITHUB_JOB,ref:process.env.P0A_REF,attempts,rates}
           fs.writeFileSync(path.join(out,'triple-report.json'),JSON.stringify(report,null,2))
           // AE/DAE evidence remains readable in GitHub logs; raw ZIP is backup.
@@ -161,7 +162,7 @@ jobs:
             console.log('DAE_FORENSIC '+JSON.stringify({pass:a.n,scenario:s.name,verdict:s.verdict,counts:d.counts,turns,events}))
           }
           console.log(JSON.stringify({ref:report.ref,rates,drain:attempts.map(a=>({n:a.n,deltaMs:a.drain?.deltaMs??null})),stop:attempts.map(a=>a.stopReason??null)},null,2))
-          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,'### Three sequential executions — '+report.ref+'\n\n| Scenario | PASS / 3 | Results |\n|---|---|---|\n'+rates.map(r=>'| '+r.scenario+' | '+r.passed+'/3 | '+r.attempts.join(', ')+' |').join('\n')+'\n')
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,'### Three sequential executions — '+report.ref+'\n\n| Scenario | PASS / 3 | Results | Availability |\n|---|---|---|---|\n'+rates.map(r=>'| '+r.scenario+' | '+r.passed+'/3 | '+r.attempts.join(', ')+' | '+r.availability.join(', ')+' |').join('\n')+'\n')
           JS
             exit 0
           fi

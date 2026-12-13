@@ -1,0 +1,27 @@
+name: P0-A offline QA reform controls
+on:
+  push:
+    branches: [ae/7-7-sarah-p-gate-offline]
+    paths: ['.github/workflows/p0a-qa-controls.yml']
+permissions:
+  contents: read
+jobs:
+  controls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Run fixed QA negative controls without providers
+        run: |
+          set -euo pipefail
+          node tools/p0a/qa-plan.test.mjs
+          node tools/p0a/qa-gates.test.mjs
+          node tools/p0a/qa-availability.test.mjs
+          node --check tools/p0a/run.mjs
+          node --check tools/p0a/consolidated-audit.mjs
+          echo "QA_OFFLINE_CONTROLS_PASS $GITHUB_SHA" | tee -a "$GITHUB_STEP_SUMMARY"

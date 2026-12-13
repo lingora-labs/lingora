@@ -17,4 +17,5 @@ const reports=[1,2,3].map(passNumber=>({passNumber,candidate:sha,sameCandidate:t
 assert.equal(evaluateTriple(reports,sha,'success','success').readyForControlledGpuTest,true)
 for(const bad of [reports.slice(0,2),[reports[0],reports[0],reports[2]],reports.map((r,i)=>i===1?{...r,passEligibleForQ3:false}:r)])assert.equal(evaluateTriple(bad,sha,'success','success').readyForControlledGpuTest,false)
 assert.equal(evaluateTriple(reports,sha,'success','failure').readyForControlledGpuTest,false)
+assert.equal(evaluatePass({...good,scenarios:good.scenarios.map(r=>r.scenario==='fidelity_15'?{...r,verdict:'FAIL',availability:{status:'PROVIDER_UNAVAILABLE'}}:r)},sha,'success').passEligible,false)
 console.log('QA_GATE_NEGATIVE_CONTROLS_PASS')
