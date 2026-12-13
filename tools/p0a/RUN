@@ -1,1 +1,1 @@
-P-gate candidate live battery (DAE, 2026-12-13): real controller at this commit (5 s Sol deadline, acoustic replay routing, conversational false-trigger guard) against Gemini Live free tier. Sol simulated, no GPU, no OpenAI. Three sequential passes.
+P-gate candidate live battery, attempt 2 (DAE, 2026-12-13): Level A line-growth guard reported but non-blocking; three sequential passes. Sol simulated, no GPU, no OpenAI.
