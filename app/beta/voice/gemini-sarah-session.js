@@ -299,13 +299,15 @@ function needsFocusedCapture(focus,acoustic,cap,turn,lexicalMatch,transcript='')
   return Boolean(lexicalMatch||(Number.isFinite(cap.ms)&&cap.ms<=2500&&acoustic.source==='current'))
 }
 function awaitTutorDeadline(work,signal){
+  // Ceiling for a hung Sol call only (DAE 13 Dec): normal turns take ~2.3 s. Not a target wait.
+  const TUTOR_DEADLINE_MS=8000
   return new Promise((resolve,reject)=>{
     let done=false,timer
     const finish=(ok,value)=>{if(done)return;done=true;clearTimeout(timer);signal.removeEventListener('abort',onAbort);ok?resolve(value):reject(value)}
     const onAbort=()=>finish(false,Error('tutor_aborted'))
     if(signal.aborted){onAbort();return}
     signal.addEventListener('abort',onAbort,{once:true})
-    timer=setTimeout(()=>finish(false,Error('tutor_deadline')),5000)
+    timer=setTimeout(()=>finish(false,Error('tutor_deadline')),TUTOR_DEADLINE_MS)
     work.then(v=>finish(true,v),e=>finish(false,e))
   })
 }

@@ -9,7 +9,7 @@ async function checks(session,output){
   let scheduled,delay,clears=0,listener;
   const signal={aborted:false,addEventListener(_,f){listener=f},removeEventListener(){listener=undefined}};
   const deadline=new Function('setTimeout','clearTimeout',session.slice(session.indexOf('function awaitTutorDeadline'),session.indexOf('function waitForTurn'))+'\nreturn awaitTutorDeadline')((f,d)=>{scheduled=f;delay=d;return 1},()=>{clears++});
-  ok(await deadline(Promise.resolve('canonical'),signal)==='canonical'&&delay===5000&&clears===1,'normal completion clears timer');
+  ok(await deadline(Promise.resolve('canonical'),signal)==='canonical'&&delay===8000&&clears===1,'normal completion clears timer');
   let finish;const pending=new Promise(r=>finish=r),timed=deadline(pending,signal).then(()=>false,e=>e.message==='tutor_deadline');scheduled();ok(await timed,'five-second timeout');finish('late');
   let late;const cancelled=deadline(new Promise(r=>late=r),signal).then(()=>false,e=>e.message==='tutor_aborted');listener();ok(await cancelled,'abort releases watchdog');late('late');
   let now=0;class MockImage{constructor(){this.complete=true;this.naturalWidth=144;this.naturalHeight=90}}
