@@ -39,6 +39,6 @@ export function createEar(secret,{createSocket,now=()=>performance.now()}={}){
   ear.commit=()=>{ear.commitAt=now();send({type:'input_audio_buffer.commit'})}
   ear.discard=()=>{ear.capturing=false;ear.text='';send({type:'input_audio_buffer.clear'})}
   ear.snapshot=()=>({text:ear.text.trim(),stableMs:ear.lastDeltaAt?now()-ear.lastDeltaAt:0})
-  ear.close=()=>{ear.closed=true;ear.ready=false;try{ws.close()}catch{}}
+  ear.close=()=>{ear.closed=true;ear.ready=false;try{ws.close(1000,"call_end")}catch{}}
   return ear
 }
