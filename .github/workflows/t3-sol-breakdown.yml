@@ -1,0 +1,40 @@
+name: T3 Sol prompt breakdown (DAE, offline, no provider)
+on:
+  push:
+    branches: [ae/7-7-sarah-p-gate-offline]
+    paths: [.github/workflows/t3-sol-breakdown.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: ae/7-7-sarah-p-gate-offline, path: dae}
+      - uses: actions/checkout@v4
+        with: {ref: ae/7-7-gemini-autonomous-control, fetch-depth: 0, path: src}
+      - name: Pin source
+        working-directory: src
+        run: git checkout 1d11774570d8efab2945fe9f95b96cb5f73a429e && git rev-parse HEAD
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - name: Measure (no OPENAI key, network blocked inside script)
+        working-directory: src
+        run: |
+          set -e
+          npm ci --ignore-scripts >/dev/null 2>&1 || npm install --ignore-scripts >/dev/null 2>&1
+          npm install --no-save typescript@5 js-tiktoken@1.0.21 >/dev/null 2>&1
+          curl -sSL -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" -o /tmp/art.zip https://api.github.com/repos/${{ github.repository }}/actions/artifacts/16614810760/zip
+          mkdir -p od-live && unzip -q -o /tmp/art.zip -d od-live && find od-live -maxdepth 3 | head -20
+          mkdir -p tools/economy
+          awk '/^```js/{f=1;next}/^```/{f=0}f' ../dae/tools/economy/SOL-PROMPT-BREAKDOWN.md > tools/economy/measure-sol.mjs
+          node tools/economy/measure-sol.mjs 2>&1 | tee /tmp/out.txt
+      - name: Publish result
+        run: |
+          set -e
+          cd dae
+          grep -E '^SOL_BREAKDOWN|Error|assert' /tmp/out.txt > tools/economy/SOL-BREAKDOWN-RESULT.txt || echo "NO_RESULT" > tools/economy/SOL-BREAKDOWN-RESULT.txt
+          git config user.name "DAE LINGORA"; git config user.email "adolfobalaguer7@gmail.com"
+          git add tools/economy/SOL-BREAKDOWN-RESULT.txt && git commit -m "T3: measured Sol prompt breakdown (offline, $0)" && git push origin HEAD:ae/7-7-sarah-p-gate-offline
