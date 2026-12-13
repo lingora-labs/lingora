@@ -1,1 +1,1 @@
-L2 early dispatch v2 (DAE, 2026-12-13): fixed 350 ms guard replaced by voice-conditional guard (waits only if the mic heard voice <350 ms ago). Full regression+build pass locally. Live battery on lab Preview. Sol simulated, no GPU, no OpenAI.
+L2 scenario criterion (DAE, 2026-12-13): resumed turn is exercised before or after an early dispatch; safety checks unchanged. Live battery on lab Preview. Sol simulated, no GPU, no OpenAI.

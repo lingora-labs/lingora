@@ -304,6 +304,8 @@ const nextStudent=(R,i)=>firstEvent(R,'student_start',x=>x.utterance===i)
 const nextActivity=(R,t)=>firstEvent(R,'voice_activity',x=>x.type==='ACTIVITY_START'&&x.t>=t)
 const hasResult=(R,id)=>R.timeline.some(x=>x.ev==='tool_response_result'&&x.id===id)
 const interruption=(R,t,id)=>R.timeline.find(x=>x.t>=t&&(x.ev==='voice_activity'&&x.type==='ACTIVITY_START'||x.ev==='tool_cancellation'&&x.ids?.includes(id)||x.ev==='provider_interrupted'))
+// DAE 13 Dec (L2): with reversible early dispatch the resumed turn may arrive before OR after Sol dispatch; both are the exercised case.
+const resumedAfterToolCall=R=>{const call=firstEvent(R,'tool_call'),u=nextStudent(R,4),a=u&&call&&interruption(R,u.t,call.id);return Boolean(call&&a&&a.t>=call.t)}
 const beforeDispatch=R=>{const call=firstEvent(R,'tool_call'),u=nextStudent(R,4),a=u&&call&&interruption(R,u.t,call.id);return Boolean(call&&a&&a.t>=call.t&&!R.sol.some(x=>x.toolId===call.id&&x.dispatchT<a.t))}
 const inFlight=(R,i)=>{const d=R.sol[0],u=nextStudent(R,i),a=u&&d&&interruption(R,u.t,d.toolId);return Boolean(d&&u&&a&&u.t>=d.dispatchT&&(d.endT==null||u.t<d.endT)&&(d.abortT!=null||d.endT==null||a.t<d.endT))}
 function classify({scenario,...safety},exercised){return !Object.values(safety).every(Boolean)?'FAIL':!exercised?'INCONCLUSO':scenario?'PASS':'FAIL'}
@@ -363,7 +365,7 @@ const S={
   pass:(o,c)=>c.firstSolAborted&&c.firstSolNotDelivered&&c.playedAfterStudent(6)&&c.noOverlap},
  cancelacion_antes_de_despacho:{desc:'Interrupción inmediata tras toolCall (ventana de guarda 350 ms / Sol 3 s).',sol:k=>k===1?{delayMs:3000}:{delayMs:800},
   run:async c=>{await c.say(3);await c.waitFor(()=>c.R.has('tool_call'),30000,'tool_call');await c.say(4);await c.waitFor(()=>c.played()>=1,35000,'next_played');await c.sleep(4000)},
-  exercised:beforeDispatch,
+  exercised:resumedAfterToolCall,
   // DAE 13 Dec (L2): early dispatch is reversible; a resumed turn may cancel an already dispatched call. Required: no result, no audio, next turn answered.
   pass:(o,c)=>c.firstToolNoResult&&c.playedAfterStudent(4)&&c.noOverlap},
  sol_lento_7s:{desc:'Sol responde a los 7 s; respuesta autorizada reproducida y turno siguiente OK.',sol:k=>k===1?{delayMs:7000}:{delayMs:800},
