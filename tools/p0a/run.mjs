@@ -573,6 +573,21 @@ function analyse(name,o){
 }
 const median=a=>{const s=a.filter(x=>x!=null).sort((x,y)=>x-y);const mid=Math.floor(s.length/2);return !s.length?null:s.length%2?s[mid]:(s[mid-1]+s[mid])/2}
 
+// T1: official latency is computed from controller turns, not scenario verdicts.
+// For a triple battery the final pass pools raw observations from all sibling summaries.
+const officialStats=values=>{
+ const a=values.filter(Number.isFinite).sort((x,y)=>x-y)
+ const p95=a.length?a[Math.ceil(.95*a.length)-1]:null
+ return {n:a.length,medianMs:median(a),p95Ms:p95}
+}
+function officialLatency(rows){
+ const played=rows.flatMap(r=>r.playedLatency??[])
+ const measure=key=>officialStats(played.map(t=>t[key]))
+ return {playedTurns:played.length,activityEndToSolStart:measure('activityEndToSolStartMs'),activityEndToFirstAudio:measure('activityEndToFirstAudioMs')}
+}
+const deltaMs=(start,end)=>Number.isFinite(start)&&Number.isFinite(end)&&end>=start?end-start:null
+const ctrlTest=officialLatency([{playedLatency:[{activityEndToSolStartMs:0,activityEndToFirstAudioMs:20},{activityEndToSolStartMs:100,activityEndToFirstAudioMs:null}]},{playedLatency:[{activityEndToSolStartMs:200,activityEndToFirstAudioMs:300}]}])
+if(ctrlTest.playedTurns!==3||ctrlTest.activityEndToSolStart.medianMs!==100||ctrlTest.activityEndToSolStart.p95Ms!==200||ctrlTest.activityEndToFirstAudio.n!==2||deltaMs(null,1)!==null||deltaMs(2,1)!==null)throw Error('official_latency_negative_controls')
 const summary={ref:SHA,verbatimProbe:VERBATIM,manualNative:MANUAL,preview:new URL(PREVIEW).host,model:proto.GEMINI_MODEL,startedAt:new Date().toISOString(),sol:'SIMULATED (no OpenAI)',renderer:'timing stand-in (no GPU)',scenarios:[]}
 // Check the branch endpoint without minting a token or invoking a model.
 try{
@@ -594,12 +609,26 @@ for(const [name,sc] of Object.entries(S)){
  fs.writeFileSync(path.join(dir,'log.json'),JSON.stringify(doc,null,1))
  if((VERBATIM||MANUAL)&&R.fidelity){R.fidelity.transcriptEvents=R.timeline.filter(e=>e.ev==='verbatim_input');R.fidelity.lastConnection=R.conn}
  const row={scenario:name,fidelity:R.fidelity??null,physicalProbe:R.physicalProbe??null,pronunciationSteps:R.pronunciationSteps??null,spontaneousProof:a.verdict==='PASS'?spontaneousProof(o):null,orphanProbe:R.orphanProbe??null,faultProbe:R.faultProbe??null,verdict:a.verdict,exercised:a.exercised,pass:a.pass,checks:a.checks,error:o.error,played:a.derived.played,toolCalls:R.counts.toolCalls,toolResults:R.counts.toolResults,toolErrors:R.counts.toolErrors,toolCancellations:R.counts.toolCancellations,providerInterruptions:R.counts.interruptedEvents,unauthorizedProviderAudioMs:Math.round(R.counts.unauthorizedAudioMs),playedUnauthorizedChunks:R.counts.playedUnauthorizedChunks,discardedAudio:a.metrics.discardedAudio,providerErrors:R.counts.providerErrors,closes:R.closes.map(x=>x.code+(x.reason?':'+x.reason:'')),labApi:R.lab.map(x=>x.kind+':'+x.status+(x.error?':'+x.error:'')),outcomes:a.turns.map(t=>t.outcome+(t.failure?'/'+t.failure:'')),medianStudentEndToFirstAudioMs:median(a.timings.map(t=>t.studentEndToFirstAudioMs)),medianResultToFirstAudioMs:median(a.timings.map(t=>t.resultSentToFirstAudioMs)),medianStudentEndToToolCallMs:median(a.timings.map(t=>t.studentEndToToolCallMs)),timings:a.timings,maxTutorCleanupWaitMs:a.metrics.maxTutorCleanupWaitMs??null,geminiReconnects:a.metrics.geminiReconnects??0}
+ row.playedLatency=a.turns.filter(t=>t.outcome==='played').map(t=>({turnId:t.id,activityEndToSolStartMs:deltaMs(t.activityEndMs,t.solStartMs),activityEndToFirstAudioMs:deltaMs(t.activityEndMs,t.firstAudioMs)}))
  summary.scenarios.push(row);console.log(JSON.stringify({scenario:name,fidelity:R.fidelity??null,verdict:a.verdict,pass:a.pass,checks:a.checks,outcomes:row.outcomes,closes:row.closes,error:o.error}))
  fs.writeFileSync(path.join(OUT,'summary.json'),JSON.stringify(summary,null,1))
  if(R.counts.providerErrors>=2||R.closes.some(x=>x.code!==1000&&!(name==='recuperacion_1011'&&x.code===1011))){summary.stopReason='provider_error_or_unexpected_close';break}
 }
 summary.certification=certification(summary.scenarios,!ONLY.length,summary.stopReason)
 if(summary.stopReason==='lab_infrastructure_unavailable'){summary.certification.p0a='NOT_CERTIFIED';summary.certification.p0b='INCONCLUSO'}
+summary.officialLatency=officialLatency(summary.scenarios)
+const passMatch=/^pass-([123])$/.exec(path.basename(OUT))
+if(passMatch){
+ const passes=[1,2,3].filter(n=>n<=Number(passMatch[1])).map(n=>{
+  if(n===Number(passMatch[1]))return {n,summary}
+  const file=path.join(path.dirname(OUT),'pass-'+n,'summary.json')
+  return {n,summary:fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):null}
+ }).filter(p=>p.summary?.ref===SHA&&p.summary.scenarios.every(r=>Array.isArray(r.playedLatency)))
+ summary.batteryOfficialLatency={passes:passes.map(p=>p.n),complete:passes.length===3&&passes.every(p=>!p.summary.stopReason),...officialLatency(passes.flatMap(p=>p.summary.scenarios))}
+}
+const official=summary.batteryOfficialLatency??summary.officialLatency
+console.log('[official_latency]',JSON.stringify(official))
+if(process.env.GITHUB_STEP_SUMMARY)fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,'\n### Official played-turn latency (ms; nearest-rank P95)\n\n| Scope | Metric | Median | P95 | n |\n|---|---|---:|---:|---:|\n'+['activityEndToSolStart','activityEndToFirstAudio'].map(k=>{const v=official[k];return '| '+(official.passes?'passes '+official.passes.join(','):'single pass')+' | '+k+' | '+(v.medianMs??'N/A')+' | '+(v.p95Ms??'N/A')+' | '+v.n+' |'}).join('\n')+'\n\nPlayed turns: '+official.playedTurns+'; missing/invalid timestamps excluded per metric.\n')
 summary.finishedAt=new Date().toISOString();fs.writeFileSync(path.join(OUT,'summary.json'),JSON.stringify(summary,null,1))
 console.log(`[p0a] ${summary.scenarios.filter(s=>s.verdict==='PASS').length} PASS · ${summary.scenarios.filter(s=>s.verdict==='FAIL').length} FAIL · ${summary.scenarios.filter(s=>s.verdict==='INCONCLUSO').length} INCONCLUSO / ${summary.scenarios.length} → ${OUT}`)
 console.log('[certification]',JSON.stringify(summary.certification))
