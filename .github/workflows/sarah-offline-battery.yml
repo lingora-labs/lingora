@@ -16,7 +16,7 @@ jobs:
         with:
           node-version: '22'
       - name: Execute required offline checks
-        run: test -f tests/sarah-persistence-integration.test.mjs && node --test tests/sarah-persistence-integration.test.mjs
+        run: test -f tests/sarah-persistence-integration.test.mjs && node --test tests/sarah-persistence-integration.test.mjs tests/sarah-ledger-wiring.test.mjs
   b2:
     name: B2 Llamada simulada
     runs-on: ubuntu-latest

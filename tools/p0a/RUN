@@ -1,1 +1,1 @@
-P-gate candidate live battery on lab Preview (DAE, 2026-12-13): lab fast-forwarded to the P-gate candidate so the Preview serves the exact revision. Real controller (5 s Sol deadline, acoustic replay routing, conversational guard) vs Gemini Live free tier. Sol simulated, no GPU, no OpenAI. Previous lab head: 9cc9713.
+R2 persistence wired + R3 8 s ceiling (DAE, 2026-12-13): live battery on lab Preview at this revision. Sol simulated, no GPU, no OpenAI. Compare with run 49086534812.

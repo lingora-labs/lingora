@@ -16,7 +16,7 @@ const PHYSICAL_LIVENESS_SILENCE_MS=1800;
 const POST_END_VOICE_MS=120;
 const PHYSICAL_QUIET_MS=1100;
 const ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
-export function createGeminiSarahSession(notify,delegate,getCanvas){
+export function createGeminiSarahSession(notify,delegate,getCanvas,turnEvents){
 let current=null,evidence=[],origin=performance.now();
 function log(event,details={}){if(evidence.length>=256)evidence.shift();evidence.push({ms:Math.round(performance.now()-origin),event,...details})}
 function status(message){notify({message})}
@@ -30,7 +30,9 @@ function newTurn(r){
   if(r.turns.length>=64){r.turns.shift();r.metrics.traceDropped=(r.metrics.traceDropped||0)+1}
   r.turns.push(turn);return turn
 }
-function closeTurn(turn,outcome){if(turn&&!turn.outcome){turn.outcome=outcome;turn.finishedMs=stamp()}}
+// Turn ledger events (DAE R2): the page commits a Tutor turn only once the student starts hearing it.
+function emitTurn(turn,kind,heardMs){if(!turn?.delegated||!turnEvents?.[kind])return;try{void turnEvents[kind](turn.id,heardMs)}catch{}}
+function closeTurn(turn,outcome){if(turn&&!turn.outcome){turn.outcome=outcome;turn.finishedMs=stamp();if(outcome==='played')emitTurn(turn,'complete');else if(turn.firstAudioMs!==undefined)emitTurn(turn,'interrupt',Math.max(0,turn.finishedMs-(turn.playbackMs??turn.firstAudioMs)));else emitTurn(turn,'cancel')}}
 function completeIfDrained(r){
   const t=r.responseTurn
   if(t?.providerDoneMs!==undefined&&t.playbackMs!==undefined&&!r.gpu?.hasAudio)closeTurn(t,'played')
@@ -368,7 +370,7 @@ function play(r,data,mime){
   if(current!==r)return;
   if(r.interrupted||!r.approved){r.metrics.discardedAudio++;log('unapproved_audio_discarded');return}
   r.metrics.audioChunks++;
-  if(r.responseTurn&&r.responseTurn.firstAudioMs===undefined){r.responseTurn.firstAudioMs=stamp();clearSpeechWatch(r)}
+  if(r.responseTurn&&r.responseTurn.firstAudioMs===undefined){r.responseTurn.firstAudioMs=stamp();clearSpeechWatch(r);emitTurn(r.responseTurn,'playback')}
   if(!r.gpu)throw Error('gpu_missing');
   if(r.turnTiming&&!r.turnTiming.firstAudio){r.turnTiming.firstAudio=performance.now();metricMax(r,'maxGeminiAfterSolMs',r.turnTiming.firstAudio-r.turnTiming.solDone);if(r.turnTiming.activityEnd!==null)metricMax(r,'maxEndToNativeAudioMs',r.turnTiming.firstAudio-r.turnTiming.activityEnd);r.metrics.timedAudioTurns=(r.metrics.timedAudioTurns||0)+1;}
   try{r.gpu.push(data,mime)}catch(e){if(e?.message==='native_audio_queue_limit'){r.metrics.audioQueueLimits=(r.metrics.audioQueueLimits||0)+1;cutForSpeech(r);notify({phase:'listening',message:'Respuesta demasiado extensa para la llamada. Te escucho…'});return}throw e}
@@ -509,6 +511,7 @@ async function askSol(r,call){
     const started=performance.now();const timing={activityEnd:r.activityEndedAt??null,solStart:started,solDone:0,firstAudio:0};r.turnTiming=timing
     if(timing.activityEnd!==null){metricMax(r,'maxEndToSolMs',started-timing.activityEnd);r.metrics.timedInputTurns=(r.metrics.timedInputTurns||0)+1;}
     notify({phase:'thinking',message:'Sarah está pensando…'});log('sol_start',{id});
+    turn.delegated=true
     const work=Promise.resolve(delegate(q,ctrl.signal,acoustic,{id:turn.id,prior}));
     const tail=work.then(()=>{},()=>{})
     r.delegationTail=tail

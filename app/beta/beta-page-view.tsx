@@ -39,7 +39,7 @@ export default function BetaPageView() {
     space, spaceNotice, spaceActions, newConversation, openConversation, deleteConversation, deleteSpace, activeConversationId,
     phase, setPhase, hydrated, persistWarning, resetChat, registerExport, splashMsg, splashRev, lang, setLang, pickLang, pickOther, otherLang, mentor, setMentor, topic, setTopic,
     msgs, input, setInput, loading, recording, showExport, setShowExport, activeMode, setActiveMode,
-    call, sendNativeTurn, voiceMode, setVoiceMode, voiceStatus, voiceError, voiceLevel, player, playerState,
+    call, sendNativeTurn, nativeTurnEvents, voiceMode, setVoiceMode, voiceStatus, voiceError, voiceLevel, player, playerState,
     pendingAudioBlob, pendingAudioUrl, pendingFiles, setPendingFiles, setPendingAudioUrl, setPendingAudioBlob,
     fileInputRef, session, msgsEndRef, taRef, mm, copy, sendComposer, startChat, selectMode, toggleRec, handleFile,
   } = useBetaPage()
@@ -57,7 +57,7 @@ export default function BetaPageView() {
       }
       setNative(prev=>({...prev,...patch}))
       if(patch.recResult)setShowRecordings(true)
-    },(intent:string,signal:AbortSignal,acoustic?:unknown,meta?:{id:string;prior?:unknown})=>nativeDelegate.current(intent,signal,acoustic,meta),()=>nativeCanvas.current)
+    },(intent:string,signal:AbortSignal,acoustic?:unknown,meta?:{id:string;prior?:unknown})=>nativeDelegate.current(intent,signal,acoustic,meta),()=>nativeCanvas.current,nativeTurnEvents)
     return()=>{nativeController.current?.stop();nativeController.current=null}
   },[])
   const startNativeWithAccess=(access:string)=>{

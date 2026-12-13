@@ -28,6 +28,7 @@ import { useCall } from './voice/use-call'
 import type { CallSpeaker } from './voice/call-speaker'
 import type { CallUtterance } from './voice/call-listener'
 import { groundNativeFocus, type NativeAcousticFocus } from '../../lib/voice/call/gemini-protocol'
+import { createTurnLedger } from './turn-ledger.js'
 
 const actionOf = (x: SuggestedAction): string => (x as unknown as { action?: string }).action ?? x.type ?? ''
 const LANGS: Lang[] = ['es','en','no','fr','de','it','pt','ar','ja','zh']
@@ -178,6 +179,50 @@ export function useBetaPage() {
     const ok = await updateSpace(sp => applyLearningFacts(mirrorInferredMemory(mergeOffers(sp, next.commercialOffers), id, next.tutorMemory), accepted))
     if (!ok && accepted.length) setSpaceNotice('Un hecho que tu tutor reconoció no se pudo guardar en tu espacio.')
   }, [updateSpace])
+  // DAE R2 (13 Dec): a native Sarah turn becomes canonical only when the student starts hearing it.
+  // Sol's result is a proposal (prepare); the chat bubble and session state are written once at playback
+  // start; learning facts and memory only when the turn is fully delivered. Interrupted turns keep what
+  // was heard (heardMs) and register no learning. Cancelled or late turns write nothing.
+  type NativeStaged = { messages: Msg[]; state: SS; facts?: unknown }
+  const saveActiveRef = useRef(saveActive); saveActiveRef.current = saveActive
+  const absorbTurnRef = useRef(absorbTurn); absorbTurnRef.current = absorbTurn
+  const nativeStateRef = useRef(new Map<string, SS>())
+  const nativeMsgIdRef = useRef(new Map<string, string>())
+  const nativeLedgerRef = useRef<ReturnType<typeof createTurnLedger> | null>(null)
+  if (!nativeLedgerRef.current) nativeLedgerRef.current = createTurnLedger({ store: {
+    async writeTurn(id: string, record: { messages?: Msg[]; state?: SS }) {
+      const tutor = record.messages?.[0]
+      if (tutor) {
+        nativeMsgIdRef.current.set(id, tutor.id)
+        const present = msgsRef.current.some(m => m.id === tutor.id)
+        msgsRef.current = present ? msgsRef.current.map(m => m.id === tutor.id ? tutor : m) : [...msgsRef.current, tutor]
+        setMsgs(msgsRef.current)
+      }
+      if (record.state) { nativeStateRef.current.set(id, record.state); sessionRef.current = record.state; setSession(record.state) }
+      const result = await saveActiveRef.current(conversationRef.current, msgsRef.current, sessionRef.current, phaseRef.current)
+      if (result === 'failed') setPersistWarning('No se pudo guardar este turno. Descarga los documentos antes de salir.')
+    },
+    async markTurn(id: string, patch: { status: string; heardMs?: number }) {
+      const msgId = nativeMsgIdRef.current.get(id)
+      if (patch.status === 'completed') { nativeMsgIdRef.current.delete(id); return }
+      if (patch.status !== 'interrupted' || !msgId) return
+      nativeMsgIdRef.current.delete(id); nativeStateRef.current.delete(id)
+      msgsRef.current = msgsRef.current.map(m => m.id === msgId ? { ...m, interrupted: true } : m); setMsgs(msgsRef.current)
+      await saveActiveRef.current(conversationRef.current, msgsRef.current, sessionRef.current, phaseRef.current)
+    },
+    async writeFacts(id: string, facts: unknown) {
+      const state = nativeStateRef.current.get(id) ?? sessionRef.current
+      nativeStateRef.current.delete(id)
+      await absorbTurnRef.current(state, facts ?? undefined)
+    },
+  } })
+  const nativeLedger = () => nativeLedgerRef.current as ReturnType<typeof createTurnLedger>
+  const nativeTurnEvents = useRef({
+    playback: (id: string) => nativeLedger().playbackStart(id),
+    complete: async (id: string) => { await nativeLedger().playbackStart(id); await nativeLedger().complete(id) },
+    interrupt: (id: string, heardMs?: number) => nativeLedger().interrupt(id, heardMs),
+    cancel: (id: string) => nativeLedger().cancel(id),
+  }).current
   useEffect(() => {
     // 7.5: open (or create) the Space. A 7.1–7.4 single session migrates once into the first conversation.
     let mounted = true
@@ -439,6 +484,12 @@ export function useBetaPage() {
                 // COMMIT BEFORE DISPLAY: an immediate refresh cannot observe a
                 // completed turn until its exact artifacts are durable in IndexedDB.
                 // The existing serialized save path owns both success and failure.
+                if (opts?.requireSol && payload.nativeTurnId) {
+                  // Native call turn: a proposal only. Written at playback start by the turn ledger (DAE R2).
+                  const tutorMsg = completedMsgs.find(m => m.id === streamId)
+                  nativeLedger().prepare(String(payload.nativeTurnId), { messages: tutorMsg ? [tutorMsg] : [], state: nextSession, facts: parsed.learningFacts } as NativeStaged)
+                  continue
+                }
                 const result = await saveActive(conversationRef.current, completedMsgs, nextSession, phaseRef.current)
                 await absorbTurn(nextSession, parsed.learningFacts)
                 sessionRef.current = nextSession
@@ -818,6 +869,7 @@ export function useBetaPage() {
   // The native transport delegates into this same conversation, never its own shadow Tutor.
   const sendNativeTurn = useCallback(async (intent: string, signal: AbortSignal, acoustic?: unknown, meta?: {id:string;prior?:unknown}) => {
     if (mentorRef.current !== 'sarah' || signal.aborted || !intent.trim()) return undefined
+    if (meta?.id) { try { await nativeLedger().begin(meta.id); nativeLedger().invoke(meta.id) } catch { /* same turn re-dispatched */ } }
     addMsg({sender:'user',text:intent})
     let focus:NativeAcousticFocus|null=null
     const reply = await callAPI({message:intent,clientSpeech:true,callTurn:true,nativeAudioTransport:'gemini-live',nativeAcoustic:acoustic,nativeTurnId:meta?.id,nativePriorAcoustic:meta?.prior}, {suppressVoice:true,signal,requireSol:true,onNativeFocus:value=>{focus=value}})
@@ -1053,7 +1105,7 @@ export function useBetaPage() {
     activeConversationId: conversationRef.current?.id ?? null,
     phase, setPhase, hydrated, persistWarning, resetChat, registerExport, splashMsg, splashRev, lang, setLang, pickLang, pickOther, otherLang, mentor, setMentor, topic, setTopic,
     msgs, input, setInput, loading, recording, showExport, setShowExport, activeMode, setActiveMode,
-    call, sendNativeTurn, voiceMode, setVoiceMode, voiceStatus: voice.status, voiceError: voice.error, voiceLevel: voice.level, player, playerState,
+    call, sendNativeTurn, nativeTurnEvents, voiceMode, setVoiceMode, voiceStatus: voice.status, voiceError: voice.error, voiceLevel: voice.level, player, playerState,
     pendingAudioBlob, pendingAudioUrl, pendingFiles, setPendingFiles, setPendingAudioUrl, setPendingAudioBlob,
     fileInputRef, session, msgsEndRef, taRef, mm, copy, sendComposer, startChat, selectMode, toggleRec, handleFile,
   }
