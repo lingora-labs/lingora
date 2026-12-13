@@ -38,3 +38,17 @@ Fuentes: batería 49121699619 (cierre→Sol 0,79–0,89; resultado→audio 0,43)
 - Cadena medida (desde fin acústico, voz sintética): cierre 0,92 → transcripción 1,10 → Willy empieza ≈1,7 (605 ms después de la transcripción) → primer audio ≈3,25 con Sol simulado de 0,8 s.
 - Suelo realista de A hoy con Sol real y cara: ≈4,9 s; quitando la espera de 250 ms de `verifiedWords` (si Gemini no marca `finished`), ≈4,6 s.
 - Palanca real pendiente: **transcripción temprana** (otro oído) o eliminar espera residual. El despacho anticipado no se construye hasta demostrar transcripciones parciales tempranas.
+
+## 7. MEDICIÓN DEL OÍDO ALTERNATIVO (13 dic 19:40, runs 49144357704, 49145158512, 49145649936; CEO autorizó <$1; gasto real ≈$0,10)
+`gpt-live-transcribe`, audio sintético (espeak) a 24 kHz enviado en tiempo real por una ruta de laboratorio (`app/api/call/stt-lab`):
+- El texto llega **mientras se habla**: primer delta a ≈1,1 s del inicio del audio (n=7).
+- **Último delta a ≈0,3 s del final de la voz** (mediana 297 ms, rango 194–348, n=7) aun SIN commit de cierre (commit enviado a 1,2 s de silencio). Gemini: 1.105 ms.
+- Con commit a destiempo, el texto confirmado llega a 1,6–1,8 s del final: **no hay que esperar al commit; el texto acumulado de deltas es el que vale.**
+- Modos descartados: `server_vad` no soportado por este modelo; commits periódicos parten palabras y empeoran el texto.
+- Límites: voz sintética, n=7, frases de 3 y 6 s, una sola región; calidad de transcripción con voz humana no medida; tarifa de `gpt-live-transcribe` NO verificada (coste STT/minuto a medir en B1).
+
+### Cuenta con oído OpenAI + despacho directo + Gemini como lector literal (proyección, no medida)
+cierre de texto 0,35 → Willy 1,93 (respuesta completa) → voz Gemini 0,43 → cara 0,80 = **≈3,5 s** (A hoy ≈4,9 s). Con Willy en flujo por frase (B) ≈3,4 s. Sigue ≈0,5 s sobre P50 ≤3 s.
+
+### Decisión
+L1 (despacho directo) se reconsidera con evidencia: ya no es "por ahorrar 190 líneas" sino por ≈0,8 s medidos de disponibilidad del texto. Lo construible hoy sin gastar: Gemini como lector literal (G1) + despacho directo con texto estable del oído OpenAI, cancelable. Gasto OpenAI adicional: solo STT; tarifa a verificar antes de dar la ecuación por viable.
