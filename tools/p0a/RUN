@@ -1,1 +1,1 @@
-L2 paso 2 real (DAE 2026-12-13T15:36:32Z): local VAD turn close 1100->900 ms (TURN_END_SILENCE_MS), recovery keeps 1100. T2 700 ms pause must pass 3/3. Sol simulated, no GPU, no OpenAI. [qa-triple]
+L2 paso 2 retry (DAE 2026-12-13T17:04:04Z): run 49128752930 T2 failures were token 429 and Gemini 1011 high demand, not truncation. Same code f5f56f5. [qa-triple]
