@@ -170,7 +170,11 @@ function takeEarPrefetch(r,turn,acoustic){
   if(!pf)return null
   r.earPrefetch=null
   const same=pf.turn===turn&&!pf.ctrl.signal.aborted&&acoustic.status==='not_requested'&&r.ear&&normalizeEarText(r.ear.snapshot().text)===normalizeEarText(pf.q)
-  if(!same){if(!pf.ctrl.signal.aborted)pf.ctrl.abort();r.metrics.earPrefetchDiscarded=(r.metrics.earPrefetchDiscarded||0)+1;log('ear_prefetch_discard');return null}
+  if(!same){
+    const why=pf.turn!==turn?'turn':pf.ctrl.signal.aborted?'aborted':acoustic.status!=='not_requested'?'acoustic_'+acoustic.status:'text'
+    if(!pf.ctrl.signal.aborted)pf.ctrl.abort();r.metrics.earPrefetchDiscarded=(r.metrics.earPrefetchDiscarded||0)+1;r.metrics['earDiscard_'+why]=(r.metrics['earDiscard_'+why]||0)+1
+    if(why==='text'&&(r.earDiag??=[]).length<6)r.earDiag.push({prefetch:pf.q.slice(0,120),now:r.ear.snapshot().text.slice(0,120)})
+    log('ear_prefetch_discard',{why});return null}
   r.metrics.earPrefetchAdopted=(r.metrics.earPrefetchAdopted||0)+1
   return pf
 }
