@@ -39,7 +39,10 @@ export function odAllowed(state) {
   return !focusActive && !exerciseActive && !acousticPending
 }
 
-export function createTurnLedger({ store, sessionVersion = 0 } = {}) {
+/**
+ * @param {{ store: { writeTurn: (id: string, record: any) => any, markTurn: (id: string, patch: any) => any, writeFacts: (id: string, facts: any) => any }, sessionVersion?: number }} options
+ */
+export function createTurnLedger({ store, sessionVersion = 0 }) {
   if (!store || typeof store.writeTurn !== 'function' || typeof store.markTurn !== 'function' || typeof store.writeFacts !== 'function') {
     throw new TypeError('turn_ledger_store_required')
   }

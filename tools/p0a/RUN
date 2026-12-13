@@ -1,1 +1,1 @@
-R2 persistence wired + R3 8 s ceiling (DAE, 2026-12-13): live battery on lab Preview at this revision. Sol simulated, no GPU, no OpenAI. Compare with run 49086534812.
+R2 + R3 (DAE, 2026-12-13) after JSDoc type fix: full regression/build verified locally. Live battery on lab Preview at this revision. Sol simulated, no GPU, no OpenAI. Compare with run 49086534812.
