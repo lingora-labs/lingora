@@ -22,7 +22,7 @@ export function createEar(secret,{createSocket,now=()=>performance.now()}={}){
   try{ws=mk(URL_STT,EAR_WS_PROTOCOLS(secret))}catch{ear.closed=true;return ear}
   ws.onopen=()=>{
     ear.ready=true
-    try{ws.send(JSON.stringify({type:'session.update',session:{type:'transcription',audio:{input:{format:{type:'audio/pcm',rate:EAR_RATE},transcription:{model:'gpt-live-transcribe',languages:['es']},turn_detection:null}}}}))}catch{ear.errors++}
+    // Session is fully configured by the minted client secret (sttSessionConfig); a session.update was followed by close 3000 invalid_request_error in lab run 49161401980.
   }
   ws.onmessage=e=>{
     let j;try{j=JSON.parse(String(e.data))}catch{return}

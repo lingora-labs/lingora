@@ -11,8 +11,8 @@ test('normalizeEarText ignores case, accents and punctuation',()=>{assert.equal(
 test('ear sends nothing before begin; audio only while capturing; text from deltas',()=>{
   let t=1000;const ear=createEar('ek_x',{createSocket:(u,p)=>new Fake(u,p),now:()=>t});const ws=Fake.last
   assert.deepEqual(ws.p,['realtime','openai-insecure-api-key.ek_x'])
-  ws.onopen();assert.equal(ws.sent[0].type,'session.update');assert.equal(ws.sent[0].session.audio.input.transcription.model,'gpt-live-transcribe');assert.equal(ws.sent[0].session.audio.input.turn_detection,null)
-  assert.equal(ear.push(pcm(1600),100),false);assert.equal(ws.sent.length,1)
+  ws.onopen();assert.equal(ws.sent.length,0) // the minted secret already carries the session; no session.update
+  assert.equal(ear.push(pcm(1600),100),false);assert.equal(ws.sent.length,0)
   ear.begin();assert.equal(ear.push(pcm(1600),100),true);assert.equal(ws.sent.at(-1).type,'input_audio_buffer.append');assert.equal(ear.sentMs,100)
   ws.onmessage({data:JSON.stringify({type:'conversation.item.input_audio_transcription.delta',delta:'Hola '})});t=1200
   ws.onmessage({data:JSON.stringify({type:'conversation.item.input_audio_transcription.delta',delta:'Sarah'})})
