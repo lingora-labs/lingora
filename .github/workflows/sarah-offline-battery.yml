@@ -27,7 +27,7 @@ jobs:
         with:
           node-version: '22'
       - name: Execute required offline checks
-        run: test -f tests/sarah-call-integration.test.mjs && node --test tests/sarah-call-integration.test.mjs
+        run: test -f tests/sarah-call-integration.test.mjs && npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5 && node --test tests/sarah-call-integration.test.mjs
   b3:
     name: B3 Chromium
     runs-on: ubuntu-latest
