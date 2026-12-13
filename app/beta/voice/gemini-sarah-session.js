@@ -167,6 +167,7 @@ function maybeEarPrefetch(r,at){
 // Adopt the speculative call only when it is still valid for this exact turn, text and (absent) acoustic request.
 function takeEarPrefetch(r,turn,acoustic){
   const pf=r.earPrefetch
+  if(pf&&r.ear&&(r.earDiag??=[]).length<12)r.earDiag.push({tailAfterVoiceMs:Math.round((r.ear.lastDeltaAt||0)-(r.earLastVoice||0)),commitAfterVoiceMs:Math.round((r.ear.commitAt||0)-(r.earLastVoice||0)),prefetchAfterVoiceMs:Math.round((pf.startedAt||0)-(r.earLastVoice||0))})
   if(!pf)return null
   r.earPrefetch=null
   const same=pf.turn===turn&&!pf.ctrl.signal.aborted&&acoustic.status==='not_requested'&&r.ear&&normalizeEarText(r.ear.snapshot().text)===normalizeEarText(pf.q)
