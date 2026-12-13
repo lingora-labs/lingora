@@ -27,7 +27,7 @@ export async function GET(){
   if(!enabled())return reply({error:'lab_disabled'},404)
   return reply({ok:true,model:STT_MODEL,revision:process.env.VERCEL_GIT_COMMIT_SHA??null})
 }
-type Mode='commit_end'|'server_vad'|'periodic'
+type Mode='commit_end'|'server_vad'|'periodic'|'late_commit'
 export async function POST(req:NextRequest){
   if(!enabled())return reply({error:'lab_disabled'},404)
   if(!sameOrigin(req))return reply({error:'forbidden'},403)
@@ -37,7 +37,7 @@ export async function POST(req:NextRequest){
   const key=process.env.OPENAI_API_KEY?.trim()
   if(!key)return reply({error:'unconfigured'},503)
   if(typeof body.pcm!=='string')return reply({error:'invalid_request'},400)
-  const mode=(['commit_end','server_vad','periodic'].includes(String(body.mode))?body.mode:'commit_end') as Mode
+  const mode=(['commit_end','server_vad','periodic','late_commit'].includes(String(body.mode))?body.mode:'commit_end') as Mode
   const periodMs=Math.min(2000,Math.max(300,Number(body.periodMs)||800))
   const pcm=Buffer.from(body.pcm,'base64')
   const seconds=pcm.length/2/CALL_SAMPLE_RATE
@@ -77,6 +77,11 @@ export async function POST(req:NextRequest){
         await new Promise(r=>setTimeout(r,100))
       }
       audioEnd=Math.round(performance.now()-t0)
+      if(mode==='late_commit'){ // no oracle commit: stream 1.2 s of silence first (what a real close at ~0.9 s looks like), then commit
+        const sil=Buffer.alloc(chunkBytes)
+        for(let i=0;i<12;i++){ws.send(JSON.stringify({type:'input_audio_buffer.append',audio:sil.toString('base64')}));await new Promise(r=>setTimeout(r,100))}
+        ev.push({t:Math.round(performance.now()-t0),type:'client_commit_late'});ws.send(JSON.stringify({type:'input_audio_buffer.commit'}));return
+      }
       if(mode!=='server_vad'&&sentSinceCommit>0){ws.send(JSON.stringify({type:'input_audio_buffer.commit'}));ev.push({t:audioEnd,type:'client_commit_final'})}
       if(mode==='server_vad'){ // trailing silence so server VAD can close
         const sil=Buffer.alloc(chunkBytes)

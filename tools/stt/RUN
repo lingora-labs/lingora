@@ -1,1 +1,1 @@
-STT probe 2 2026-12-13T18:10:55Z: commit_end only, record last delta timing. <$0.05.
+STT probe 3 2026-12-13T18:15:30Z: late_commit (commit after 1.2 s silence). <$0.05.
