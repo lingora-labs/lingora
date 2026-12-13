@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Verify HTTPS access and artifact integrity tools
         run: |
           python3 tools/ae/repository-access.py check
@@ -32,7 +33,12 @@ jobs:
           printf 'AE_ACCESS_OK %s\n' "$GITHUB_SHA" | tee /tmp/ae-access/result.txt
           cat /tmp/ae-access/result.txt >> "$GITHUB_STEP_SUMMARY"
       - name: Export repository for environments without GitHub transport
-        run: git bundle create /tmp/ae-access/lingora.bundle HEAD
+        run: |
+          set -euo pipefail
+          git bundle create /tmp/ae-access/lingora.bundle HEAD
+          git clone /tmp/ae-access/lingora.bundle /tmp/ae-roundtrip
+          git -C /tmp/ae-roundtrip fsck --full
+          test "$(git -C /tmp/ae-roundtrip rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         with:
           name: ae-access-proof
