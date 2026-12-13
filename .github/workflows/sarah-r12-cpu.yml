@@ -1,0 +1,37 @@
+name: Sarah R12 CPU face probe
+on:
+  push:
+    branches: [ae/7-7-sarah-p-gate-offline]
+    paths: ['tools/r12/**', '.github/workflows/sarah-r12-cpu.yml']
+permissions:
+  contents: read
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: CPU inference
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg espeak
+          bash tools/r12/run.sh
+      - name: Encode available real frames including partial results
+        if: always()
+        run: |
+          mkdir -p artifacts/r12
+          cd artifacts/r12
+          if test -f frame-000000.png; then
+            ffmpeg -y -f lavfi -t 10 -i anullsrc=r=16000:cl=mono -i speech.wav -filter_complex '[0:a][1:a]concat=n=2:v=0:a=1[a]' -map '[a]' audio.wav
+            ffmpeg -y -framerate 25 -i frame-%06d.png -i audio.wav -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest r12.mp4
+            find . -name 'frame-*.png' -delete
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r12-cpu-evidence
+          path: artifacts/r12/
+          if-no-files-found: error
