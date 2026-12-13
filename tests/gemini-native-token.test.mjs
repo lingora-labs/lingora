@@ -40,7 +40,7 @@ assert.equal(JSON.stringify(canonical),JSON.stringify(p.parseNativeAcousticEvide
 assert.equal(p.parseNativeAcousticEvidence({...wrongStress,stress:{syllableCount:4,heardStressIndex:5,cue:'duration'}}).status,'inconclusive')
 assert.equal(p.parseNativeAcousticEvidence({status:'not_requested',source:'current'}).status,'not_requested')
 assert.equal(p.constrainNativeAcoustic({status:'not_requested',source:'current'},focus).status,'inconclusive')
-assert.equal(p.GEMINI_SETUP.realtimeInputConfig.automaticActivityDetection.silenceDurationMs,1100)
+assert.equal(p.GEMINI_SETUP.realtimeInputConfig.automaticActivityDetection.silenceDurationMs,900)
 assert.equal(p.nativeDispatchDelay(1000,1100),250)
 assert.equal(p.nativeDispatchDelay(1000,1400),0)
 assert.ok(p.formatNativeAcousticEvidence({status:'inconclusive',source:'current'}).includes('Never claim a defect'))

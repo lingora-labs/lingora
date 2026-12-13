@@ -1,1 +1,1 @@
-T2 launch (DAE, 2026-12-13T13:31:12Z): AE commit 2ed904e pausa_media_frase with 1.1 s close. Sol simulated, no GPU, no OpenAI.
+L2 paso 2 (DAE 2026-12-13T14:19:25Z): silenceDurationMs 1100->900, T2 gate 700 ms pause + T1 official latency. Sol simulated, no GPU, no OpenAI. [qa-triple]
