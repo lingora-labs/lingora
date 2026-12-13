@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-// DAE directive 2026-12-13: GPU USD 0.457/h (planning rate), Sol ~0.05/turn,
+// DAE directive 2026-12-13: GPU USD 0.457/h (planning rate), Sol ~0.0256/turn,
 // Gemini free account. These are scenario assumptions, not invoice evidence.
 // Sol historical usage reserve: run 48981201487, 2026-12-12, job 150654238978:
 // 25635 and 25585 microUSD; conservative reserve, not actual billed cost.
 // Vast shutdown verification: run 49030446141, 2026-12-12, job 150812915213.
-const rates={gpuHour:0.457,solTurn:0.05,geminiMinute:0}
+const rates={gpuHour:0.457,solTurn:0.0256,geminiMinute:0}
 function estimate(minutes,turns,{gpu=true}={}){
  if(!Number.isFinite(minutes)||minutes<=0||!Number.isInteger(turns)||turns<0)throw RangeError('invalid usage')
  const gpuUSD=gpu?rates.gpuHour*minutes/60:0
@@ -18,13 +18,13 @@ test('R7 GPU per minute and 90 minute ceiling',()=>{
 })
 test('R7 Sol reserve evidence is not billed cost',()=>{
  const reserve=[25635,25585].map(x=>x/1e6)
- assert.ok(reserve.every(x=>x<rates.solTurn))
+ assert.ok(Math.abs(reserve.reduce((a,b)=>a+b,0)/reserve.length-rates.solTurn)<0.00002)
  console.log(JSON.stringify({sourceRun:48981201487,date:'2026-12-12',reserveUSD:reserve,planningUSD:rates.solTurn}))
 })
 test('R7 per minute sensitivity to turn frequency',()=>{
  for(const turns of [1,2,4,6]){
  const r=estimate(1,turns)
- assert.ok(Math.abs(r.perMinute-(0.457/60+turns*0.05))<1e-12)
+ assert.ok(Math.abs(r.perMinute-(0.457/60+turns*0.0256))<1e-12)
  console.log(JSON.stringify({turnsPerMinute:turns,...r}))
  }
 })
