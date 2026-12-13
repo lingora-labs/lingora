@@ -1,0 +1,3 @@
+AE repository access acceptance — 2026-12-13
+Transport: inherited authorized HTTPS proxy; authenticated mutations via GitHub connector.
+No model calls, GPU, production changes or credentials in this file.

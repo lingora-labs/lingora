@@ -1,34 +1,41 @@
 name: AE repository access probe
-# Isolated access smoke test. No provider, GPU, deployment, or repository secrets.
+# Ordinary public-repository Linux runner; no GPU, providers or secrets.
 on:
   push:
     branches: [ae/7-7-sarah-p-gate-offline]
-    paths: ['.github/workflows/ae-repository-access.yml', 'tools/ae/access-probe.txt']
+    paths: ['.github/workflows/ae-repository-access.yml', 'tools/ae/**']
 permissions:
   contents: read
   actions: read
 jobs:
   access:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify checkout and local execution
-        shell: bash
+      - name: Verify HTTPS access and artifact integrity tools
+        run: |
+          python3 tools/ae/repository-access.py check
+          python3 -m unittest discover -s tools/ae -p 'test_*.py' -v
+      - name: Install existing dependencies without lifecycle scripts
+        run: npm install --ignore-scripts --no-audit --no-fund --package-lock=false
+      - name: Execute local offline product checks
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test -s docs/engineering/RUTA_UNICA_LLAMADA_REAL.md
-          node --check tools/p0a/run.mjs
           mkdir -p /tmp/ae-access
+          node tests/sarah-p-gate-offline.test.mjs | tee /tmp/ae-access/sarah-offline.json
+          node tests/eco-cache.test.mjs | tee /tmp/ae-access/eco-cache.txt
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node -e 'const fs=require("fs"),c=require("crypto"); const b=Buffer.from(Array.from({length:256},(_,i)=>i)); fs.writeFileSync("/tmp/ae-access/binary-proof.bin",b); fs.writeFileSync("/tmp/ae-access/binary-proof.sha256",c.createHash("sha256").update(b).digest("hex")+"  binary-proof.bin\n")'
           printf 'AE_ACCESS_OK %s\n' "$GITHUB_SHA" | tee /tmp/ae-access/result.txt
-          git --version
-          node --version
           cat /tmp/ae-access/result.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Export repository for environments without GitHub transport
+        run: git bundle create /tmp/ae-access/lingora.bundle HEAD
       - uses: actions/upload-artifact@v4
         with:
           name: ae-access-proof
-          path: /tmp/ae-access/result.txt
+          path: /tmp/ae-access/
           retention-days: 1
+          if-no-files-found: error
