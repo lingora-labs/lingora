@@ -1,0 +1,5 @@
+# job.sh @ 596d90a102038d433e317e823f460dc41d736265
+ae-job ready
+v22.23.5
+596d90a ae-job: smoke test
+# exit 0
