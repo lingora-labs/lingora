@@ -438,7 +438,9 @@ async function askSol(r,call){
     }
     // L2 (DAE, 13 Dec): no fixed 350 ms end guard. The turn ledger makes an early dispatch reversible:
     // if the student resumes, the call is cancelled and nothing is spoken or written.
-    if(!await waitForTurn(ctrl.signal,0))return
+    // Only when the microphone heard voice in the last 350 ms is there a short wait (student may still be talking).
+    const lastVoiceAt=r.nativeCapture?.turnId===turn.id?r.nativeCapture.lastVoiceAt:undefined
+    if(!await waitForTurn(ctrl.signal,Number.isFinite(lastVoiceAt)?Math.max(0,350-(performance.now()-lastVoiceAt)):0))return
     if(current!==r||r.calls.get(id)!==ctrl||r.activityOpen){if(r.calls.get(id)===ctrl)cancel(r,[id],'activity_start',r.activityOpen);return}
     if(r.manual){
       const words=replay?.transport==='complete_audio'&&replay.completeSent&&replay.activityId===turn.id&&turn.replayOf===replay.originalId&&replay.verifiedInput?replay.verifiedInput:await verifiedWords(r,turn,ctrl.signal)

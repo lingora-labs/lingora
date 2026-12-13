@@ -1,1 +1,1 @@
-L2 early dispatch (DAE, 2026-12-13): 350 ms end guard removed; reversible via turn ledger. Live battery on lab Preview. Sol simulated, no GPU, no OpenAI. Compare with run 49095715421.
+L2 early dispatch v2 (DAE, 2026-12-13): fixed 350 ms guard replaced by voice-conditional guard (waits only if the mic heard voice <350 ms ago). Full regression+build pass locally. Live battery on lab Preview. Sol simulated, no GPU, no OpenAI.
