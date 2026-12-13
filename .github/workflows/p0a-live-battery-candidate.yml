@@ -1,0 +1,216 @@
+name: P0-A live Gemini battery (candidate P-gate)
+# Laboratory only. Lives on the lab branch; never merge to main.
+# Launch: push a commit to the lab branch that changes tools/p0a/RUN (see tools/p0a/README.md).
+# Uses the Preview of this branch to mint ephemeral Gemini tokens; no GPU, no OpenAI (Sol is simulated).
+on:
+  push:
+    branches:
+      - ae/7-7-sarah-p-gate-offline
+    paths:
+      - tools/p0a/RUN
+      - .github/workflows/p0a-live-battery-candidate.yml
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: p0a-live-battery-candidate
+  cancel-in-progress: false
+jobs:
+  battery:
+    if: ${{ !contains(github.event.head_commit.message, '[ci-only]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      P0A_REF: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Fetch candidate commit (read only, not deployed)
+        run: git fetch --no-tags origin "$P0A_REF" && git cat-file -t "$P0A_REF"
+      - name: Install typescript only
+        run: npm install --ignore-scripts --no-save --no-audit --no-fund --no-package-lock typescript@5
+      - name: Level A deterministic reachability and negative controls
+        run: |
+          git fetch --no-tags origin f9d454ad3dba53990a5ef77715acb4ee6ce77e42
+          node tools/p0a/level-a-probe.mjs
+      - name: Generate labeled offline acoustic fixtures (no provider or TTS API)
+        run: |
+          if ! command -v espeak >/dev/null || ! command -v ffmpeg >/dev/null; then sudo apt-get update -qq && sudo apt-get install -y espeak ffmpeg; fi
+          espeak --version
+          espeak -q -x -v es-la 'favórita'
+          espeak -q -x -v es-la 'favorita'
+          mkdir -p tools/p0a/wav
+          # Start with the known accepted student1.wav.
+          espeak -v es-la -s 145 -a 100 -w /tmp/student12.wav 'Ahora voy a repetir la palabra favórita, otra vez, favórita.'
+          espeak -v es-la -s 145 -a 100 -w /tmp/student13.wav 'Ahora voy a repetir la palabra favorita, otra vez, favorita.'
+          for i in 12 13; do ffmpeg -hide_banner -loglevel error -y -i "/tmp/student$i.wav" -af 'volume=1.5,alimiter=limit=0.9' -ar 48000 -ac 1 -c:a pcm_s16le "tools/p0a/wav/student$i.wav"; done
+      - name: Run battery
+        env:
+          LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
+          P0A_TRIPLE: ${{ contains(github.event.head_commit.message, '[qa-triple]') && '1' || '0' }}
+          P0A_MODE: ${{ contains(github.event.head_commit.message, '[baseline-selective]') && 'baseline' || 'full' }}
+        run: |
+          echo "::add-mask::$LINGORA_P0A_ACCESS"
+          for spec in '14|Soy Marruecos.' '15|Yo querer practicar español conversación.' '16|Hoy levantaste temprano, tomar café.' '17|Tengo ganas de viajar España.' '18|Puedo practicar español con tú.' '19|Pero está curioso del vinilo.' '20|Compré una tocadiscos.' '21|Necesito varios horas de reposo.' '22|Soy de Marruecos.' '23|Quiero practicar conversación en español.' '24|Me gusta viajar a España.' '25|Puedo practicar español contigo.' '26|Quiero practicar la pronunciación de favorita.' '27|Cambia de tema. Explícame la física cuántica.'; do
+            i="${spec%%|*}"
+            phrase="${spec#*|}"
+            espeak -v es-la -s 145 -a 100 -w "/tmp/student$i.wav" "$phrase"
+            ffmpeg -hide_banner -loglevel error -y -i "/tmp/student$i.wav" -af 'volume=1.5,alimiter=limit=0.9' -ar 48000 -ac 1 -c:a pcm_s16le "tools/p0a/wav/student$i.wav"
+          done
+          if [ "$P0A_TRIPLE" != 1 ]; then
+            node tools/p0a/run.mjs --ref "$P0A_REF" --out p0a-out --manual-native
+            exit $?
+          fi
+          test "$(git rev-parse HEAD)" = "$P0A_REF"
+          git show "$P0A_REF:tools/p0a/run.mjs" | cmp - tools/p0a/run.mjs
+          mkdir -p p0a-out
+          sha256sum tools/p0a/wav/*.wav > p0a-out/fixture-sha256.txt
+          result=0
+          for n in 1 2 3; do
+            echo "::group::Approved revision $P0A_REF — sequential execution $n/3"
+            git show "$P0A_REF:tools/p0a/run.mjs" | cmp - tools/p0a/run.mjs
+            sha256sum -c p0a-out/fixture-sha256.txt
+            if node tools/p0a/run.mjs --ref "$P0A_REF" --out "p0a-out/pass-$n" --manual-native; then :; else result=1; fi
+            echo "::endgroup::"
+            if [ ! -f "p0a-out/pass-$n/summary.json" ]; then result=1; break; fi
+            if node -e 'process.exit(require("./p0a-out/pass-"+process.argv[1]+"/summary.json").stopReason?0:1)' "$n"; then
+              echo "Stop: quota, provider or infrastructure blocker; do not consume further."
+              result=1; break
+            fi
+          done
+          exit "$result"
+      - name: Guard — no secret or token in results
+        if: always()
+        env:
+          LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
+        run: |
+          if grep -rlF -- "$LINGORA_P0A_ACCESS" p0a-out 2>/dev/null; then echo "secret found in output"; rm -rf p0a-out; exit 1; fi
+          if grep -rlE 'auth_tokens/[A-Za-z0-9]' p0a-out 2>/dev/null; then echo "token found in output"; rm -rf p0a-out; exit 1; fi
+          echo "clean"
+      - name: Summary
+        if: always()
+        run: |
+          if [ -d p0a-out/pass-1 ]; then
+            node --input-type=commonjs <<'JS'
+          const fs=require('fs'),path=require('path')
+          const out='p0a-out',read=p=>fs.existsSync(p)?JSON.parse(fs.readFileSync(p,'utf8')):null
+          const attempts=[1,2,3].map(n=>{
+            const dir=path.join(out,'pass-'+n),s=read(path.join(dir,'summary.json'))
+            if(!s)return {n,missing:true}
+            const phys=read(path.join(dir,'provider_activity_loss_injected','log.json'))
+            const retry=phys?.turns?.find(t=>t.id===phys?.physicalProbe?.replayId)
+            const pushes=phys?.timeline?.filter(e=>e.ev==='renderer_push'&&e.t>=retry?.firstAudioMs)??[]
+            const drain=phys?.timeline?.find(e=>e.ev==='renderer_drained'&&pushes.length&&e.t>=pushes.at(-1).t)
+            const f=read(path.join(dir,'fidelity_17','log.json'))
+            return {n,sha:s.ref,stopReason:s.stopReason??null,certification:s.certification,scenarios:s.scenarios.map(x=>({name:x.scenario,verdict:x.verdict,outcomes:x.outcomes,medianStudentEndToToolCallMs:x.medianStudentEndToToolCallMs??null})),drain:{drainedAtMs:drain?.t??null,providerDoneMs:retry?.providerDoneMs??null,deltaMs:drain&&Number.isFinite(retry?.providerDoneMs)?drain.t-retry.providerDoneMs:null,physicalProbe:phys?.physicalProbe??null},fixture17:{turns:f?.turns??[],events:f?.timeline?.filter(e=>['tool_call','voice_activity','verbatim_input','wait_timeout','setup_complete'].includes(e.ev))??[]}}
+          })
+          const names=[...new Set(attempts.flatMap(a=>(a.scenarios??[]).map(s=>s.name)))]
+          const rates=names.map(name=>({scenario:name,passed:attempts.filter(a=>a.scenarios?.find(s=>s.name===name)?.verdict==='PASS').length,required:3,attempts:attempts.map(a=>a.scenarios?.find(s=>s.name===name)?.verdict??'NOT_RUN')}))
+          const report={run:process.env.GITHUB_RUN_ID,attempt:process.env.GITHUB_RUN_ATTEMPT,job:process.env.GITHUB_JOB,ref:process.env.P0A_REF,attempts,rates}
+          fs.writeFileSync(path.join(out,'triple-report.json'),JSON.stringify(report,null,2))
+          // AE/DAE evidence remains readable in GitHub logs; raw ZIP is backup.
+          for(const a of attempts)for(const s of a.scenarios??[])if(s.verdict!=='PASS'){
+            const d=read(path.join(out,'pass-'+a.n,s.name,'log.json'))
+            if(!d)continue
+            const types=new Set(['student_end','sol_dispatch','tool_call','tool_response','tool_response_error','first_authorized_audio','renderer_push','renderer_drained','setup_complete','ws_close','wait_timeout','verbatim_input'])
+            const events=(d.timeline??[]).filter(e=>types.has(e.ev)).map(e=>({t:e.t,ev:e.ev,conn:e.conn,id:e.id,error:e.error,code:e.code}))
+            const turns=(d.turns??[]).map(t=>({id:t.id,outcome:t.outcome,failure:t.failure,activityEndMs:t.activityEndMs,solStartMs:t.solStartMs,solResultMs:t.solResultMs,delegatedMs:t.delegatedMs,firstAudioMs:t.firstAudioMs,playbackMs:t.playbackMs,providerDoneMs:t.providerDoneMs,finishedMs:t.finishedMs}))
+            console.log('DAE_FORENSIC '+JSON.stringify({pass:a.n,scenario:s.name,verdict:s.verdict,counts:d.counts,turns,events}))
+          }
+          console.log(JSON.stringify({ref:report.ref,rates,drain:attempts.map(a=>({n:a.n,deltaMs:a.drain?.deltaMs??null})),stop:attempts.map(a=>a.stopReason??null)},null,2))
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,'### Three sequential executions — '+report.ref+'\n\n| Scenario | PASS / 3 | Results |\n|---|---|---|\n'+rates.map(r=>'| '+r.scenario+' | '+r.passed+'/3 | '+r.attempts.join(', ')+' |').join('\n')+'\n')
+          JS
+            exit 0
+          fi
+          node -e '
+          const fs=require("fs");if(!fs.existsSync("p0a-out/summary.json"))process.exit(0);
+          const s=JSON.parse(fs.readFileSync("p0a-out/summary.json"));
+          for(const r of s.scenarios)if(r.verdict!=="PASS"){
+            const file="p0a-out/"+r.scenario+"/log.json";
+            if(!fs.existsSync(file))continue;
+            const d=JSON.parse(fs.readFileSync(file));
+            const types=new Set(["student_end","sol_dispatch","tool_call","tool_response_result","tool_response_error","first_authorized_audio","renderer_drained","setup_complete","ws_close","wait_timeout","verbatim_input"]);
+            console.log("DAE_FORENSIC "+JSON.stringify({scenario:r.scenario,verdict:r.verdict,counts:d.counts,turns:(d.turns??[]).map(t=>({id:t.id,outcome:t.outcome,failure:t.failure,physicalEndMs:t.physicalEndMs,activityEndMs:t.activityEndMs,solStartMs:t.solStartMs,solResultMs:t.solResultMs,delegatedMs:t.delegatedMs,firstAudioMs:t.firstAudioMs,playbackMs:t.playbackMs,providerDoneMs:t.providerDoneMs,finishedMs:t.finishedMs})),events:(d.timeline??[]).filter(e=>types.has(e.ev)).map(e=>({t:e.t,ev:e.ev,conn:e.conn,id:e.id,error:e.error,code:e.code}))}));
+          }
+          let o=`### P0-A · ref ${s.ref.slice(0,7)} · ${s.model} · Sol SIMULATED\n\n| Escenario | Veredicto | Turnos | Audio Gemini no autorizado (ms) / reproducido | Cierres |\n|---|---|---|---|---|\n`;
+          for(const r of s.scenarios)o+=`| ${r.scenario} | ${r.verdict} | ${r.outcomes.join(", ")} | ${r.unauthorizedProviderAudioMs} / ${r.playedUnauthorizedChunks} | ${r.closes.join(", ")} |\n`;
+          o+=`\n${s.scenarios.filter(r=>r.verdict==="PASS").length} PASS · ${s.scenarios.filter(r=>r.verdict==="FAIL").length} FAIL · ${s.scenarios.filter(r=>r.verdict==="INCONCLUSO").length} INCONCLUSO\n`;
+          o+=`\nCertificación: ${JSON.stringify(s.certification??null)}\n`;fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,o);console.log(o)'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: p0a-results
+          path: p0a-out
+          if-no-files-found: error
+          retention-days: 30
+  candidate-regression:
+    if: ${{ !contains(github.event.head_commit.message, '[live-only]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      P0A_REF: ${{ github.sha }}
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Isolated candidate checkout (no deployment)
+        run: git fetch --no-tags origin "$P0A_REF" && git checkout --detach "$P0A_REF"
+      - name: Install dependencies without lifecycle scripts
+        run: npm install --ignore-scripts --no-audit --no-fund --no-package-lock
+      - name: Full regression and build (offline provider fixture)
+        env:
+          # The Next.js module constructor requires a non-empty key at build time.
+          # This is deliberately invalid; no real credential or billable call.
+          OPENAI_API_KEY: 'ci-invalid-key-not-a-credential'
+          OPENAI_BASE_URL: 'http://127.0.0.1:9/v1'
+        run: npm run build
+
+  consolidated-certification:
+    needs: [battery, candidate-regression]
+    if: ${{ always() && !contains(github.event.head_commit.message, '[ci-only]') && !contains(github.event.head_commit.message, '[baseline-selective]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      P0A_REF: ${{ github.sha }}
+      BUILD_RESULT: ${{ needs.candidate-regression.result }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: p0a-results
+          path: evidence/current
+      - name: Consolidated release-test readiness
+        run: |
+          if [ -f evidence/current/triple-report.json ]; then
+            mkdir -p evidence/final
+            cp evidence/current/triple-report.json evidence/final/triple-report.json
+            result=0
+            for n in 1 2 3; do
+              if [ -f "evidence/current/pass-$n/summary.json" ]; then
+                node tools/p0a/consolidated-audit.mjs "evidence/current/pass-$n" "evidence/final/report-$n.json" "$P0A_REF" "$BUILD_RESULT" || result=1
+              else
+                result=1
+              fi
+            done
+            exit "$result"
+          fi
+          node tools/p0a/consolidated-audit.mjs evidence/current evidence/final/report.json "$P0A_REF" "$BUILD_RESULT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: consolidated-audit
+          path: evidence/final
+          retention-days: 30

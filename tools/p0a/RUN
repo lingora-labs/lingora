@@ -1,1 +1,1 @@
-P0-C single screening: local VAD default 850ms, same Level A and original full acceptance battery. Compare against 0725a01. No GPU or paid Sol.
+P-gate candidate live battery (DAE, 2026-12-13): real controller at this commit (5 s Sol deadline, acoustic replay routing, conversational false-trigger guard) against Gemini Live free tier. Sol simulated, no GPU, no OpenAI. Three sequential passes.
