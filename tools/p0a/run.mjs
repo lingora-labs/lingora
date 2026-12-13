@@ -316,7 +316,7 @@ async function session(name,script){
  const ctx={R,r,controller,say,noise,sleep,waitFor,played,sayTurn,after,freshReplayConnection,from:()=>R.t()}
  let error=null
  try{
-  const tok=await token();if(EAR&&lastEarSecret&&!r.ear)r.ear=earMod.createEar(lastEarSecret);controller.__p0a.connect(r,tok);void pump()
+  const tok=await token();if(EAR&&lastEarSecret&&!r.ear)(r.ear=earMod.createEar(lastEarSecret),r.ear.onError=m=>R.ev('ear_error',m),r.ear.onClose=m=>R.ev('ear_close',m));controller.__p0a.connect(r,tok);void pump()
   if(!await waitFor(()=>R.counts.setupComplete>=1,20000,'setup'))throw Error('no_setup_complete')
   await script(ctx)
  }catch(e){error=String(e?.message||e);R.ev('harness_error',{error})}

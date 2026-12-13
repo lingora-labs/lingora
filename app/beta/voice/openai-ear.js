@@ -27,9 +27,9 @@ export function createEar(secret,{createSocket,now=()=>performance.now()}={}){
   ws.onmessage=e=>{
     let j;try{j=JSON.parse(String(e.data))}catch{return}
     if(j.type==='conversation.item.input_audio_transcription.delta'&&typeof j.delta==='string'&&ear.capturing){ear.text+=j.delta;ear.lastDeltaAt=now();ear.deltas++}
-    else if(j.type==='error')ear.errors++
+    else if(j.type==='error'){ear.errors++;ear.onError?.({type:String(j.error?.type??'').slice(0,60),code:String(j.error?.code??'').slice(0,60),message:String(j.error?.message??'').slice(0,200),event:String(j.error?.event_id??'').slice(0,0)})}
   }
-  ws.onclose=()=>{ear.ready=false;ear.closed=true}
+  ws.onclose=e=>{ear.ready=false;ear.closed=true;ear.onClose?.({code:e?.code,reason:String(e?.reason??'').slice(0,200)})}
   ws.onerror=()=>{ear.errors++}
   const send=o=>{if(!ear.ready||ear.closed)return false;try{ws.send(JSON.stringify(o));return true}catch{ear.errors++;return false}}
   // A new student utterance: drop the previous text and any buffered audio.
