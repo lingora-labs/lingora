@@ -1,3 +1,7 @@
 #!/usr/bin/env bash
-echo "ae-job ready"; node --version; git log --oneline -1
-# ae-job test 14:14
+# AE: comprobación de acceso solicitada por DAE; sin proveedores, GPU ni secretos.
+set -euo pipefail
+printf 'AE_REPOSITORY_CHECK_BEGIN 2026-12-13\n'
+printf 'COMMIT '; git rev-parse HEAD
+python3 tools/ae/repository-access.py check
+printf 'AE_REPOSITORY_CHECK_PASS\n'
