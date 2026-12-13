@@ -17,7 +17,24 @@ P0-A `c11f11d451439decd3dc31191c6441bd9a84408f`) contra **Gemini Live real**, co
 
 El candidato no se despliega ni se activa en ningún entorno: el código se lee con `git show <ref>`.
 
-## Uso
+## Operación vigente — niveles Q0–Q3 (13 diciembre 2026)
+
+Esta sección prevalece sobre los ejemplos históricos de abajo. El disparador autorizado es un commit que modifica `tools/p0a/RUN` en la rama de laboratorio `ae/7-7-sol-6-1-evaluation-gemini-native-lab`. El workflow `p0a-live-battery.yml` lee el archivo, no el título del commit, para seleccionar el nivel. Escribir **una sola** etiqueta de nivel por solicitud; se admite texto descriptivo adicional. No modificar la rama mientras una batería depende de su Preview y SHA exactos. El workflow candidate no se dispara automáticamente.
+
+| Nivel | Ejemplo completo de contenido de RUN | Alcance |
+|---|---|---|
+| Q0 | `[q0]` | Controles deterministas y regresión/build offline; 0 pasadas en vivo. |
+| Q1 | `[q1:pausa_media_frase,orphan_replay_injected]` | Solo esos dos escenarios, 3 pasadas secuenciales. |
+| Q2 | `[q2]` | Una pasada completa de 28 escenarios. No certifica Q3. |
+| Q3 | `[qa-triple]` | Tres pasadas completas de los 28 escenarios, mismo SHA; certificación consolidada. |
+
+Cada fila es una alternativa, no un conjunto de instrucciones que se deban pegar juntas. En Q1, usar nombres exactos del manifiesto `tools/p0a/qa-plan.mjs`, separados por comas sin espacios. Una etiqueta ausente, duplicada, Q1 vacío, nombre desconocido o escenario repetido provoca rechazo antes de abrir el proveedor. La marca histórica `[ci-only]` en el mensaje del commit fuerza Q0 (cero llamadas en vivo); no usarla para Q1–Q3.
+
+La selección se valida mediante `qa-plan.test.mjs`, `qa-gates.test.mjs` y `qa-availability.test.mjs`. Q1 no emite certificación completa. Q2 informa de una única pasada; Q3 requiere tres informes elegibles de la misma revisión, cobertura exacta sin duplicados y build/batería satisfactorios. No rebaja las puertas históricas de estabilidad, acústica, fidelidad ni cambio de tema. Una interrupción de infraestructura puede impedir completar las pasadas; no se inventan resultados ausentes. Los eventos 429 y 1011 reales se registran aparte en `availability`, sin transformar FAIL/INCONCLUSO en PASS; una inyección local de 1011 no es evidencia de indisponibilidad del proveedor.
+
+Evidencia: run de GitHub Actions, intento, job, SHA y artefacto `p0a-results`. Q1/Q3 conservan `pass-1` a `pass-3` cuando se ejecutan y `triple-report.json`; Q2 conserva `summary.json` en la raíz. Q3 publica además el expediente consolidado. No interpretar una pasada ausente ni un workflow exitoso de Q0 como certificación de llamada real. Sol sigue simulado, sin GPU ni OpenAI real en Q1–Q3. La duración depende del escenario y del proveedor; no hay plazo garantizado. No lanzar baterías en paralelo contra el mismo límite de tokens.
+
+## Uso histórico (referencia)
 
 ```bash
 git fetch origin c11f11d451439decd3dc31191c6441bd9a84408f   # el candidato no está en ninguna rama
