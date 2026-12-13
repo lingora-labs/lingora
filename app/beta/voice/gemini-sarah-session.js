@@ -19,7 +19,7 @@ const PHYSICAL_QUIET_MS=1100;
 // L2 paso 2 (DAE 13 Dec): ordinary turn close in manual mode (local VAD). Separate from PHYSICAL_QUIET_MS (recovery/orphan only). T2: a 700 ms mid-sentence pause must not close the turn.
 const TURN_END_SILENCE_MS=900;
 // Fast ear + speculative Sol (DAE 13 Dec): after this much silence, with stable ear text, Sol starts before Gemini asks for it.
-const EAR_PREFETCH_QUIET_MS=400;
+const EAR_PREFETCH_QUIET_MS=750; // must exceed the 700 ms mid-sentence pause (T2): a speculative Sol call on half a sentence is waste. Local close is 900 ms.
 const EAR_TEXT_STABLE_MS=150;
 const EAR_PREFETCH_MAX_PER_TURN=2;
 const ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
