@@ -1,1 +1,1 @@
-L2 paso 2 retry (DAE 2026-12-13T17:04:04Z): run 49128752930 T2 failures were token 429 and Gemini 1011 high demand, not truncation. Same code f5f56f5. [qa-triple]
+Q1 targeted (DAE 2026-12-13T17:36:21Z): 900 ms close vs orphan recovery. [q1:pausa_media_frase,orphan_replay_injected] Sol simulated, no GPU, no OpenAI.
