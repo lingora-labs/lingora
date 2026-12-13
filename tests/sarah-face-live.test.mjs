@@ -21,3 +21,9 @@ test('quality ladder never drops below 512 px', () => {
   const px = [...ladder.matchAll(/\((\d+),(\d+)\)/g)].map(m => Number(m[1]))
   assert.ok(px.length >= 2 && px.every(p => p === 512), String(px))
 })
+
+test('R13: listening renders with audio guidance 1.0 (closed mouth, no teeth); speech keeps the configured guidance', () => {
+  assert.match(server, /LISTEN_CFG=1\.0/)
+  assert.match(server, /self\.base\.cfg\.a_cfg_scale=LISTEN_CFG if idle else self\.speech_cfg/)
+  assert.match(server, /self\.engine\.generate,session,pcm,reset,item\.get\('lookahead'\),item\['id'\]==0\)/)
+})

@@ -36,12 +36,13 @@ def packet(meta, pcm, frames, quality=None, size=None):
     header=json.dumps({**meta,'audioBytes':len(pcm),'frameSizes':[len(x) for x in encoded]},separators=(',',':')).encode()
     return struct.pack('<I',len(header))+header+pcm+b''.join(encoded)
 
+LISTEN_CFG=1.0
 class Engine:
     def __init__(self,args):
         from lease import require_lease
         require_lease(args.lease)
         from imt_engine import IMTBase, IMTSession
-        self.base=IMTBase(args.image,nfe=args.nfe,cfg=args.cfg); self.size=512; self.cls=IMTSession
+        self.base=IMTBase(args.image,nfe=args.nfe,cfg=args.cfg); self.speech_cfg=args.cfg; self.size=512; self.cls=IMTSession
         warm=self.create('warmup')
         for _ in range(2): warm.push_complete_chunk(np.zeros(warm.samples_per_chunk,dtype='float32'))
         self.samples=warm.samples_per_chunk
@@ -49,8 +50,10 @@ class Engine:
         self.neutral_frame=self.base.neutral_frame
         print(json.dumps({'event':'imt_model_ready','samples':self.samples,'fps':25}),flush=True)
     def create(self,name): return self.cls(self.base,name)
-    def generate(self,session,pcm,reset=False,lookahead=None):
+    def generate(self,session,pcm,reset=False,lookahead=None,idle=False):
         if reset: session.interrupt()
+        # R13 (DAE, CEO decision 13 Dec): listening keeps a closed mouth (no teeth). Audio guidance 1.0 while idle, normal while speaking.
+        self.base.cfg.a_cfg_scale=LISTEN_CFG if idle else self.speech_cfg
         start=time.perf_counter();block=session.push_complete_chunk(pcm,lookahead=lookahead)
         return block.frames,(time.perf_counter()-start)*1000
 
@@ -103,7 +106,7 @@ class Service:
                 else:
                     reset=reset_pending;reset_pending=False
                     pcm=np.frombuffer(item['pcm'],dtype='<i2').astype('float32')/32768
-                    frames,model_ms=await loop.run_in_executor(self.pool,self.engine.generate,session,pcm,reset,item.get('lookahead'))
+                    frames,model_ms=await loop.run_in_executor(self.pool,self.engine.generate,session,pcm,reset,item.get('lookahead'),item['id']==0)
                 if generation!=epoch or ws.closed:continue
                 fc['seq']+=1;seq=fc['seq'];px,q=LADDER[fc['lvl']]
                 meta={'type':'block','id':item['id'],'epoch':epoch,'index':item.get('index',0),'last':item['last'],'validSamples':item['validSamples'],'fps':25,'modelMs':model_ms,'seq':seq,'q':q,'px':px}
