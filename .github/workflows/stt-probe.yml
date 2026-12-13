@@ -1,0 +1,26 @@
+name: STT probe (lab, DAE, <$1 OpenAI, CEO-authorized)
+on:
+  push:
+    branches: [ae/7-7-sol-6-1-evaluation-gemini-native-lab]
+    paths: [tools/stt/RUN]
+permissions:
+  contents: read
+concurrency: {group: stt-probe, cancel-in-progress: false}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v4
+        with: {node-version: '24'}
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq espeak ffmpeg
+      - name: Run probe
+        env:
+          LINGORA_P0A_ACCESS: ${{ secrets.LINGORA_P0A_PIN }}
+          STT_REF: ${{ github.sha }}
+        run: node tools/stt/probe.mjs 2>&1 | tee /tmp/stt.log
+      - name: Summary
+        if: always()
+        run: grep STT_ROW /tmp/stt.log | cut -c1-600 >> "$GITHUB_STEP_SUMMARY" || true
