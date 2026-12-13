@@ -1,0 +1,60 @@
+{
+  "date": "2026-12-13",
+  "scope": "Verified in ChatGPT Work; original AE executor not modified or independently tested",
+  "branch": "ae/7-7-sarah-p-gate-offline",
+  "baseline": "79702d7f95c01e2f15d11f126d91592498444d9d",
+  "implementation_commit": "64ca8b95b90d868f76c423226576539bf98d8d3d",
+  "run": {
+    "id": 49119360547,
+    "url": "https://github.com/lingora-labs/lingora/actions/runs/49119360547",
+    "conclusion": "success",
+    "job_id": 151096880339
+  },
+  "artifact": {
+    "id": 16678406822,
+    "bytes": 10289796,
+    "sha256": "ac88f25e9758d31027cbcee3f743fb1166f66b1047216521e97107d04eb639de",
+    "binary_roundtrip": true,
+    "crc_valid": true,
+    "bundle_clone": true,
+    "bundle_git_fsck_exit": 0,
+    "retention_days": 1
+  },
+  "local": {
+    "direct_dns": false,
+    "inherited_https_proxy": true,
+    "https_ls_remote_exit": 0,
+    "clone_branches": [
+      "ae/7-7-sarah-p-gate-offline",
+      "ae/7-7-sol-6-1-evaluation-gemini-native-lab"
+    ],
+    "npm_install_exit": 0,
+    "installed_packages": 219,
+    "integrity_tests": 3,
+    "sarah_offline_checks": 28,
+    "eco_cache": "passed",
+    "published_commit_fetched_back": true
+  },
+  "authentication": {
+    "method": "Existing GitHub connector",
+    "tokens_exported_to_shell": false,
+    "new_credentials": false,
+    "native_git_push_configured": false
+  },
+  "protected_changes": {
+    "main": false,
+    "gemini_branch": false,
+    "call_code": false,
+    "eco_a": false,
+    "eco_2": false,
+    "anam": false,
+    "gpu_activated": false,
+    "paid_model_calls": false
+  },
+  "cost": {
+    "additional_usd": 0,
+    "runner": "ubuntu-latest standard; repository observed public; visibility not changed",
+    "new_services": false
+  },
+  "original_ae_limit": "AE must run tools/ae/repository-access.py check in its own executor. HTTPS proxy transport and connector availability are environment-dependent; no direct DNS repair or automatic propagation is claimed."
+}
