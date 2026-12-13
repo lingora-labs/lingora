@@ -55,7 +55,7 @@ jobs:
         with:
           node-version: '22'
       - name: Execute required offline checks
-        run: node tests/sarah-p-gate-offline.test.mjs && node --test tests/sarah-face-live.test.mjs tests/sarah-turn-close.test.mjs
+        run: node tests/sarah-p-gate-offline.test.mjs && node --test tests/sarah-face-live.test.mjs tests/sarah-turn-close.test.mjs tests/sarah-ear.test.mjs
   b5:
     name: B5 Vigilante
     runs-on: ubuntu-latest

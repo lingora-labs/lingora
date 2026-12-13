@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { timingSafeEqual, createHash } from 'node:crypto'
+import { sttSessionConfig } from '../../../../lib/voice/call/protocol'
 import { openSarahGpu } from '../../../../lib/voice/call/sarah-gpu'
 import { GEMINI_BRANCH, GEMINI_MODEL, mintGeminiToken } from '../../../../lib/voice/call/gemini-protocol'
 export const runtime='nodejs'
@@ -27,10 +28,22 @@ export async function GET(){
   if(!enabled())return reply({error:'lab_disabled'},404)
   return reply({mode:configured()?'private_access_link':'unconfigured',model:MODEL,verbatimProbe:true,manualProbe:true,revision:process.env.VERCEL_GIT_COMMIT_SHA??null})
 }
+// Short-lived OpenAI client secret for the transcription socket. The browser never sees the API key.
+async function mintEarSecret():Promise<string|null>{
+  const key=process.env.OPENAI_API_KEY?.trim()
+  if(!key)return null
+  try{
+    const r=await fetch('https://api.openai.com/v1/realtime/client_secrets',{method:'POST',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},
+      body:JSON.stringify({expires_after:{anchor:'created_at',seconds:60},session:sttSessionConfig('es')}),signal:AbortSignal.timeout(4000)})
+    if(!r.ok)return null
+    const j=await r.json() as {value?:unknown}
+    return typeof j.value==='string'&&j.value.startsWith('ek_')?j.value:null
+  }catch{return null}
+}
 export async function POST(req:NextRequest){
   if(!enabled())return reply({error:'lab_disabled'},404)
   if(!sameOrigin(req))return reply({error:'forbidden'},403)
-  let body:{credential?:unknown;freeProject?:unknown;recoverGpu?:unknown;recoverGemini?:unknown;verbatimProbe?:unknown;manualProbe?:unknown;resumeHandle?:unknown;metrics?:unknown;turns?:unknown}
+  let body:{credential?:unknown;freeProject?:unknown;recoverGpu?:unknown;recoverGemini?:unknown;verbatimProbe?:unknown;manualProbe?:unknown;resumeHandle?:unknown;ear?:unknown;metrics?:unknown;turns?:unknown}
   try{
     const raw=await req.text()
     if(raw.length>32768)return reply({error:'invalid_request'},400)
@@ -41,7 +54,7 @@ export async function POST(req:NextRequest){
   if(body.metrics&&typeof body.metrics==='object'&&!Array.isArray(body.metrics)){
     if(typeof body.credential!=='string'||body.credential.length>256||!pinOk(body.credential))return reply({error:'lingora_access_denied'},401)
     const metrics:Record<string,number>={}
-    for(const k of ['micChunks','micSamples','solCalls','solResults','audioChunks','discardedAudio','nativeInterruptions','frames','blocks','idleBlocks','underruns','maxFrameGapMs','maxGpuBlockMs','interruptions','sessionMs','lateFrames','audioChunksPlayed','maxGpuDelayMs','videoResets','voicedChunks','maxCaptureGapMs','activityStarts','activityEnds','activityCutoffs','maxEndToSolMs','maxSolMs','maxGeminiAfterSolMs','maxEndToNativeAudioMs','timedAudioTurns','timedInputTurns','geminiPromptTokens','geminiResponseTokens','geminiTotalTokens','maxPlaybackLeadMs','videoFailures','audioQueueLimits','audioOverflows','protocolErrorCode','acousticObserved','acousticInconclusive','acousticNotRequested','acousticUnavailable','expiredVideoBlocks','staleVideoBlocks','idleDropped','speechFrames','idleFrames','videoFrozenMs','pairedAudioBlocks','audioOnlyBlocks','audioSamplesScheduled','maxDecodeMs','maxPacketBytes','maxPairWaitMs','maxEndToPlaybackMs','acousticProviderObserved','acousticProviderInconclusive','acousticProviderOther','acousticMalformed','gpuReconnects','gpuReconnectFailures','gpuSentBlocks','maxGpuBufferedBytes','maxIdleArrivalGapMs','firstSpeechBlockMs','maxPendingAudioMs','maxScheduledAheadMs','traceDropped','geminiReconnects','geminiReconnectFailures','geminiResumptions','geminiFreshConnections','geminiCloseCode','geminiDroppedCaptureChunks','geminiGoAway','maxSpeechPresentationLagMs','speechFramesOver80ms','speechFramesScheduled','speechFramesDropped','maxAudioClockOffsetMs','maxBlockDurationMismatchMs','transportBytes','minJpegQuality','minVideoPx','acks','lookaheadBlocks','neutralDraws','neutralHoldMs','providerToolCalls','solPrevented','solReused','syntheticToolTurns','solTurnFailures','acousticReceiptFailures','solRetriesSuppressed','toolAnswered','toolCancelled','toolUndelivered','toolDuplicates','invalidToolCalls','invalidToolEnvelope','noDelegationTurns','maxTutorCleanupWaitMs','tutorCleanupTimeouts','toolVadCancelled','toolVadCancellationAcks','nativeReplayAttempts','nativeReplayDispatches','nativeReplayResults','nativeReplayFailures','nativeReplaySuperseded','firstSpeechTimeouts','toolOnlyCompletions','nativeFocusAccepted','nativeFocusCleared','physicalMissingActivities','physicalEarlyEnds','physicalRecoveryBlocked','nativeCompleteAudioReplays','nativeAcousticRetries']){
+    for(const k of ['earSentMs','earPrefetchStarted','earPrefetchAdopted','earPrefetchAborted','earPrefetchDiscarded','micChunks','micSamples','solCalls','solResults','audioChunks','discardedAudio','nativeInterruptions','frames','blocks','idleBlocks','underruns','maxFrameGapMs','maxGpuBlockMs','interruptions','sessionMs','lateFrames','audioChunksPlayed','maxGpuDelayMs','videoResets','voicedChunks','maxCaptureGapMs','activityStarts','activityEnds','activityCutoffs','maxEndToSolMs','maxSolMs','maxGeminiAfterSolMs','maxEndToNativeAudioMs','timedAudioTurns','timedInputTurns','geminiPromptTokens','geminiResponseTokens','geminiTotalTokens','maxPlaybackLeadMs','videoFailures','audioQueueLimits','audioOverflows','protocolErrorCode','acousticObserved','acousticInconclusive','acousticNotRequested','acousticUnavailable','expiredVideoBlocks','staleVideoBlocks','idleDropped','speechFrames','idleFrames','videoFrozenMs','pairedAudioBlocks','audioOnlyBlocks','audioSamplesScheduled','maxDecodeMs','maxPacketBytes','maxPairWaitMs','maxEndToPlaybackMs','acousticProviderObserved','acousticProviderInconclusive','acousticProviderOther','acousticMalformed','gpuReconnects','gpuReconnectFailures','gpuSentBlocks','maxGpuBufferedBytes','maxIdleArrivalGapMs','firstSpeechBlockMs','maxPendingAudioMs','maxScheduledAheadMs','traceDropped','geminiReconnects','geminiReconnectFailures','geminiResumptions','geminiFreshConnections','geminiCloseCode','geminiDroppedCaptureChunks','geminiGoAway','maxSpeechPresentationLagMs','speechFramesOver80ms','speechFramesScheduled','speechFramesDropped','maxAudioClockOffsetMs','maxBlockDurationMismatchMs','transportBytes','minJpegQuality','minVideoPx','acks','lookaheadBlocks','neutralDraws','neutralHoldMs','providerToolCalls','solPrevented','solReused','syntheticToolTurns','solTurnFailures','acousticReceiptFailures','solRetriesSuppressed','toolAnswered','toolCancelled','toolUndelivered','toolDuplicates','invalidToolCalls','invalidToolEnvelope','noDelegationTurns','maxTutorCleanupWaitMs','tutorCleanupTimeouts','toolVadCancelled','toolVadCancellationAcks','nativeReplayAttempts','nativeReplayDispatches','nativeReplayResults','nativeReplayFailures','nativeReplaySuperseded','firstSpeechTimeouts','toolOnlyCompletions','nativeFocusAccepted','nativeFocusCleared','physicalMissingActivities','physicalEarlyEnds','physicalRecoveryBlocked','nativeCompleteAudioReplays','nativeAcousticRetries']){
       const v=(body.metrics as Record<string,unknown>)[k]
       if(typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=1000000000)metrics[k]=v
     }
@@ -97,6 +110,8 @@ export async function POST(req:NextRequest){
       return reply({error:result.reason,providerStatus:result.status},502)
     }
     console.info('[eco-native-token]',JSON.stringify({model:MODEL,issued:true}))
-    return reply({token:result.token,model:MODEL,gpu})
+    // Fast text ear (DAE 13 Dec). Optional: any failure returns ear:null and the call runs exactly as before.
+    const ear=body.ear===false?null:await mintEarSecret()
+    return reply({token:result.token,model:MODEL,gpu,ear})
   }catch{return reply({error:'google_token_unavailable'},502)}
 }

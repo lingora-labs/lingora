@@ -27,6 +27,6 @@ test('controller emits playback on first authorized audio, complete on played, i
   assert.match(ctl, /createGeminiSarahSession\(notify,delegate,getCanvas,turnEvents\)/)
   assert.match(ctl, /firstAudioMs=stamp\(\);clearSpeechWatch\(r\);emitTurn\(r\.responseTurn,'playback'\)/)
   assert.match(ctl, /if\(outcome==='played'\)emitTurn\(turn,'complete'\);else if\(turn\.firstAudioMs!==undefined\)emitTurn\(turn,'interrupt'/)
-  assert.match(ctl, /turn\.delegated=true\n\s*const work=Promise\.resolve\(delegate\(/)
+  assert.match(ctl, /turn\.delegated=true\n(?:\s*if\(adopt\)[^\n]*\n)?\s*const work=(?:adopt\?adopt\.work:)?Promise\.resolve\(delegate\(/)
   assert.match(view, /\(\)=>nativeCanvas\.current,nativeTurnEvents\)/)
 })

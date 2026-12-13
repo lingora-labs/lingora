@@ -2,6 +2,7 @@
 import {GeminiGpuOutput} from './gemini-gpu-output';
 import {createSarahRecording,canRecordSarah} from './sarah-forensic-recorder';
 import {Vad,VAD_DEFAULTS} from './vad';
+import {createEar,normalizeEarText} from './openai-ear';
 import {GEMINI_MODEL as MODEL,setupForSession,parseNativeAcousticEvidence,constrainNativeAcoustic,nativeDispatchDelay,groundNativeFocus} from '../../../lib/voice/call/gemini-protocol';
 // Isolated laboratory only. One activity deadline, never a session or spending limit.
 const NO_DELEGATION_MS=5000;
@@ -17,6 +18,10 @@ const POST_END_VOICE_MS=120;
 const PHYSICAL_QUIET_MS=1100;
 // L2 paso 2 (DAE 13 Dec): ordinary turn close in manual mode (local VAD). Separate from PHYSICAL_QUIET_MS (recovery/orphan only). T2: a 700 ms mid-sentence pause must not close the turn.
 const TURN_END_SILENCE_MS=900;
+// Fast ear + speculative Sol (DAE 13 Dec): after this much silence, with stable ear text, Sol starts before Gemini asks for it.
+const EAR_PREFETCH_QUIET_MS=400;
+const EAR_TEXT_STABLE_MS=150;
+const EAR_PREFETCH_MAX_PER_TURN=2;
 const ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained';
 export function createGeminiSarahSession(notify,delegate,getCanvas,turnEvents){
 let current=null,evidence=[],origin=performance.now();
@@ -102,17 +107,72 @@ function manualMic(r,frame,db){
   const event=vad.push(db,frame.at,Boolean(r.gpu?.hasAudio))
   if(event?.type==='speech'){
     voiceActivity(r,{type:'ACTIVITY_START'})
+    earBegin(r)
     r.localInput={turn:r.activityTurn,parts:[],last:0,finished:false}
     if(!send(r,{realtimeInput:{activityStart:{}}}))throw Error('local_start_failed')
     for(const f of r.nativeCapture?.frames??[])if(!send(r,{realtimeInput:{audio:{data:f.data,mimeType:'audio/pcm;rate=16000'}}}))throw Error('local_pcm_failed')
   }else if(r.activityOpen){
     if(!send(r,{realtimeInput:{audio:{data:frame.data,mimeType:'audio/pcm;rate=16000'}}}))throw Error('local_pcm_failed')
+    earFrame(r,frame)
     if(event?.type==='end'){
+      r.ear?.commit?.()
       voiceActivity(r,{type:'ACTIVITY_END'})
       r.activityTurn.physicalEndMs=Math.max(0,Math.round(event.lastLoudAt-origin))
       if(!send(r,{realtimeInput:{activityEnd:{}}}))throw Error('local_end_failed')
     }
   }
+}
+// ---- Fast ear (OpenAI) + speculative Sol --------------------------------------------------------------------------
+function earBegin(r){
+  const ear=r.ear;if(!ear||ear.closed)return
+  r.earPrefetchCount=0;r.earLastVoice=performance.now()
+  ear.begin()
+  // The pre-roll the controller already keeps (voice onset) goes first, so the start of the phrase is never lost.
+  for(const f of r.nativeCapture?.frames??[])ear.push(f.data,f.ms)
+}
+function earFrame(r,frame){
+  const ear=r.ear;if(!ear||ear.closed||!ear.capturing)return
+  ear.push(frame.data,frame.ms)
+  if(frame.voiced){
+    r.earLastVoice=frame.at
+    // The student resumed: a speculative Sol call for the old text is worthless. Cancel it (nothing was spoken).
+    if(r.earPrefetch&&!r.earPrefetch.ctrl.signal.aborted)earPrefetchAbort(r,'student_resumed')
+    return
+  }
+  maybeEarPrefetch(r,frame.at)
+}
+function earPrefetchAbort(r,reason){
+  const pf=r.earPrefetch;if(!pf)return
+  r.earPrefetch=null
+  if(!pf.ctrl.signal.aborted)pf.ctrl.abort()
+  r.metrics.earPrefetchAborted=(r.metrics.earPrefetchAborted||0)+1;log('ear_prefetch_abort',{reason})
+}
+function maybeEarPrefetch(r,at){
+  const turn=r.activityTurn,ear=r.ear
+  if(!turn||!ear||r.earPrefetch||!r.activityOpen||turn.outcome||turn.solStartMs!==undefined)return
+  if(r.earPrefetchCount>=EAR_PREFETCH_MAX_PER_TURN||r.nativeReplay||r.failedActivity||r.acousticFocus||r.calls.size||r.delegationTail)return
+  if(at-(r.earLastVoice??at)<EAR_PREFETCH_QUIET_MS)return
+  const snap=ear.snapshot()
+  if(snap.text.length<3||snap.stableMs<EAR_TEXT_STABLE_MS)return
+  const ctrl=new AbortController(),prior=r.lastAcoustic
+  r.earPrefetchCount++;r.metrics.earPrefetchStarted=(r.metrics.earPrefetchStarted||0)+1
+  const acoustic=constrainNativeAcoustic(parseNativeAcousticEvidence(undefined),undefined)
+  const startedAt=performance.now()
+  const work=Promise.resolve(delegate(snap.text,ctrl.signal,acoustic,{id:turn.id,prior}))
+  const tail=work.then(()=>{},()=>{});r.delegationTail=tail;void tail.then(()=>{if(r.delegationTail===tail)r.delegationTail=undefined})
+  turn.earPrefetchMs=stamp()
+  r.earPrefetch={turn,q:snap.text,ctrl,work,startedAt,acousticStatus:acoustic.status}
+  log('ear_prefetch_start',{turnId:turn.id,chars:snap.text.length})
+}
+// Adopt the speculative call only when it is still valid for this exact turn, text and (absent) acoustic request.
+function takeEarPrefetch(r,turn,acoustic){
+  const pf=r.earPrefetch
+  if(!pf)return null
+  r.earPrefetch=null
+  const same=pf.turn===turn&&!pf.ctrl.signal.aborted&&acoustic.status==='not_requested'&&r.ear&&normalizeEarText(r.ear.snapshot().text)===normalizeEarText(pf.q)
+  if(!same){if(!pf.ctrl.signal.aborted)pf.ctrl.abort();r.metrics.earPrefetchDiscarded=(r.metrics.earPrefetchDiscarded||0)+1;log('ear_prefetch_discard');return null}
+  r.metrics.earPrefetchAdopted=(r.metrics.earPrefetchAdopted||0)+1
+  return pf
 }
 function manualTranscript(r,tr){
   const input=r.localInput
@@ -353,12 +413,13 @@ function voiceActivity(r,event){
     r.metrics.activityStarts=(r.metrics.activityStarts||0)+1;
     resetPhysicalWatch(r);clearDelegationWatch(r);clearSpeechWatch(r);r.failedActivity=false;r.activityOpen=true;r.activityEndedAt=null;cutForSpeech(r,true);
     if(r.activityTurn&&r.activityTurn.solStartMs===undefined&&!r.activityTurn.outcome)closeTurn(r.activityTurn,'superseded_before_tool')
+    earPrefetchAbort(r,'activity_start')
     r.turnTiming=null;r.activityTurn=newTurn(r);captureActivity(r,r.activityTurn);
   }else if(event.type==='ACTIVITY_END'){
     r.metrics.activityEnds=(r.metrics.activityEnds||0)+1;r.activityOpen=false;r.activityEndedAt=now;r.previousActivityEndAt=now;if(r.activityTurn){r.activityTurn.activityEndMs=stamp();const physical=r.lastPhysicalVoiceAt;if(!r.nativeReplay&&Number.isFinite(physical)&&physical-origin>=r.activityTurn.activityStartMs)r.activityTurn.physicalEndMs=Math.round(physical-origin)}if(r.nativeCapture?.turnId===r.activityTurn?.id&&r.nativeCapture)r.nativeCapture.complete=true;watchDelegation(r);
   }
 }
-function finish(r,reason){if(current!==r)return;current=null;resetPhysicalWatch(r);clearSpeechWatch(r);releaseNativeReplay(r,r.nativeReplay);r.nativeCapture=undefined;r.captureRing=[];clearTimeout(r.connectTimer);clearDelegationWatch(r);completeIfDrained(r);for(const t of r.turns||[])closeTurn(t,'call_ended');const turns=r.turns||[];const metrics={...r.metrics,...(r.gpu?.snapshotMetrics?.()??r.gpu?.metrics),sessionMs:Math.round(performance.now()-origin)};if(r.rec){const report={engine:'Gemini Live + GPU',durationMs:metrics.sessionMs,reason,startStage:r.startStage,startError:r.startError,startErrorCode:r.startErrorCode,metrics,turns};notify({recState:'saving',recMessage:'Guardando grabación…'});void r.rec.finish(report,[...evidence,{ms:stamp(),event:'session_end',reason}]).then(result=>notify({recState:'saved',recMessage:result.saved?'Grabación guardada en este dispositivo.':'No se pudo persistir; descarga los archivos ahora.',recResult:result})).catch(()=>notify({recState:'warning',recMessage:'No se pudo finalizar REC.'}))};void fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.access,metrics,turns}),keepalive:true}).catch(()=>{});cancel(r);if(r.gpu){r.gpu.close();r.gpu=null}else if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect();r.src?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false,gpuVideo:false,report:JSON.stringify({engine:'Gemini Live + GPU',durationMs:metrics.sessionMs,reason,startStage:r.startStage,startError:r.startError,startErrorCode:r.startErrorCode,recordingRequested:!!r.rec,metrics,turns,events:evidence.slice()},null,2)});log('session_end',{reason})}
+function finish(r,reason){if(current!==r)return;current=null;earPrefetchAbort(r,'call_end');try{r.ear?.close()}catch{};resetPhysicalWatch(r);clearSpeechWatch(r);releaseNativeReplay(r,r.nativeReplay);r.nativeCapture=undefined;r.captureRing=[];clearTimeout(r.connectTimer);clearDelegationWatch(r);completeIfDrained(r);for(const t of r.turns||[])closeTurn(t,'call_ended');const turns=r.turns||[];if(r.ear)r.metrics.earSentMs=Math.round(r.ear.sentMs);const metrics={...r.metrics,...(r.gpu?.snapshotMetrics?.()??r.gpu?.metrics),sessionMs:Math.round(performance.now()-origin)};if(r.rec){const report={engine:'Gemini Live + GPU',durationMs:metrics.sessionMs,reason,startStage:r.startStage,startError:r.startError,startErrorCode:r.startErrorCode,metrics,turns};notify({recState:'saving',recMessage:'Guardando grabación…'});void r.rec.finish(report,[...evidence,{ms:stamp(),event:'session_end',reason}]).then(result=>notify({recState:'saved',recMessage:result.saved?'Grabación guardada en este dispositivo.':'No se pudo persistir; descarga los archivos ahora.',recResult:result})).catch(()=>notify({recState:'warning',recMessage:'No se pudo finalizar REC.'}))};void fetch('/api/call/gemini-lab-token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:r.access,metrics,turns}),keepalive:true}).catch(()=>{});cancel(r);if(r.gpu){r.gpu.close();r.gpu=null}else if(r.ctx)clearAudio(r);r.ready=false;try{r.ws?.close()}catch{};try{r.worklet?.disconnect();r.src?.disconnect()}catch{};r.stream?.getTracks().forEach(t=>t.stop());if(r.ctx)void r.ctx.close().catch(()=>{});status(reason);notify({phase:'ended',message:reason,level:0,muted:false,gpuVideo:false,report:JSON.stringify({engine:'Gemini Live + GPU',durationMs:metrics.sessionMs,reason,startStage:r.startStage,startError:r.startError,startErrorCode:r.startErrorCode,recordingRequested:!!r.rec,metrics,turns,events:evidence.slice()},null,2)});log('session_end',{reason})}
 function encode(samples,rate){
   // Integrate over each source interval: basic anti-aliasing for the 16kHz wire.
   const step=rate/16000,n=Math.floor(samples.length/step),bytes=new Uint8Array(n*2),v=new DataView(bytes.buffer);
@@ -430,6 +491,7 @@ async function askSol(r,call){
   turn.acoustic=acoustic.status;r.responseTurn=turn
   clearSpeechWatch(r);const ctrl=new AbortController();ctrl.turn=turn;ctrl.dispatched=false;r.calls.set(id,ctrl);r.approved=false;
   r.interrupted=false
+  let adopt=null
   try{
     if(replay){
       await replay.feedDone
@@ -445,7 +507,8 @@ async function askSol(r,call){
     if(!await waitForTurn(ctrl.signal,Number.isFinite(lastVoiceAt)?Math.max(0,350-(performance.now()-lastVoiceAt)):0))return
     if(current!==r||r.calls.get(id)!==ctrl||r.activityOpen){if(r.calls.get(id)===ctrl)cancel(r,[id],'activity_start',r.activityOpen);return}
     if(r.manual){
-      const words=replay?.transport==='complete_audio'&&replay.completeSent&&replay.activityId===turn.id&&turn.replayOf===replay.originalId&&replay.verifiedInput?replay.verifiedInput:await verifiedWords(r,turn,ctrl.signal)
+      adopt=replay?null:takeEarPrefetch(r,turn,acoustic)
+      const words=adopt?adopt.q:replay?.transport==='complete_audio'&&replay.completeSent&&replay.activityId===turn.id&&turn.replayOf===replay.originalId&&replay.verifiedInput?replay.verifiedInput:await verifiedWords(r,turn,ctrl.signal)
       if(current!==r||r.calls.get(id)!==ctrl||ctrl.signal.aborted||r.activityOpen)return
       if(!words){
         closeTurn(turn,'no_delegation');turn.failure='transcript_missing'
@@ -489,7 +552,7 @@ async function askSol(r,call){
     // Preserve serialization of canonical persistence. Never race a stuck
     // cancelled delegate against another writer or purchase a hidden retry.
     const queueStart=performance.now()
-    const cleanup=await waitForCleanup(r.delegationTail,ctrl.signal)
+    const cleanup=adopt?'ready':await waitForCleanup(r.delegationTail,ctrl.signal)
     metricMax(r,'maxTutorCleanupWaitMs',performance.now()-queueStart)
     if(current!==r||r.calls.get(id)!==ctrl||ctrl.signal.aborted)return
     if(cleanup==='timeout'){
@@ -510,7 +573,7 @@ async function askSol(r,call){
       r.metrics.nativeReplayDispatches=(r.metrics.nativeReplayDispatches||0)+1
     }
     r.nativeCapture=undefined
-    ctrl.dispatched=true;turn.solStartMs=stamp();r.metrics.solCalls++;
+    ctrl.dispatched=true;turn.solStartMs=adopt?turn.earPrefetchMs:stamp();if(adopt)turn.earAdoptedMs=stamp();r.metrics.solCalls++;
     r.metrics[acousticMetric]=(r.metrics[acousticMetric]||0)+1
     r.acousticFocus=focus
     if(acoustic.source==='current')r.lastAcoustic={turnId:turn.id,evidence:acoustic}
@@ -518,7 +581,8 @@ async function askSol(r,call){
     if(timing.activityEnd!==null){metricMax(r,'maxEndToSolMs',started-timing.activityEnd);r.metrics.timedInputTurns=(r.metrics.timedInputTurns||0)+1;}
     notify({phase:'thinking',message:'Sarah está pensando…'});log('sol_start',{id});
     turn.delegated=true
-    const work=Promise.resolve(delegate(q,ctrl.signal,acoustic,{id:turn.id,prior}));
+    if(adopt)ctrl.signal.addEventListener('abort',()=>adopt.ctrl.abort(),{once:true})
+    const work=adopt?adopt.work:Promise.resolve(delegate(q,ctrl.signal,acoustic,{id:turn.id,prior}));
     const tail=work.then(()=>{},()=>{})
     r.delegationTail=tail
     void tail.then(()=>{if(r.delegationTail===tail)r.delegationTail=undefined})
@@ -657,6 +721,7 @@ async function start(access,recordCall=false){
     if(!provisioning.ok||typeof issued.token!=='string'||!issued.token.startsWith('auth_tokens/')){if(provisioning.status===401&&issued.error==='lingora_access_denied')notify({accessRejected:true});log('token_failure',{status:provisioning.status,providerStatus:issued.providerStatus??null,error:issued.error??'invalid_token'});finish(r,'Sarah no pudo conectar ('+(issued.error||provisioning.status)+(issued.providerStatus?' · Google '+issued.providerStatus:'')+').');return}
     log('token_issued',{model:MODEL});r.startStage='gpu-output';
     const canvas=getCanvas();if(!canvas||!issued.gpu)throw Error('gpu_canvas_unavailable');
+    if(typeof issued.ear==='string'&&issued.ear.startsWith('ek_'))r.ear=createEar(issued.ear)
     const renewGpu=async()=>{
       for(let attempt=0;attempt<4;attempt++){
         if(current!==r)throw Error('call_ended');
